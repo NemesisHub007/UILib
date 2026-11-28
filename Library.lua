@@ -6221,7 +6221,7 @@ local Library = { } do
         return Config
     end
 
-    -- Active bindings are synchronized by state changes, not by key presses alone.
+    -- Assigned bindings remain visible; enabled functions receive an accent highlight.
     Library.Keybinds = function(Self, Params)
         Params = Params or { }
         local Width = math.max(180, tonumber(Params.Width) or 250)
@@ -6261,7 +6261,7 @@ local Library = { } do
         })
         Body.Instance.Active = false
         local Empty = MakeText({
-            Parent = Root.Instance, Text = "No active functions", Color = "DimText",
+            Parent = Root.Instance, Text = "No binds assigned", Color = "DimText",
             Pos = UDim2.fromOffset(10, HeaderHeight + 4),
             Size = UDim2.new(1, -20, 0, 30), TextSize = 12,
             Align = Enum.TextXAlignment.Center, Z = 67
@@ -6297,19 +6297,33 @@ local Library = { } do
                 Library:StampResting(Text.Instance, "TextTransparency", Transparency)
             end
             Library:StampResting(Row.Badge.Instance, "BackgroundTransparency", Transparency)
+            local Visible = Transparency == 0
+            Library:StampResting(Row.Slot.Instance, "BackgroundTransparency", Visible and Row.Enabled and 0.65 or 1)
+            Library:StampResting(Row.Marker.Instance, "BackgroundTransparency", Visible and Row.Enabled and 0 or 1)
+            Library:StampResting(Row.Glow.Instance, "BackgroundTransparency", Visible and Row.Enabled and 0.88 or 1)
         end
 
         local function NewRow(Source, Order)
-            local Slot = MakeFrame({ Parent = Body.Instance, Size = UDim2.new(1, 0, 0, 0), Clip = true, Z = 67 })
+            local Slot = MakeFrame({ Parent = Body.Instance, Size = UDim2.new(1, 0, 0, 0), Clip = true, Color = "Light", Z = 67 })
             Slot.Instance.Active = false
             Slot.Instance.LayoutOrder = Order
+            local Glow = MakeFrame({
+                Parent = Slot.Instance, Pos = UDim2.fromOffset(0, 5),
+                Size = UDim2.fromOffset(8, 24), Color = "Accent", Round = 4, Z = 68
+            })
+            local Marker = MakeFrame({
+                Parent = Slot.Instance, Pos = UDim2.fromOffset(2, 7),
+                Size = UDim2.fromOffset(2, 20), Color = "Accent", Round = 2, Z = 69
+            })
+            Glow.Instance.Active = false
+            Marker.Instance.Active = false
             local Name = MakeText({
-                Parent = Slot.Instance, Pos = UDim2.fromOffset(3, 2),
-                Size = UDim2.new(1, -68, 0, 16), TextSize = 13, Truncate = true, Z = 68
+                Parent = Slot.Instance, Pos = UDim2.fromOffset(13, 2),
+                Size = UDim2.new(1, -78, 0, 16), TextSize = 13, Truncate = true, Z = 68
             })
             local Mode = MakeText({
-                Parent = Slot.Instance, Pos = UDim2.fromOffset(3, 18),
-                Size = UDim2.new(1, -68, 0, 12), TextSize = 10, Color = "DimText", Z = 68
+                Parent = Slot.Instance, Pos = UDim2.fromOffset(13, 18),
+                Size = UDim2.new(1, -78, 0, 12), TextSize = 10, Color = "DimText", Z = 68
             })
             local Badge = MakeFrame({
                 Parent = Slot.Instance, Pos = UDim2.new(1, -59, 0, 5),
@@ -6322,9 +6336,39 @@ local Library = { } do
                 Align = Enum.TextXAlignment.Center, Truncate = true, Z = 69
             })
             for _, Text in { Name, Mode, Key } do Text.Instance.Active = false end
-            local Row = { Slot = Slot, Name = Name, Mode = Mode, Badge = Badge, Key = Key }
+            local Row = { Slot = Slot, Name = Name, Mode = Mode, Badge = Badge, Key = Key, Marker = Marker, Glow = Glow }
             Rows[Source] = Row
             return Row
+        end
+
+        local function SetRowState(Row, Enabled, Force)
+            Enabled = Enabled == true
+            if Row.Enabled == Enabled and not Force then return end
+            Row.Enabled = Enabled
+            local NameColor = Enabled and "Text" or "DimText"
+            local KeyColor = Enabled and "Accent" or "DimText"
+            local BadgeColor = Enabled and "Light" or "Element"
+            Row.Name:ChangeItemTheme({ TextColor3 = NameColor })
+            Row.Key:ChangeItemTheme({ TextColor3 = KeyColor })
+            Row.Badge:ChangeItemTheme({ BackgroundColor3 = BadgeColor })
+            local Instant = Force or not Shown
+            for _, Data in {
+                { Row.Name, "TextColor3", Library.Theme[NameColor] },
+                { Row.Key, "TextColor3", Library.Theme[KeyColor] },
+                { Row.Badge, "BackgroundColor3", Library.Theme[BadgeColor] }
+            } do
+                if Instant then Data[1].Instance[Data[2]] = Data[3]
+                else Data[1]:Tween({ [Data[2]] = Data[3] }) end
+            end
+            for _, Data in {
+                { Row.Slot, Enabled and 0.65 or 1 },
+                { Row.Marker, Enabled and 0 or 1 },
+                { Row.Glow, Enabled and 0.88 or 1 }
+            } do
+                Library:StampResting(Data[1].Instance, "BackgroundTransparency", Data[2])
+                if Instant then Data[1].Instance.BackgroundTransparency = Data[2]
+                else Data[1]:Tween({ BackgroundTransparency = Data[2] }) end
+            end
         end
 
         local function Remove(Row)
@@ -6334,6 +6378,9 @@ local Library = { } do
             local Info = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
             for _, Text in { Row.Name, Row.Key, Row.Mode } do Text:Tween({ TextTransparency = 1 }, Info) end
             Row.Badge:Tween({ BackgroundTransparency = 1 }, Info)
+            Row.Slot:Tween({ BackgroundTransparency = 1 }, Info)
+            Row.Marker:Tween({ BackgroundTransparency = 1 }, Info)
+            Row.Glow:Tween({ BackgroundTransparency = 1 }, Info)
             Row.CollapseAt = os.clock() + 0.2
         end
 
@@ -6341,14 +6388,18 @@ local Library = { } do
             if not Alive() then return end
             local Active = { }
             local Count = 0
+            local EnabledCount = 0
             for Order, Source in Library.KeybindSources do
                 -- Source may inherit Library.Toggle, which is a FUNCTION.
                 -- Read only instance-owned state, never library factory methods.
                 local Owner = rawget(Source, "LinkedToggle")
                 local Enabled = rawget(Source, "Active")
                 if Owner then Enabled = Owner.Value end
-                if Source.ShowInList and Source.SourceInstance.Parent and Enabled then
+                local Key = rawget(Source, "Key")
+                local Assigned = Key ~= nil and Key ~= Enum.KeyCode.Unknown and Key ~= "None" and Key ~= ""
+                if Source.ShowInList and Source.SourceInstance.Parent and Assigned then
                     Count += 1
+                    if Enabled then EnabledCount += 1 end
                     Active[Source] = true
                     local Row = Rows[Source] or NewRow(Source, Order)
                     local Enter = not Row.Present or Row.CollapseAt ~= nil
@@ -6356,7 +6407,9 @@ local Library = { } do
                     Row.CollapseAt = nil
                     Row.DestroyAt = nil
                     Row.Name.Instance.Text = tostring(Source.Name)
-                    Row.Mode.Instance.Text = Source.Mode == "Hold" and "hold" or Owner and "toggle" or "active"
+                    local Mode = Source.Mode == "Hold" and "hold" or Owner and "toggle" or "bind"
+                    Row.Mode.Instance.Text = Mode .. (Enabled and " / on" or " / off")
+                    SetRowState(Row, Enabled, Enter)
                     local KeyText = KeyName(Source.Key)
                     local Short = { LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift",
                         RightShift = "RShift", LeftAlt = "LAlt", RightAlt = "RAlt",
@@ -6379,6 +6432,7 @@ local Library = { } do
                 if not Active[Source] then Remove(Row) end
             end
             Panel.Count = Count
+            Panel.ActiveCount = EnabledCount
             Counter.Instance.Text = tostring(Count)
             Visibility(Count)
             Fit()
