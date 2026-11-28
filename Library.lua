@@ -3519,11 +3519,6 @@ local Library = { } do
             Window.Current = Tab
             Tab:SetVisual(true)
             Items.SubRow.Instance.Visible = true
-
-            task.defer(function()
-                EnterFirstSub()
-                Window:LayoutSubBar()
-            end)
         end
 
         return setmetatable(Tab, Library)
@@ -3770,7 +3765,7 @@ local Library = { } do
             end)
         end
 
-        function SubTab:Show()
+        function SubTab:Show(Instant)
             SubTab.ShowToken += 1
 
             local Token = SubTab.ShowToken
@@ -3790,6 +3785,7 @@ local Library = { } do
             if #SubTab.Sections == 0 then return end
 
             LayoutPage()
+            if Instant then return end
 
             local Order = 0
 
@@ -3905,6 +3901,17 @@ local Library = { } do
         if #Tab.Subs == 1 then
             Tab.Current = SubTab
             SubTab:SetVisual(true, true)
+
+            if Window.Current == Tab then
+                task.defer(function()
+                    if Window.Current ~= Tab or Tab.Current ~= SubTab then return end
+
+                    local Content = Window.Items.Content.Instance
+                    if not Content.Parent or Items.Page.Instance.Parent == Content then return end
+
+                    SubTab:Show(true)
+                end)
+            end
         end
 
         if Window.Current == Tab then
