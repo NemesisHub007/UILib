@@ -3249,9 +3249,8 @@ local Library = { } do
                 Data.Visible = Query == "" or Rank > 0
                 if Section then
                     Section.Dirty = true
-                    local Sub = Section.SubTab
-                    if Rank > 0 and (Rank > BestRank or (Rank == BestRank and Sub == Current)) then
-                        BestSub = Sub
+                    if Rank > BestRank then
+                        BestSub = Section.SubTab
                         BestRank = Rank
                     end
                 end
@@ -3270,7 +3269,7 @@ local Library = { } do
 
             local Navigate = BestSub and BestSub ~= Current
             if Navigate then
-                BestSub:Select()
+                BestSub:Select(true)
             end
 
             local Sub = BestSub or Current
@@ -3285,22 +3284,13 @@ local Library = { } do
 
                 if Sig ~= Window.SearchSig then
                     Window.SearchSig = Sig
-                    if not Navigate then Sub:Show() end
+                    if not Navigate then Sub:Show(true) end
                 end
             end
         end
 
-        local SearchToken = 0
-
         Library:Connect(Items.SearchBox.Instance:GetPropertyChangedSignal("Text"), function()
-            SearchToken += 1
-
-            local Token = SearchToken
-
-            task.delay(0.1, function()
-                if Token ~= SearchToken then return end
-                RunSearch(Items.SearchBox.Instance.Text)
-            end)
+            RunSearch(Items.SearchBox.Instance.Text)
         end)
 
         function Window:PlayIntro()
@@ -3473,7 +3463,7 @@ local Library = { } do
             Items.Icon:Tween({ ImageColor3 = Library.Theme.DimIcon })
         end)
 
-        local function EnterFirstSub()
+        local function EnterFirstSub(Instant)
             local Sub = Tab.Current or Tab.Subs[1]
             if not Sub then return end
 
@@ -3483,10 +3473,10 @@ local Library = { } do
                 Other:SetVisual(Other == Sub)
             end
 
-            Sub:Show()
+            Sub:Show(Instant)
         end
 
-        function Tab:Select()
+        function Tab:Select(Instant)
             if Window.Current == Tab then return end
 
             Library:CloseAllPopups()
@@ -3504,7 +3494,7 @@ local Library = { } do
             Tab:SetVisual(true)
             Items.SubRow.Instance.Visible = true
 
-            EnterFirstSub()
+            EnterFirstSub(Instant)
             Window:LayoutSubBar()
         end
 
@@ -3869,10 +3859,10 @@ local Library = { } do
             Items.Page.Instance.Visible = true
         end
 
-        function SubTab:Select()
+        function SubTab:Select(Instant)
             if Window.Current ~= Tab then
                 Tab.Current = SubTab
-                Tab:Select()
+                Tab:Select(Instant)
                 return
             end
 
@@ -3887,7 +3877,7 @@ local Library = { } do
 
             Tab.Current = SubTab
             SubTab:SetVisual(true)
-            SubTab:Show()
+            SubTab:Show(Instant)
 
             Window:LayoutSubBar()
         end
