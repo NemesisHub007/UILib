@@ -2771,8 +2771,8 @@ local Library = { } do
         })
 
         IdHit:Connect("MouseButton1Down", function()
-            if setclipboard then
-                pcall(setclipboard, tostring(LocalPlayer.UserId))
+            if SetClipboard then
+                pcall(SetClipboard, tostring(LocalPlayer.UserId))
             end
 
             Library:Notification({
@@ -6093,9 +6093,9 @@ local Library = { } do
             end)
 
             IconButton(-40, "share-2", function()
-                if setclipboard then
+                if SetClipboard then
                     pcall(function()
-                        setclipboard(readfile(ConfigPath(Name)))
+                        SetClipboard(readfile(ConfigPath(Name)))
                     end)
                 end
 
@@ -6558,7 +6558,7 @@ local Library = { } do
         end
     end)
 
-    getgenv().Zolar = Library
+    Env.Zolar = Library
 end
 
 return Library
