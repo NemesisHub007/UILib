@@ -304,24 +304,24 @@ local Library = { } do
 
     Library.__index = Library
     Library.Version = "1.1"
-    Library.WindowWidth = 716
+    Library.WindowWidth = 786
     Library.WindowHeight = 540
 
     Library.Theme = {
-        Background = Color3.fromRGB(20, 22, 26),
-        Section = Color3.fromRGB(23, 26, 30),
-        Element = Color3.fromRGB(27, 31, 35),
-        Light = Color3.fromRGB(34, 39, 44),
-        Hover = Color3.fromRGB(38, 43, 49),
-        Line = Color3.fromRGB(27, 31, 35),
-        Text = Color3.fromRGB(255, 255, 255),
-        DimText = Color3.fromRGB(120, 120, 120),
-        DimIcon = Color3.fromRGB(120, 120, 120),
-        Accent = Color3.fromRGB(179, 165, 255)
+        Background = Color3.fromRGB(24, 22, 34),
+        Section = Color3.fromRGB(32, 28, 44),
+        Element = Color3.fromRGB(42, 36, 57),
+        Light = Color3.fromRGB(51, 43, 69),
+        Hover = Color3.fromRGB(63, 51, 84),
+        Line = Color3.fromRGB(57, 48, 76),
+        Text = Color3.fromRGB(245, 240, 252),
+        DimText = Color3.fromRGB(172, 161, 191),
+        DimIcon = Color3.fromRGB(154, 140, 181),
+        Accent = Color3.fromRGB(192, 148, 250)
     }
 
     Library.AccentPresets = {
-        Color3.fromRGB(179, 165, 255),
+        Library.Theme.Accent,
         Color3.fromRGB(120, 132, 255),
         Color3.fromRGB(96, 170, 255),
         Color3.fromRGB(72, 214, 168),
@@ -1278,11 +1278,12 @@ local Library = { } do
 
         local Hosts = {
             Window.Items.Main.Instance,
-            Window.Items.Rail.Instance,
+            false, -- The main overlay already covers the sidebar.
             Window.Items.SubBar.Instance
         }
 
         for Index, Dim in Library.Dims do
+            if not Hosts[Index] then continue end
             Library:StampResting(Dim.Instance, "BackgroundTransparency", Target)
 
             if Shown then
@@ -2464,22 +2465,21 @@ local Library = { } do
 
         local W = Library.WindowWidth
         local H = Library.WindowHeight
-        local TopH = 51
-        local Gap = 10
-        local RailW = 60
-        local RailH = 340
-        local SubW = W - 30
-        local SubH = 40
-        local MainX = RailW + Gap
-        local RailY = math.floor((H - RailH) / 2)
-        local SubX = 15
-        local SubY = TopH + 9
-        local ContentY = SubY + SubH + 10
-        local ContentH = H - ContentY - 14
-        local RootW = MainX + W
+        local TopH = 48
+        local RailW = 148
+        local Inset = 14
+        local ColumnGap = 12
+        local BodyW = W - RailW
+        local SubW = BodyW - Inset * 2
+        local SubH = 34
+        local SubX = RailW + Inset
+        local SubY = TopH + 8
+        local ContentY = SubY + SubH + 12
+        local ContentH = H - ContentY - Inset
+        local RootW = W
         local RootH = H
-        local ColW = math.floor((W - 46) / 2)
-        local Col2X = ColW + 16
+        local ColW = math.floor((SubW - ColumnGap) / 2)
+        local Col2X = ColW + ColumnGap
         local MaxSubW = SubW
 
         local Window = {
@@ -2488,7 +2488,7 @@ local Library = { } do
             IsOpen = true,
             Tabs = { },
             Current = nil,
-            ContentW = W - 30,
+            ContentW = SubW,
             ContentH = ContentH,
             ColW = ColW,
             Col2X = Col2X,
@@ -2515,22 +2515,46 @@ local Library = { } do
 
         Items.Main = MakeFrame({
             Parent = Items.Root.Instance,
-            Pos = UDim2.fromOffset(MainX, 0),
             Size = UDim2.fromOffset(W, H),
             Color = "Background",
-            Round = 10,
+            Round = 14,
             Clip = true,
             Z = 1
         })
 
         Items.Rail = MakeFrame({
-            Parent = Items.Root.Instance,
-            Pos = UDim2.fromOffset(0, RailY),
-            Size = UDim2.fromOffset(RailW, RailH),
+            Parent = Items.Main.Instance,
+            Size = UDim2.fromOffset(RailW, H),
             Color = "Section",
-            Round = 10,
-            Z = 1
+            Z = 2
         })
+
+        MakeFrame({
+            Parent = Items.Rail.Instance,
+            Pos = UDim2.fromOffset(RailW - 1, 0),
+            Size = UDim2.fromOffset(1, H),
+            Color = "Line",
+            Z = 3
+        })
+
+        Items.Brand = MakeFrame({
+            Parent = Items.Rail.Instance,
+            Size = UDim2.fromOffset(RailW - 1, 62),
+            Z = 3
+        })
+
+        Items.RailScroll = Library:Create("ScrollingFrame", {
+            Parent = Items.Rail.Instance,
+            Position = UDim2.fromOffset(0, 62),
+            Size = UDim2.new(1, -1, 1, -74),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ScrollBarThickness = 0,
+            ScrollBarImageColor3 = Library.Theme.Accent,
+            ScrollingDirection = Enum.ScrollingDirection.Y,
+            CanvasSize = UDim2.fromOffset(0, 0),
+            ZIndex = 3
+        }):AddToTheme({ ScrollBarImageColor3 = "Accent" })
 
         Items.SubBar = MakeFrame({
             Parent = Items.Main.Instance,
@@ -2544,42 +2568,45 @@ local Library = { } do
 
         Items.TopBar = MakeFrame({
             Parent = Items.Main.Instance,
-            Size = UDim2.fromOffset(W, TopH),
-            Color = "Section",
-            Round = 10,
-            Z = 2
-        })
-
-        MakeFrame({
-            Parent = Items.TopBar.Instance,
-            Pos = UDim2.fromOffset(0, TopH - 12),
-            Size = UDim2.fromOffset(W, 12),
+            Pos = UDim2.fromOffset(RailW, 0),
+            Size = UDim2.fromOffset(BodyW, TopH),
             Color = "Section",
             Z = 2
         })
 
         Items.TopLine = MakeFrame({
-            Parent = Items.Main.Instance,
-            Pos = UDim2.fromOffset(0, 50),
-            Size = UDim2.fromOffset(W, 1),
-            Color = "Element",
+            Parent = Items.TopBar.Instance,
+            Pos = UDim2.fromOffset(0, TopH - 1),
+            Size = UDim2.fromOffset(BodyW, 1),
+            Color = "Line",
             Z = 3
         })
 
         Items.HubIcon = MakeImage({
-            Parent = Items.TopBar.Instance,
+            Parent = Items.Brand.Instance,
             Icon = Window.Icon,
-            Pos = UDim2.fromOffset(10, 10),
-            Size = UDim2.fromOffset(30, 30),
-            Raw = Color3.new(1, 1, 1),
+            Pos = UDim2.fromOffset(14, 18),
+            Size = UDim2.fromOffset(22, 22),
+            Color = "Accent",
             Fit = true,
-            Z = 3
+            Z = 4
+        })
+
+        MakeText({
+            Parent = Items.Brand.Instance,
+            Text = Window.Name,
+            TextSize = 15,
+            Bold = true,
+            Truncate = true,
+            Pos = UDim2.fromOffset(44, 9),
+            Size = UDim2.new(1, -54, 1, -22),
+            Z = 4
         })
 
         Items.Search = MakeFrame({
             Parent = Items.TopBar.Instance,
-            Pos = UDim2.fromOffset(50, 11),
-            Size = UDim2.fromOffset(280, 30),
+            Pos = UDim2.fromOffset(Inset, 9),
+            Size = UDim2.fromOffset(math.floor(BodyW * 0.55), 30),
             Color = "Element",
             Round = 5,
             Z = 3
@@ -2608,8 +2635,8 @@ local Library = { } do
             Text = LocalPlayer.DisplayName,
             TextSize = 15,
             Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, -56, 0, 8),
-            Size = UDim2.fromOffset(240, 18),
+            Pos = UDim2.new(1, -52, 0, 6),
+            Size = UDim2.fromOffset(math.floor(BodyW * 0.29), 18),
             Color = "Text",
             Align = Enum.TextXAlignment.Right,
             Truncate = true,
@@ -2619,7 +2646,7 @@ local Library = { } do
         Items.Version = MakeFrame({
             Parent = Items.TopBar.Instance,
             Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, -56, 0, 29),
+            Pos = UDim2.new(1, -52, 0, 26),
             Size = UDim2.fromOffset(36, 14),
             Color = "Background",
             Round = 3,
@@ -3120,16 +3147,16 @@ local Library = { } do
 
         Items.Content = MakeFrame({
             Parent = Items.Main.Instance,
-            Pos = UDim2.fromOffset(15, ContentY),
-            Size = UDim2.fromOffset(W - 30, ContentH),
+            Pos = UDim2.fromOffset(SubX, ContentY),
+            Size = UDim2.fromOffset(SubW, ContentH),
             Clip = true,
             Z = 2
         })
 
         Window.Items = Items
 
-        Items.Root:MakeDraggable(Items.Main.Instance)
-        Items.Root:MakeDraggable(Items.Rail.Instance)
+        Items.Root:MakeDraggable(Items.TopBar.Instance)
+        Items.Root:MakeDraggable(Items.Brand.Instance)
 
         table.insert(Library.Windows, Window)
 
@@ -3144,12 +3171,10 @@ local Library = { } do
         end
 
         function Window:LayoutRail()
-            local Count = #Window.Tabs
-            local NewH = Count > 0 and (50 * Count + 10) or RailH
-            local NewY = math.floor((H - NewH) / 2)
-
-            Items.Rail.Instance.Size = UDim2.fromOffset(RailW, NewH)
-            Items.Rail.Instance.Position = UDim2.fromOffset(0, NewY)
+            local Scroll = Items.RailScroll.Instance
+            local Height = #Window.Tabs * 42
+            Scroll.CanvasSize = UDim2.fromOffset(0, Height)
+            Scroll.ScrollBarThickness = Height > H - 74 and 3 or 0
         end
 
         function Window:FitSubBar(Instant)
@@ -3299,13 +3324,13 @@ local Library = { } do
 
         local Items = { }
         local Index = #Window.Tabs
-        local RowY = 10 + Index * 50
+        local RowY = Index * 42
 
         Items.Row = MakeFrame({
-            Parent = Window.Items.Rail.Instance,
-            Pos = UDim2.fromOffset(10, RowY),
-            Size = UDim2.fromOffset(40, 40),
-            Color = "Element",
+            Parent = Window.Items.RailScroll.Instance,
+            Pos = UDim2.fromOffset(8, RowY),
+            Size = UDim2.new(1, -17, 0, 36),
+            Color = "Light",
             Round = 8,
             Clip = true,
             Z = 3
@@ -3314,9 +3339,9 @@ local Library = { } do
         SetRest(Items.Row.Instance, "BackgroundTransparency", 1)
 
         Items.Bar = MakeFrame({
-            Parent = Window.Items.Rail.Instance,
+            Parent = Items.Row.Instance,
             Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 0, 0, RowY + 20),
+            Pos = UDim2.new(0, 0, 0.5, 0),
             Size = UDim2.fromOffset(3, 0),
             Color = "Accent",
             Round = 4,
@@ -3338,8 +3363,19 @@ local Library = { } do
             Parent = Items.Row.Instance,
             Icon = Tab.Icon,
             Pos = UDim2.fromOffset(10, 10),
-            Size = UDim2.fromOffset(20, 20),
+            Size = UDim2.fromOffset(16, 16),
             Color = "DimIcon",
+            Z = 4
+        })
+
+        Items.Label = MakeText({
+            Parent = Items.Row.Instance,
+            Text = Tab.Name,
+            TextSize = 13,
+            Pos = UDim2.fromOffset(34, 0),
+            Size = UDim2.new(1, -42, 1, 0),
+            Color = "DimText",
+            Truncate = true,
             Z = 4
         })
 
@@ -3381,8 +3417,6 @@ local Library = { } do
             PaddingRight = UDim.new(0, 8)
         })
 
-        Window.Items.Root:MakeDraggable(Items.SubRow.Instance)
-
         Tab.SubLayout = Items.SubLayout.Instance
 
         Library:Connect(Tab.SubLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
@@ -3408,6 +3442,9 @@ local Library = { } do
                 ImageColor3 = Active and Library.Theme.Accent or Library.Theme.DimIcon
             })
 
+            local LabelColor = Active and "Text" or "DimText"
+            Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
+            Items.Label:Tween({ TextColor3 = Library.Theme[LabelColor] })
             Items.Row:Tween({ BackgroundTransparency = Active and 0 or 1 })
             Items.Bar:Tween({ Size = UDim2.fromOffset(3, Active and 16 or 0) })
         end
@@ -3500,18 +3537,17 @@ local Library = { } do
         local ColW = Window.ColW
         local Col2X = Window.Col2X
 
-        local TextW = math.ceil(MeasureText(SubTab.Name, 15, 300, UiFont).X)
-        local CollapsedW = 40
-        local ExpandedW = 37 + TextW + 12
+        local TextW = math.clamp(math.ceil(MeasureText(SubTab.Name, 13, 300, UiFont).X), 24, 160)
+        local PillW = 34 + TextW + 10
 
-        SubTab.CollapsedW = CollapsedW
-        SubTab.ExpandedW = ExpandedW
+        SubTab.CollapsedW = PillW
+        SubTab.ExpandedW = PillW
 
         Items.Pill = MakeFrame({
             Parent = Tab.Items.SubRow.Instance,
-            Size = UDim2.fromOffset(CollapsedW, 30),
-            Color = "Element",
-            Round = 5,
+            Size = UDim2.fromOffset(PillW, 26),
+            Color = "Light",
+            Round = 6,
             Clip = true,
             Z = 22
         })
@@ -3523,8 +3559,8 @@ local Library = { } do
             Parent = Items.Pill.Instance,
             Icon = SubTab.Icon,
             Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 11, 0.5, 0),
-            Size = UDim2.fromOffset(18, 18),
+            Pos = UDim2.new(0, 10, 0.5, 0),
+            Size = UDim2.fromOffset(15, 15),
             Color = "DimIcon",
             Z = 23
         })
@@ -3532,32 +3568,14 @@ local Library = { } do
         Items.Label = MakeText({
             Parent = Items.Pill.Instance,
             Text = SubTab.Name,
-            TextSize = 15,
+            TextSize = 13,
             Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 37, 0.5, 0),
-            Size = UDim2.fromOffset(TextW + 8, 20),
-            Color = "Text",
+            Pos = UDim2.new(0, 34, 0.5, 0),
+            Size = UDim2.fromOffset(TextW, 20),
+            Color = "DimText",
+            Truncate = true,
             Z = 23
         })
-
-        SetRest(Items.Label.Instance, "TextTransparency", 1)
-
-        local function SyncWidth()
-            local Bounds = math.ceil(Items.Label.Instance.TextBounds.X)
-            if Bounds <= 0 then return end
-
-            ExpandedW = 37 + Bounds + 12
-            SubTab.ExpandedW = ExpandedW
-            Items.Label.Instance.Size = UDim2.fromOffset(Bounds + 8, 20)
-
-            if Tab.Current == SubTab then
-                Items.Pill.Instance.Size = UDim2.fromOffset(ExpandedW, 30)
-                Window:FitSubBar(true)
-            end
-        end
-
-        Library:Connect(Items.Label.Instance:GetPropertyChangedSignal("TextBounds"), SyncWidth)
-        task.defer(SyncWidth)
 
         Items.Hit = MakeButton({
             Parent = Items.Pill.Instance,
@@ -3599,10 +3617,12 @@ local Library = { } do
                 for _, Section in Column.Sections do
                     Section.Y = Y
                     Section.Items.Holder.Instance.Position = UDim2.fromOffset(0, Y)
-                    Y += Section.Height + 16
+                    if Section.Height > 0 then
+                        Y += Section.Height + 10
+                    end
                 end
 
-                Scroll.Instance.CanvasSize = UDim2.fromOffset(0, math.max(Y - 16, 0))
+                Scroll.Instance.CanvasSize = UDim2.fromOffset(0, math.max(Y - 10, 0))
             end
 
             return Column
@@ -3614,15 +3634,13 @@ local Library = { } do
 
         function SubTab:SetVisual(Active, Instant)
             Library:StampResting(Items.Pill.Instance, "BackgroundTransparency", Active and 0 or 1)
-            Library:StampResting(Items.Label.Instance, "TextTransparency", Active and 0 or 1)
 
             local Info = Instant and TweenInfo.new(0)
             or TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 
-            local Width = Active and ExpandedW or CollapsedW
-
-            Library:Tween({ Size = UDim2.fromOffset(Width, 30) }, Info, Items.Pill.Instance)
-            Library:Tween({ TextTransparency = Active and 0 or 1 }, Info, Items.Label.Instance)
+            local LabelColor = Active and "Text" or "DimText"
+            Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
+            Items.Label:Tween({ TextColor3 = Library.Theme[LabelColor] }, Info)
 
             Items.Icon:ChangeItemTheme({ ImageColor3 = Active and "Accent" or "DimIcon" })
             Items.Icon:Tween({
@@ -3652,11 +3670,8 @@ local Library = { } do
             local Parts = Section.Items
 
             local Objects = {
-                Parts.Header.Instance,
-                Parts.HeaderFill.Instance,
-                Parts.Label.Instance,
-                Parts.Frame.Instance,
-                Parts.BodyFill.Instance
+                Parts.Holder.Instance,
+                Parts.Label.Instance
             }
 
             for _, Object in Objects do
@@ -3719,7 +3734,6 @@ local Library = { } do
             for _, Column in SubTab.Columns do
                 for _, Section in Column.Sections do
                     Section.Items.Holder.Instance.Position = UDim2.fromOffset(0, Section.Y)
-                    Section.Items.Frame.Instance.Position = UDim2.fromOffset(0, 26)
 
                     for _, Data in Section.Rows do
                         Data.Frame:CancelFade()
@@ -3907,69 +3921,32 @@ local Library = { } do
         Items.Holder = MakeFrame({
             Parent = Column.Scroll.Instance,
             Size = UDim2.fromOffset(Column.Width, 40),
+            Color = "Section",
+            Round = 9,
             Z = 3
         })
-
-        local HeaderTextW = math.ceil(MeasureText(Section.Name, 15, 240, UiFont).X)
-        local HeaderW = HeaderTextW + 26
 
         Items.Header = MakeFrame({
             Parent = Items.Holder.Instance,
-            Pos = UDim2.fromOffset(0, 1),
-            Size = UDim2.fromOffset(HeaderW, 25),
-            Color = "Section",
-            Round = 10,
-            Z = 3
-        })
-
-        Items.HeaderFill = MakeFrame({
-            Parent = Items.Header.Instance,
-            Pos = UDim2.fromOffset(0, 15),
-            Size = UDim2.fromOffset(HeaderW, 10),
-            Color = "Section",
+            Size = UDim2.fromOffset(Column.Width, 30),
             Z = 3
         })
 
         Items.Label = MakeText({
             Parent = Items.Header.Instance,
             Text = Section.Name,
-            TextSize = 15,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 13, 0.5, 1),
-            Size = UDim2.fromOffset(HeaderTextW + 6, 20),
-            Color = "Text",
+            TextSize = 14,
+            Bold = true,
+            Truncate = true,
+            Pos = UDim2.fromOffset(14, 0),
+            Size = UDim2.new(1, -28, 1, 0),
             Z = 4
         })
 
-        local function SyncHeader()
-            local Bounds = math.ceil(Items.Label.Instance.TextBounds.X)
-            if Bounds <= 0 then return end
-
-            HeaderTextW = Bounds
-            HeaderW = Bounds + 26
-
-            Items.Label.Instance.Size = UDim2.fromOffset(Bounds + 6, 20)
-            Items.Header.Instance.Size = UDim2.fromOffset(HeaderW, 25)
-            Items.HeaderFill.Instance.Size = UDim2.fromOffset(HeaderW, 10)
-        end
-
-        Library:Connect(Items.Label.Instance:GetPropertyChangedSignal("TextBounds"), SyncHeader)
-        task.defer(SyncHeader)
-
         Items.Frame = MakeFrame({
             Parent = Items.Holder.Instance,
-            Pos = UDim2.fromOffset(0, 26),
+            Pos = UDim2.fromOffset(0, 30),
             Size = UDim2.fromOffset(Column.Width, 14),
-            Color = "Section",
-            Round = 10,
-            Z = 3
-        })
-
-        Items.BodyFill = MakeFrame({
-            Parent = Items.Frame.Instance,
-            Pos = UDim2.fromOffset(0, 0),
-            Size = UDim2.fromOffset(10, 10),
-            Color = "Section",
             Z = 3
         })
 
@@ -3996,7 +3973,7 @@ local Library = { } do
 
             Items.Frame.Instance.Size = UDim2.fromOffset(Section.Width, FrameHeight)
             Items.Holder.Instance.Visible = Visible > 0
-            Section.Height = Visible > 0 and (26 + FrameHeight) or 0
+            Section.Height = Visible > 0 and (30 + FrameHeight) or 0
             Items.Holder.Instance.Size = UDim2.fromOffset(Section.Width, math.max(Section.Height, 1))
 
             Column:Reflow()
