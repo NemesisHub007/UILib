@@ -6530,8 +6530,18 @@ local Library = { } do
 
         local function FitRow(Row)
             if Row.Removing or not Row.Slot.Instance.Parent then return end
-            local TextHeight = math.ceil(Row.Label.Instance.AbsoluteSize.Y / Library:GetScreenScale())
-            local TargetHeight = math.max(RowHeight, TextHeight + 2)
+            local Label = Row.Label.Instance
+            local TextWidth = math.max(1, math.floor(Label.AbsoluteSize.X / Library:GetScreenScale()))
+            local Text = Label.Text
+            if Row.MeasuredWidth == TextWidth and Row.MeasuredText == Text then return end
+            local Bounds = MeasureText(Text, Label.TextSize, TextWidth, Label.FontFace)
+            -- Measurement can yield; a clear or fade may have started meanwhile.
+            if Row.Removing or not Row.Slot.Instance.Parent then return end
+            Row.MeasuredWidth = TextWidth
+            Row.MeasuredText = Text
+            local TextHeight = math.max(RowHeight - 2, math.ceil(Bounds.Y))
+            Label.Size = UDim2.new(1, -36, 0, TextHeight)
+            local TargetHeight = TextHeight + 2
             if Row.Height ~= TargetHeight then
                 Row.Height = TargetHeight
                 Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, TargetHeight) })
@@ -6566,11 +6576,14 @@ local Library = { } do
             table.remove(Rows, Index)
         end
 
-        local function AddRow(Name, Status, Duration)
+        local function AddRow(Name, Status, Duration, Plain)
             if not Alive() then return nil end
             Order += 1
             local Prefix = Status == "warn" and "[!] Step "
                 or Status == "error" and "[-] Step " or "[+] Step "
+            if Plain then
+                Prefix = Status == "warn" and "[!] " or Status == "error" and "[-] " or "[+] "
+            end
             local TextColor = Status == "warn" and Color3.fromRGB(190, 119, 55)
                 or Status == "error" and Color3.fromRGB(180, 74, 74)
                 or Color3.fromRGB(215, 215, 220)
@@ -6593,7 +6606,7 @@ local Library = { } do
                 Z = 68
             })
             Label.Instance.Active = false
-            Label.Instance.AutomaticSize = Enum.AutomaticSize.Y
+            Label.Instance.AutomaticSize = Enum.AutomaticSize.None
             Label.Instance.TextYAlignment = Enum.TextYAlignment.Top
             Label:ChangeItemTheme({
                 TextColor3 = function()
@@ -6672,6 +6685,51 @@ local Library = { } do
             self:Step(Name, Ok, Duration)
             return Ok, Result
         end
+
+        local function FormatResponse(Value)
+            if Value == nil then return "Server returned nil (no payload)", "warn" end
+            if type(Value) == "string" then
+                if not string.find(Value, "%S") then return "Server returned an empty string", "warn" end
+                -- Make control characters visible instead of rendering blank text.
+                local Text = string.gsub(Value, "[%z\1-\8\11\12\14-\31\127]", function(Character)
+                    return string.format("\\x%02X", string.byte(Character))
+                end)
+                return Text, "info"
+            end
+            if type(Value) == "table" then
+                local Ok, Json = pcall(HttpService.JSONEncode, HttpService, Value)
+                if Ok then
+                    local Rejected = rawget(Value, "ok") == false or rawget(Value, "success") == false
+                        or rawget(Value, "Success") == false
+                    return Json, Rejected and "error" or "info"
+                end
+                return "Response could not be encoded: " .. tostring(Json), "error"
+            end
+            return tostring(Value), Value == false and "error" or "info"
+        end
+
+        -- Plain logs have a status marker without the boot-step prefix.
+        function Actions:Log(Value, Duration, Status)
+            local Text, DetectedStatus = FormatResponse(Value)
+            return AddRow(Text, Status or DetectedStatus, Duration, true)
+        end
+
+        function Actions:Response(Name, Value, Duration, CallOk)
+            local Text, Status = FormatResponse(Value)
+            if CallOk == false then Status = "error" end
+            local Label = tostring(Name or "Server response")
+            local Separator = CallOk == false and " failed: " or " -> "
+            return AddRow(Label .. Separator .. Text, Status, Duration, true)
+        end
+
+        -- Execute an explicit request and automatically log its returned payload.
+        -- Ok describes pcall success; a payload with ok=false is still shown in red.
+        function Actions:Request(Name, Callback, Duration)
+            local Ok, Result = pcall(Callback)
+            self:Response(Name, Result, Duration, Ok)
+            return Ok, Result
+        end
+
 
         function Actions:SetTitle(Text)
             if Alive() then Title.Instance.Text = tostring(Text) end
