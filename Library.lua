@@ -1002,6 +1002,8 @@ local Library = { } do
     end
 
     Library.Unload = function(Self)
+        local CancelCapture = rawget(Library, "CancelKeyCapture")
+        if CancelCapture then CancelCapture(Library) end
         for _, Connection in Library.Connections do
             pcall(function()
                 Connection:Disconnect()
@@ -2254,38 +2256,58 @@ local Library = { } do
         return nil
     end
 
-    local function CaptureKey(State, Display, OnPicked)
-        if State.Picking then return end
+    Library.CancelKeyCapture = function(Self)
+        local Session = rawget(Library, "KeyCapture")
+        if not Session then return end
+        Library.KeyCapture = nil
+        Library.Binding = false
+        Session.State.Picking = false
+        if Session.Connection then Session.Connection:Disconnect() end
+        if Session.Display.Parent then Session.Display.Text = Session.PreviousText end
+    end
 
+    local function CaptureKey(State, Display, OnPicked, KeyboardOnly)
+        if State.Picking then return end
+        Library:CancelKeyCapture()
+        local Session = {
+            State = State, Display = Display, PreviousText = Display.Text,
+            Deadline = os.clock() + 15
+        }
+        Library.KeyCapture = Session
         State.Picking = true
         Library.Binding = true
         Display.Text = ". . ."
 
-        task.wait()
+        Session.Connection = Library:Connect(UserInputService.InputBegan, function(Input)
+            if Library.KeyCapture ~= Session then return end
+            local Keyboard = Input.UserInputType == Enum.UserInputType.Keyboard
+            local Mouse = Input.UserInputType == Enum.UserInputType.MouseButton1
+                or Input.UserInputType == Enum.UserInputType.MouseButton2
+                or Input.UserInputType == Enum.UserInputType.MouseButton3
+            if not Keyboard and (KeyboardOnly or not Mouse) then return end
 
-        local Connection
-
-        Connection = UserInputService.InputBegan:Connect(function(Input)
-            if Input.UserInputType == Enum.UserInputType.MouseMovement then return end
-
-            Connection:Disconnect()
-
-            local IsBack = Input.KeyCode == Enum.KeyCode.Backspace
-            local IsEsc = Input.KeyCode == Enum.KeyCode.Escape
-
-            if IsBack or IsEsc then
-                OnPicked(nil)
-            elseif Input.UserInputType == Enum.UserInputType.Keyboard then
-                OnPicked(Input.KeyCode)
-            else
-                OnPicked(Input.UserInputType)
-            end
-
+            -- Release the capture BEFORE calling code which can fail or yield.
+            -- Suppress this same input in other listeners for the current dispatch.
+            Library:CancelKeyCapture()
+            Library.BlockedInput = Input
             task.defer(function()
-                Library.Binding = false
+                if Library.BlockedInput == Input then Library.BlockedInput = nil end
             end)
+            if Input.KeyCode == Enum.KeyCode.Escape then return end
+            local Key = Keyboard and Input.KeyCode or Input.UserInputType
+            if Input.KeyCode == Enum.KeyCode.Backspace then Key = nil end
+            Library:SafeCall(OnPicked, Key)
         end)
     end
+
+    Library:Connect(RunService.Heartbeat, function()
+        local Session = rawget(Library, "KeyCapture")
+        if Session and (not Session.Display.Parent or not Session.State.Picking
+            or Session.State.IsOpen == false or os.clock() >= Session.Deadline) then
+            Library:CancelKeyCapture()
+        end
+    end)
+
 
     local function KeyMatches(Input, Key)
         return Input.KeyCode == Key or Input.UserInputType == Key
@@ -2295,7 +2317,8 @@ local Library = { } do
         for Index = #Library.KeybindPanels, 1, -1 do
             local Panel = Library.KeybindPanels[Index]
             if Panel.Instance.Parent then
-                Panel:Refresh()
+                local Ok, Result = pcall(Panel.Refresh, Panel)
+                if not Ok then Library.LastKeybindError = Result end
             else
                 table.remove(Library.KeybindPanels, Index)
             end
@@ -3081,32 +3104,10 @@ local Library = { } do
         end)
 
         KeyBoxHit:Connect("MouseButton1Click", function()
-            if KeyState.Picking then return end
-
-            KeyState.Picking = true
-            Library.Binding = true
-            KeyText.Instance.Text = ". . ."
-
-            task.wait()
-
-            local Connection
-
-            Connection = UserInputService.InputBegan:Connect(function(Input)
-                if Input.UserInputType ~= Enum.UserInputType.Keyboard then return end
-
-                Connection:Disconnect()
-
-                if Input.KeyCode ~= Enum.KeyCode.Escape then
-                    Library.MenuKeybind = Input.KeyCode
-                end
-
+            CaptureKey(KeyState, KeyText.Instance, function(Key)
+                if Key then Library.MenuKeybind = Key end
                 KeyText.Instance.Text = KeyName(Library.MenuKeybind)
-                KeyState.Picking = false
-
-                task.defer(function()
-                    Library.Binding = false
-                end)
-            end)
+            end, true)
         end)
 
         local UnloadButton = MakeFrame({
@@ -3257,7 +3258,9 @@ local Library = { } do
         end
 
         Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-            if Processed or Library.Binding then return end
+            if Library.Binding or Library.BlockedInput == Input then return end
+            if UserInputService:GetFocusedTextBox() then return end
+            if Processed and Input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 
             if Input.KeyCode == Library.MenuKeybind then
                 Window:SetOpen(not Window.IsOpen)
@@ -4180,10 +4183,11 @@ local Library = { } do
 
             local Keybind = {
                 Name = KParams.Name or (Toggle.Name == "Enabled" and Section.SubTab.Name or Toggle.Name),
-                Toggle = Toggle,
+                LinkedToggle = Toggle,
                 SourceInstance = Row.Instance,
                 ShowInList = KParams.ShowInList ~= false,
                 Key = KParams.Default,
+                RespectProcessed = KParams.RespectProcessed == true,
                 Mode = KParams.Mode or "Toggle",
                 Flag = KParams.Flag,
                 Picking = false,
@@ -4326,7 +4330,8 @@ local Library = { } do
             end)
 
             Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-                if Processed or Library.Binding or Keybind.Picking or not Keybind.Key then return end
+                if Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
+                if Processed and (Keybind.RespectProcessed or Input.UserInputType ~= Enum.UserInputType.Keyboard) then return end
                 if UserInputService:GetFocusedTextBox() then return end
                 if not KeyMatches(Input, Keybind.Key) then return end
 
@@ -5177,10 +5182,11 @@ local Library = { } do
 
         local Keybind = {
             Name = Params.Name or "Keybind",
-            Toggle = Params.Toggle,
+            LinkedToggle = Params.Toggle,
             Active = Params.Active == true,
             ShowInList = Params.ShowInList ~= false,
             Key = Params.Default,
+            RespectProcessed = Params.RespectProcessed == true,
             Flag = Params.Flag,
             Callback = Params.Callback or function() end,
             Picking = false,
@@ -5333,7 +5339,8 @@ local Library = { } do
         end)
 
         Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-            if Processed or Library.Binding or Keybind.Picking or not Keybind.Key then return end
+            if Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
+                if Processed and (Keybind.RespectProcessed or Input.UserInputType ~= Enum.UserInputType.Keyboard) then return end
                 if UserInputService:GetFocusedTextBox() then return end
             if not KeyMatches(Input, Keybind.Key) then return end
 
@@ -6335,8 +6342,11 @@ local Library = { } do
             local Active = { }
             local Count = 0
             for Order, Source in Library.KeybindSources do
-                local Enabled = Source.Active
-                if Source.Toggle then Enabled = Source.Toggle.Value end
+                -- Source may inherit Library.Toggle, which is a FUNCTION.
+                -- Read only instance-owned state, never library factory methods.
+                local Owner = rawget(Source, "LinkedToggle")
+                local Enabled = rawget(Source, "Active")
+                if Owner then Enabled = Owner.Value end
                 if Source.ShowInList and Source.SourceInstance.Parent and Enabled then
                     Count += 1
                     Active[Source] = true
@@ -6346,7 +6356,7 @@ local Library = { } do
                     Row.CollapseAt = nil
                     Row.DestroyAt = nil
                     Row.Name.Instance.Text = tostring(Source.Name)
-                    Row.Mode.Instance.Text = Source.Mode == "Hold" and "hold" or Source.Toggle and "toggle" or "active"
+                    Row.Mode.Instance.Text = Source.Mode == "Hold" and "hold" or Owner and "toggle" or "active"
                     local KeyText = KeyName(Source.Key)
                     local Short = { LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift",
                         RightShift = "RShift", LeftAlt = "LAlt", RightAlt = "RAlt",
