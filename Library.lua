@@ -6177,6 +6177,228 @@ local Library = { } do
         return Config
     end
 
+    -- Independent HUD; Window inherits this method through Library.__index.
+    Library.ActionsList = function(Self, Params)
+        Params = Params or { }
+
+        local HeaderHeight = 27
+        local Width = math.max(40, tonumber(Params.Width) or 220)
+        local Height = math.max(0, tonumber(Params.Height) or 240)
+        local Size = Params.Size
+        if typeof(Size) == "Vector2" then
+            Size = UDim2.fromOffset(Size.X, Size.Y)
+        elseif typeof(Size) ~= "UDim2" then
+            Size = UDim2.fromOffset(Width, Height + HeaderHeight)
+        end
+
+        local MaxItems = math.max(1, math.floor(tonumber(Params.MaxItems) or 10))
+        local DefaultDuration = math.max(0, tonumber(Params.Duration) or 4)
+        local Position = Params.Position or UDim2.fromOffset(20, 180)
+        local Visible = Params.Visible ~= false
+        local Rows = { }
+        local Order = 0
+        local RowHeight = 23
+        local Actions = { }
+
+        local Root = MakeFrame({
+            Parent = Library.Holder.Instance,
+            Pos = Position + UDim2.fromOffset(0, 6),
+            Size = Size,
+            Z = 65
+        })
+        Root.Instance.Active = false
+
+        local Header = MakeFrame({
+            Parent = Root.Instance,
+            Size = UDim2.new(1, 0, 0, HeaderHeight),
+            Color = "Section",
+            Z = 66
+        })
+        local Title = MakeText({
+            Parent = Header.Instance,
+            Text = tostring(Params.Name or Params.Title or "Actions list"),
+            TextSize = 13,
+            Size = UDim2.new(1, -12, 1, 0),
+            Pos = UDim2.fromOffset(6, 0),
+            Align = Enum.TextXAlignment.Center,
+            Truncate = true,
+            Z = 67
+        })
+        Title.Instance.Active = false
+
+        local Body = MakeFrame({
+            Parent = Root.Instance,
+            Pos = UDim2.fromOffset(0, HeaderHeight),
+            Size = UDim2.new(1, 0, 1, -HeaderHeight),
+            Color = "Background",
+            Clip = true,
+            Z = 66
+        })
+        Body.Instance.Active = false
+        SetRest(Body.Instance, "BackgroundTransparency", 0.4)
+
+        Library:Create("UIPadding", {
+            Parent = Body.Instance,
+            PaddingTop = UDim.new(0, 5),
+            PaddingBottom = UDim.new(0, 5),
+            PaddingLeft = UDim.new(0, 8),
+            PaddingRight = UDim.new(0, 8)
+        })
+        Library:Create("UIListLayout", {
+            Parent = Body.Instance,
+            FillDirection = Enum.FillDirection.Vertical,
+            SortOrder = Enum.SortOrder.LayoutOrder,
+            Padding = UDim.new(0, 0)
+        })
+
+        local function Alive()
+            return Root.Instance.Parent ~= nil
+        end
+
+        local function Remove(Row)
+            if Row.Removing or not Row.Slot.Instance.Parent then return end
+            Row.Removing = true
+
+            -- A simultaneous HUD fade must never restore an outgoing label.
+            Library:StampResting(Row.Label.Instance, "TextTransparency", 1)
+            Row.Slot:FadeDescendants(false, function()
+                Row.Slot.Instance:Destroy()
+                -- Rows are short-lived; release their theme registrations too.
+                local ThemeData = Library.ThemeMap[Row.Label.Instance]
+                Library.ThemeMap[Row.Label.Instance] = nil
+                local Index = table.find(Library.ThemingStuff, ThemeData)
+                if Index then table.remove(Library.ThemingStuff, Index) end
+                local RowIndex = table.find(Rows, Row)
+                if RowIndex then table.remove(Rows, RowIndex) end
+            end)
+            Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, 0) })
+        end
+
+        function Actions:Step(Name, Success, Duration)
+            if not Alive() then return nil end
+            Success = Success ~= false
+            Order += 1
+
+            local Slot = MakeFrame({
+                Parent = Body.Instance,
+                Size = UDim2.new(1, 0, 0, 0),
+                Clip = true,
+                Z = 67
+            })
+            Slot.Instance.Active = false
+            Slot.Instance.LayoutOrder = Order
+
+            local Label = MakeText({
+                Parent = Slot.Instance,
+                Text = (Success and "[+] Step " or "[-] Step ") .. tostring(Name),
+                TextSize = 13,
+                Size = UDim2.new(1, 0, 0, RowHeight - 2),
+                Truncate = true,
+                Z = 68
+            })
+            Label.Instance.Active = false
+            Label:ChangeItemTheme({
+                TextColor3 = function()
+                    local StatusColor = Success and Color3.fromRGB(140, 211, 157)
+                        or Color3.fromRGB(232, 139, 139)
+                    return Library.Theme.Text:Lerp(StatusColor, 0.8)
+                end
+            })
+            Label.Instance.TextColor3 = Library.ThemeMap[Label.Instance].Properties.TextColor3()
+            SetRest(Label.Instance, "TextTransparency", 0)
+
+            local Row = {
+                Slot = Slot,
+                Label = Label,
+                Expires = os.clock() + math.max(0, tonumber(Duration) or DefaultDuration)
+            }
+            table.insert(Rows, Row)
+
+            if Visible then
+                Slot:FadeDescendants(true)
+            else
+                Label.Instance.TextTransparency = 1
+            end
+            Slot:Tween({ Size = UDim2.new(1, 0, 0, RowHeight) })
+
+            local Count = 0
+            for _, Entry in Rows do
+                if not Entry.Removing then Count += 1 end
+            end
+            for _, Entry in Rows do
+                if Count <= MaxItems then break end
+                if not Entry.Removing then
+                    Remove(Entry)
+                    Count -= 1
+                end
+            end
+            return Row
+        end
+
+        Actions.Add = Actions.Step
+
+        function Actions:Success(Name, Duration)
+            return self:Step(Name, true, Duration)
+        end
+
+        function Actions:Fail(Name, Duration)
+            return self:Step(Name, false, Duration)
+        end
+
+        function Actions:Run(Name, Callback, Duration)
+            local Ok, Result = pcall(Callback)
+            self:Step(Name, Ok, Duration)
+            return Ok, Result
+        end
+
+        function Actions:SetTitle(Text)
+            if Alive() then Title.Instance.Text = tostring(Text) end
+        end
+
+        function Actions:SetVisible(Bool)
+            if not Alive() then return end
+            Bool = Bool == true
+            if Visible == Bool then return end
+            Visible = Bool
+            for _, Row in Rows do
+                -- Retire a row's entrance callback before the parent owns its fade.
+                if not Row.Removing then Row.Slot:CancelFade() end
+            end
+            Root:FadeDescendants(Bool)
+        end
+
+        function Actions:Clear()
+            if not Alive() then return end
+            for _, Row in Rows do Remove(Row) end
+        end
+
+        Actions.Instance = Root.Instance
+        -- Only the header receives drag input; the body and rows pass clicks on.
+        Root:MakeDraggable(Header.Instance)
+
+        if Visible then
+            Root:FadeDescendants(true)
+            Root:Tween({ Position = Position })
+        else
+            Root.Instance.Position = Position
+            Root.Instance.Visible = false
+        end
+
+        -- Tracked by Unload; no unowned per-row expiration tasks.
+        Library:Thread(function()
+            while Alive() do
+                local Now = os.clock()
+                for _, Row in Rows do
+                    if not Row.Removing and Now >= Row.Expires then Remove(Row) end
+                end
+                task.wait(0.05)
+            end
+        end)
+
+        return Actions
+    end
+
+
     Library.Watermark = function(Self, Params)
         Params = Params or { }
 
