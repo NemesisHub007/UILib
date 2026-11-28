@@ -4,33 +4,45 @@ end
 
 local Env = GetEnv()
 
-if Env.Zolar and Env.Zolar.Unload then
+if Env.Nemesis and Env.Nemesis.Unload then
     pcall(function()
-        Env.Zolar:Unload()
+        Env.Nemesis:Unload()
     end)
 end
 
 local Library = { } do
-    local cloneref = (type(cloneref) == "function" and cloneref) or function(Object)
-        return Object
-    end
-
     local clonefunction = (type(clonefunction) == "function" and clonefunction) or function(Fn)
         return Fn
     end
 
-    local HttpRequest = (type(request) == "function" and request)
+    local function SafeClone(Fn)
+        if type(Fn) ~= "function" then return nil end
+        local Ok, Cloned = pcall(clonefunction, Fn)
+        return (Ok and type(Cloned) == "function") and Cloned or Fn
+    end
+
+    local cloneref = SafeClone(cloneref) or function(Object)
+        return Object
+    end
+
+    local HttpRequest = SafeClone(
+        (type(request) == "function" and request)
         or (type(http_request) == "function" and http_request)
         or (type(http) == "table" and type(http.request) == "function" and http.request)
         or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+    )
 
-    local SetClipboard = (type(setclipboard) == "function" and setclipboard)
+    local SetClipboard = SafeClone(
+        (type(setclipboard) == "function" and setclipboard)
         or (type(toclipboard) == "function" and toclipboard)
         or (type(set_clipboard) == "function" and set_clipboard)
+    )
 
-    local ProtectGuiFn = (type(protectgui) == "function" and protectgui)
+    local ProtectGuiFn = SafeClone(
+        (type(protectgui) == "function" and protectgui)
         or (type(protect_gui) == "function" and protect_gui)
         or (type(syn) == "table" and type(syn.protect_gui) == "function" and syn.protect_gui)
+    )
 
     local Players = cloneref(game:GetService("Players"))
     local Workspace = cloneref(game:GetService("Workspace"))
@@ -69,27 +81,20 @@ local Library = { } do
     local function GetSafeGui()
         local Providers = {
             gethui,
-            getgui,
-            get_hidden_gui,
-            get_hidden_ui,
-            hiddenUI
+            getgui
         }
 
         for _, Provider in Providers do
-            if type(Provider) == "function" then
-                local Ok, Container = pcall(Provider)
+            local SafeProvider = SafeClone(Provider)
+            if SafeProvider then
+                local Ok, Container = pcall(SafeProvider)
                 if Ok and typeof(Container) == "Instance" then
                     return cloneref(Container)
                 end
             end
         end
 
-        local PlayerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-        if PlayerGui then
-            return cloneref(PlayerGui)
-        end
-
-        error("[Zolar] Safe GUI container unavailable (gethui/getgui not found).")
+        error("[Nemesis] Strict mode: gethui() or getgui() is required.")
     end
 
     local function SafeHttpGet(Url)
@@ -104,22 +109,14 @@ local Library = { } do
             end
         end
 
-        local Ok, Body = pcall(function()
-            return game:HttpGet(Url)
-        end)
-
-        if Ok and type(Body) == "string" then
-            return Body
-        end
-
         return nil
     end
 
     local SafeGuiParent = GetSafeGui()
 
-    Library.Directory = "Zolar"
-    Library.ConfigFolder = "Zolar/Configs"
-    Library.AssetsFolder = "Zolar/Assets"
+    Library.Directory = "Nemesis"
+    Library.ConfigFolder = "Nemesis/Configs"
+    Library.AssetsFolder = "Nemesis/Assets"
 
     if type(isfolder) == "function" and type(makefolder) == "function" then
         for _, Folder in { Library.Directory, Library.ConfigFolder, Library.AssetsFolder } do
@@ -219,6 +216,8 @@ local Library = { } do
     local IconPack
 
     pcall(function()
+        if type(loadstring) ~= "function" then return end
+
         local Url = "https://raw.githubusercontent.com/Footagesus/Icons/main/Main-v2.lua"
         local Source = SafeHttpGet(Url)
         if not Source then return end
@@ -1026,8 +1025,8 @@ local Library = { } do
         table.clear(Library.TouchShields)
         table.clear(Library.Windows)
 
-        if Env.Zolar == Library then
-            Env.Zolar = nil
+        if Env.Nemesis == Library then
+            Env.Nemesis = nil
         end
     end
 
@@ -5942,6 +5941,8 @@ local Library = { } do
             end
 
             IconButton(-66, "download", function()
+                if type(writefile) ~= "function" then return end
+
                 local Created
 
                 pcall(function()
@@ -6068,6 +6069,8 @@ local Library = { } do
         end
 
         Items.CreateHit:Connect("MouseButton1Down", function()
+            if type(writefile) ~= "function" then return end
+
             PlaySweep(Items.CreateSweep.Instance)
 
             local Name = string.gsub(Items.NameInput.Instance.Text, "[^%w _%-]", "")
@@ -6381,7 +6384,7 @@ local Library = { } do
     end
 
     Library.SaveConfigFile = function(Self, Name)
-        if not writefile then return false end
+        if type(writefile) ~= "function" then return false end
 
         writefile(Library.ConfigFolder .. "/" .. Name .. ".json", Library:GetConfig())
         return true
@@ -6428,7 +6431,7 @@ local Library = { } do
         end
     end)
 
-    Env.Zolar = Library
+    Env.Nemesis = Library
 end
 
 return Library
