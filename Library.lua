@@ -423,6 +423,8 @@ local Library = { } do
     Library.AccentShadows = { }
     Library.OpenFrames = { }
     Library.Windows = { }
+    Library.KeybindSources = { }
+    Library.KeybindPanels = { }
     Library.Notifs = { }
     Library.TouchButtons = { }
     Library.TouchShields = { }
@@ -1024,6 +1026,8 @@ local Library = { } do
         table.clear(Library.TouchButtons)
         table.clear(Library.TouchShields)
         table.clear(Library.Windows)
+        table.clear(Library.KeybindSources)
+        table.clear(Library.KeybindPanels)
 
         if Env.Nemesis == Library then
             Env.Nemesis = nil
@@ -2285,6 +2289,17 @@ local Library = { } do
 
     local function KeyMatches(Input, Key)
         return Input.KeyCode == Key or Input.UserInputType == Key
+    end
+
+    Library.RefreshKeybinds = function(Self)
+        for Index = #Library.KeybindPanels, 1, -1 do
+            local Panel = Library.KeybindPanels[Index]
+            if Panel.Instance.Parent then
+                Panel:Refresh()
+            else
+                table.remove(Library.KeybindPanels, Index)
+            end
+        end
     end
 
     Library.Notification = function(Self, Params)
@@ -4054,6 +4069,7 @@ local Library = { } do
             end
 
             Toggle.SetVisual(Toggle.Value, false)
+            Library:RefreshKeybinds()
             Library:SafeCall(Toggle.Callback, Toggle.Value)
         end
 
@@ -4163,6 +4179,10 @@ local Library = { } do
             KParams = KParams or { }
 
             local Keybind = {
+                Name = KParams.Name or (Toggle.Name == "Enabled" and Section.SubTab.Name or Toggle.Name),
+                Toggle = Toggle,
+                SourceInstance = Row.Instance,
+                ShowInList = KParams.ShowInList ~= false,
                 Key = KParams.Default,
                 Mode = KParams.Mode or "Toggle",
                 Flag = KParams.Flag,
@@ -4270,6 +4290,7 @@ local Library = { } do
                 end
 
                 SaveFlag()
+                Library:RefreshKeybinds()
             end
 
             function Keybind:Set(Key)
@@ -4278,6 +4299,7 @@ local Library = { } do
                 Keybind.Picking = false
 
                 SaveFlag()
+                Library:RefreshKeybinds()
             end
 
             AttachPopup({
@@ -4304,7 +4326,8 @@ local Library = { } do
             end)
 
             Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-                if Processed or Keybind.Picking or not Keybind.Key then return end
+                if Processed or Library.Binding or Keybind.Picking or not Keybind.Key then return end
+                if UserInputService:GetFocusedTextBox() then return end
                 if not KeyMatches(Input, Keybind.Key) then return end
 
                 if Keybind.Mode == "Hold" then
@@ -4332,6 +4355,7 @@ local Library = { } do
                 end
             end
 
+            table.insert(Library.KeybindSources, Keybind)
             Keybind:SetMode(Keybind.Mode, true)
             Keybind:Set(Keybind.Key)
 
@@ -5153,6 +5177,9 @@ local Library = { } do
 
         local Keybind = {
             Name = Params.Name or "Keybind",
+            Toggle = Params.Toggle,
+            Active = Params.Active == true,
+            ShowInList = Params.ShowInList ~= false,
             Key = Params.Default,
             Flag = Params.Flag,
             Callback = Params.Callback or function() end,
@@ -5202,6 +5229,7 @@ local Library = { } do
         end)
 
         Keybind.Items = Items
+        Keybind.SourceInstance = Row.Instance
 
         local PanelW = 170
 
@@ -5260,6 +5288,13 @@ local Library = { } do
             if Keybind.Flag then
                 Library.Flags[Keybind.Flag] = Key and tostring(Key) or "None"
             end
+            Library:RefreshKeybinds()
+        end
+
+        -- For standalone callbacks whose enabled state is managed externally.
+        function Keybind:SetActive(Bool)
+            Keybind.Active = Bool == true
+            Library:RefreshKeybinds()
         end
 
         function Keybind:Get()
@@ -5298,12 +5333,14 @@ local Library = { } do
         end)
 
         Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-            if Processed or Keybind.Picking or not Keybind.Key then return end
+            if Processed or Library.Binding or Keybind.Picking or not Keybind.Key then return end
+                if UserInputService:GetFocusedTextBox() then return end
             if not KeyMatches(Input, Keybind.Key) then return end
 
             Library:SafeCall(Keybind.Callback, Keybind.Key)
         end)
 
+        table.insert(Library.KeybindSources, Keybind)
         Keybind:Set(Keybind.Key)
 
         if Keybind.Flag then
@@ -6176,6 +6213,218 @@ local Library = { } do
 
         return Config
     end
+
+    -- Active bindings are synchronized by state changes, not by key presses alone.
+    Library.Keybinds = function(Self, Params)
+        Params = Params or { }
+        local Width = math.max(180, tonumber(Params.Width) or 250)
+        local HeaderHeight = 30
+        local RowHeight = 34
+        local Rows = { }
+        local RequestedVisible = Params.Visible ~= false
+        local Shown = false
+        local Panel = { }
+
+        local Root = MakeFrame({
+            Parent = Library.Holder.Instance,
+            Pos = Params.Position or UDim2.fromOffset(20, 480),
+            Size = UDim2.fromOffset(Width, HeaderHeight + 38),
+            Color = "Background", Round = 6, Clip = true, Z = 65
+        })
+        Root.Instance.Active = false
+        Root.Instance.Visible = false
+        SetRest(Root.Instance, "BackgroundTransparency", 0.3)
+        local Header = MakeFrame({
+            Parent = Root.Instance, Size = UDim2.new(1, 0, 0, HeaderHeight),
+            Color = "Section", Z = 66
+        })
+        local Title = MakeText({
+            Parent = Header.Instance, Text = tostring(Params.Name or Params.Title or "Keybinds"),
+            Pos = UDim2.fromOffset(11, 0), Size = UDim2.new(1, -48, 1, 0),
+            TextSize = 13, Truncate = true, Z = 67
+        })
+        local Counter = MakeText({
+            Parent = Header.Instance, Text = "0", Color = "DimText", TextSize = 12,
+            Pos = UDim2.new(1, -35, 0, 0), Size = UDim2.new(0, 24, 1, 0),
+            Align = Enum.TextXAlignment.Right, Z = 67
+        })
+        local Body = MakeFrame({
+            Parent = Root.Instance, Pos = UDim2.fromOffset(8, HeaderHeight + 4),
+            Size = UDim2.new(1, -16, 1, -HeaderHeight - 8), Z = 66
+        })
+        Body.Instance.Active = false
+        local Empty = MakeText({
+            Parent = Root.Instance, Text = "No active functions", Color = "DimText",
+            Pos = UDim2.fromOffset(10, HeaderHeight + 4),
+            Size = UDim2.new(1, -20, 0, 30), TextSize = 12,
+            Align = Enum.TextXAlignment.Center, Z = 67
+        })
+        for _, Text in { Title, Counter, Empty } do Text.Instance.Active = false end
+        local Layout = Library:Create("UIListLayout", {
+            Parent = Body.Instance, SortOrder = Enum.SortOrder.LayoutOrder,
+            FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 0)
+        })
+
+        local function Alive()
+            return Root.Instance.Parent ~= nil
+        end
+
+        local function Fit()
+            if not Alive() then return end
+            local HasRows = next(Rows) ~= nil
+            Empty.Instance.Visible = not HasRows
+            local Height = math.max(30, Layout.Instance.AbsoluteContentSize.Y / Library:GetScreenScale())
+            Root.Instance.Size = UDim2.fromOffset(Width, HeaderHeight + 8 + Height)
+        end
+
+        local function Visibility(Count)
+            local Want = RequestedVisible and (not Params.HideWhenEmpty or Count > 0)
+            if Want == Shown then return end
+            Shown = Want
+            for _, Row in Rows do Row.Slot:CancelFade() end
+            Root:FadeDescendants(Want)
+        end
+
+        local function Rest(Row, Transparency)
+            for _, Text in { Row.Name, Row.Key, Row.Mode } do
+                Library:StampResting(Text.Instance, "TextTransparency", Transparency)
+            end
+            Library:StampResting(Row.Badge.Instance, "BackgroundTransparency", Transparency)
+        end
+
+        local function NewRow(Source, Order)
+            local Slot = MakeFrame({ Parent = Body.Instance, Size = UDim2.new(1, 0, 0, 0), Clip = true, Z = 67 })
+            Slot.Instance.Active = false
+            Slot.Instance.LayoutOrder = Order
+            local Name = MakeText({
+                Parent = Slot.Instance, Pos = UDim2.fromOffset(3, 2),
+                Size = UDim2.new(1, -68, 0, 16), TextSize = 13, Truncate = true, Z = 68
+            })
+            local Mode = MakeText({
+                Parent = Slot.Instance, Pos = UDim2.fromOffset(3, 18),
+                Size = UDim2.new(1, -68, 0, 12), TextSize = 10, Color = "DimText", Z = 68
+            })
+            local Badge = MakeFrame({
+                Parent = Slot.Instance, Pos = UDim2.new(1, -59, 0, 5),
+                Size = UDim2.fromOffset(56, 23), Color = "Light", Round = 4, Z = 68
+            })
+            Badge.Instance.Active = false
+            local Key = MakeText({
+                Parent = Badge.Instance, Size = UDim2.new(1, -4, 1, 0),
+                Pos = UDim2.fromOffset(2, 0), TextSize = 11,
+                Align = Enum.TextXAlignment.Center, Truncate = true, Z = 69
+            })
+            for _, Text in { Name, Mode, Key } do Text.Instance.Active = false end
+            local Row = { Slot = Slot, Name = Name, Mode = Mode, Badge = Badge, Key = Key }
+            Rows[Source] = Row
+            return Row
+        end
+
+        local function Remove(Row)
+            if Row.CollapseAt then return end
+            Row.Slot:CancelFade()
+            Rest(Row, 1)
+            local Info = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+            for _, Text in { Row.Name, Row.Key, Row.Mode } do Text:Tween({ TextTransparency = 1 }, Info) end
+            Row.Badge:Tween({ BackgroundTransparency = 1 }, Info)
+            Row.CollapseAt = os.clock() + 0.2
+        end
+
+        function Panel:Refresh()
+            if not Alive() then return end
+            local Active = { }
+            local Count = 0
+            for Order, Source in Library.KeybindSources do
+                local Enabled = Source.Active
+                if Source.Toggle then Enabled = Source.Toggle.Value end
+                if Source.ShowInList and Source.SourceInstance.Parent and Enabled then
+                    Count += 1
+                    Active[Source] = true
+                    local Row = Rows[Source] or NewRow(Source, Order)
+                    local Enter = not Row.Present or Row.CollapseAt ~= nil
+                    Row.Present = true
+                    Row.CollapseAt = nil
+                    Row.DestroyAt = nil
+                    Row.Name.Instance.Text = tostring(Source.Name)
+                    Row.Mode.Instance.Text = Source.Mode == "Hold" and "hold" or Source.Toggle and "toggle" or "active"
+                    local KeyText = KeyName(Source.Key)
+                    local Short = { LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift",
+                        RightShift = "RShift", LeftAlt = "LAlt", RightAlt = "RAlt",
+                        MouseButton1 = "M1", MouseButton2 = "M2", MouseButton3 = "M3", None = "-" }
+                    Row.Key.Instance.Text = Short[KeyText] or KeyText
+                    if Enter then
+                        Row.Slot:CancelFade()
+                        Rest(Row, 0)
+                        if Shown then
+                            Row.Slot:FadeDescendants(true)
+                        else
+                            for _, Text in { Row.Name, Row.Key, Row.Mode } do Text.Instance.TextTransparency = 1 end
+                            Row.Badge.Instance.BackgroundTransparency = 1
+                        end
+                        Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, RowHeight) })
+                    end
+                end
+            end
+            for Source, Row in Rows do
+                if not Active[Source] then Remove(Row) end
+            end
+            Panel.Count = Count
+            Counter.Instance.Text = tostring(Count)
+            Visibility(Count)
+            Fit()
+        end
+
+        function Panel:SetVisible(Bool)
+            RequestedVisible = Bool == true
+            self:Refresh()
+        end
+
+        function Panel:SetTitle(Text)
+            if Alive() then Title.Instance.Text = tostring(Text) end
+        end
+
+        local function DestroyRow(Source, Row)
+            local Objects = Row.Slot.Instance:GetDescendants()
+            table.insert(Objects, Row.Slot.Instance)
+            for _, Object in Objects do
+                local Data = Library.ThemeMap[Object]
+                if Data then
+                    local Index = table.find(Library.ThemingStuff, Data)
+                    if Index then table.remove(Library.ThemingStuff, Index) end
+                    Library.ThemeMap[Object] = nil
+                end
+            end
+            Row.Slot.Instance:Destroy()
+            Rows[Source] = nil
+        end
+
+        Panel.Instance = Root.Instance
+        Root:MakeDraggable(Header.Instance)
+        Library:Connect(Layout.Instance:GetPropertyChangedSignal("AbsoluteContentSize"), Fit)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Fit)
+        table.insert(Library.KeybindPanels, Panel)
+        Panel:Refresh()
+
+        -- One Unload-owned worker handles removals and rapid off/on transitions.
+        Library:Thread(function()
+            while Alive() do
+                local Now = os.clock()
+                for Source, Row in Rows do
+                    if Row.DestroyAt and Now >= Row.DestroyAt then
+                        DestroyRow(Source, Row)
+                        Fit()
+                    elseif Row.CollapseAt and not Row.DestroyAt and Now >= Row.CollapseAt then
+                        Row.DestroyAt = Now + 0.18
+                        Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, 0) },
+                            TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out))
+                    end
+                end
+                task.wait(0.05)
+            end
+        end)
+        return Panel
+    end
+
 
     -- Independent HUD; Window inherits this method through Library.__index.
     Library.ActionsList = function(Self, Params)
