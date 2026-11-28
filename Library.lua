@@ -6507,7 +6507,7 @@ local Library = { } do
             PaddingLeft = UDim.new(0, 8),
             PaddingRight = UDim.new(0, 8)
         })
-        Library:Create("UIListLayout", {
+        local Layout = Library:Create("UIListLayout", {
             Parent = Body.Instance,
             FillDirection = Enum.FillDirection.Vertical,
             SortOrder = Enum.SortOrder.LayoutOrder,
@@ -6517,6 +6517,29 @@ local Library = { } do
         local function Alive()
             return Root.Instance.Parent ~= nil
         end
+
+        local function FitBody()
+            if not Alive() then return end
+            local Scale = Library:GetScreenScale()
+            local ParentHeight = Library.Holder.Instance.AbsoluteSize.Y / Scale
+            local BaseHeight = Size.Y.Scale * ParentHeight + Size.Y.Offset
+            local ContentHeight = Layout.Instance.AbsoluteContentSize.Y / Scale + HeaderHeight + 10
+            local Extra = math.max(0, ContentHeight - BaseHeight)
+            Root.Instance.Size = UDim2.new(Size.X.Scale, Size.X.Offset, Size.Y.Scale, Size.Y.Offset + Extra)
+        end
+
+        local function FitRow(Row)
+            if Row.Removing or not Row.Slot.Instance.Parent then return end
+            local TextHeight = math.ceil(Row.Label.Instance.AbsoluteSize.Y / Library:GetScreenScale())
+            local TargetHeight = math.max(RowHeight, TextHeight + 2)
+            if Row.Height ~= TargetHeight then
+                Row.Height = TargetHeight
+                Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, TargetHeight) })
+            end
+        end
+
+        Library:Connect(Layout.Instance:GetPropertyChangedSignal("AbsoluteContentSize"), FitBody)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), FitBody)
 
         local function Remove(Row)
             if Row.Removing or not Row.Slot.Instance.Parent then return end
@@ -6566,10 +6589,12 @@ local Library = { } do
                 Text = Prefix .. tostring(Name),
                 TextSize = 13,
                 Size = UDim2.new(1, -36, 0, RowHeight - 2),
-                Truncate = true,
+                Wrap = true,
                 Z = 68
             })
             Label.Instance.Active = false
+            Label.Instance.AutomaticSize = Enum.AutomaticSize.Y
+            Label.Instance.TextYAlignment = Enum.TextYAlignment.Top
             Label:ChangeItemTheme({
                 TextColor3 = function()
                     -- Keep the log palette independent of the menu accent/theme.
@@ -6597,6 +6622,7 @@ local Library = { } do
                 Slot = Slot,
                 Label = Label,
                 Timer = Timer,
+                Height = RowHeight,
                 Expires = os.clock() + Lifetime
             }
             table.insert(Rows, Row)
@@ -6689,6 +6715,7 @@ local Library = { } do
                     if not Row.Slot.Instance.Parent then
                         DestroyRow(Index, Row)
                     elseif not Row.Removing then
+                        FitRow(Row)
                         local Remaining = math.max(0, Row.Expires - Now)
                         Row.Timer.Instance.Text = Remaining < 1 and string.format("%.1fs", Remaining)
                             or tostring(math.ceil(Remaining)) .. "s"
