@@ -2474,7 +2474,7 @@ local Library = { } do
         local SubH = 34
         local SubX = RailW + Inset
         local SubY = TopH + 8
-        local ContentY = SubY + SubH + 12
+        local ContentY = TopH + 14
         local ContentH = H - ContentY - Inset
         local RootW = W
         local RootH = H
@@ -2526,6 +2526,15 @@ local Library = { } do
             Parent = Items.Main.Instance,
             Size = UDim2.fromOffset(RailW, H),
             Color = "Section",
+            Round = 14,
+            Z = 2
+        })
+
+        MakeFrame({
+            Parent = Items.Rail.Instance,
+            Pos = UDim2.fromOffset(RailW - 14, 0),
+            Size = UDim2.fromOffset(14, H),
+            Color = "Section",
             Z = 2
         })
 
@@ -2566,10 +2575,27 @@ local Library = { } do
             Z = 20
         })
 
+        Items.SubBar.Instance.Visible = false
+
         Items.TopBar = MakeFrame({
             Parent = Items.Main.Instance,
             Pos = UDim2.fromOffset(RailW, 0),
             Size = UDim2.fromOffset(BodyW, TopH),
+            Color = "Section",
+            Round = 14,
+            Z = 2
+        })
+
+        MakeFrame({
+            Parent = Items.TopBar.Instance,
+            Size = UDim2.fromOffset(14, TopH),
+            Color = "Section",
+            Z = 2
+        })
+        MakeFrame({
+            Parent = Items.TopBar.Instance,
+            Pos = UDim2.fromOffset(0, TopH - 14),
+            Size = UDim2.fromOffset(BodyW, 14),
             Color = "Section",
             Z = 2
         })
@@ -3228,6 +3254,7 @@ local Library = { } do
             Query = string.lower(string.match(Query, "^%s*(.-)%s*$"))
             local Current = Window.Current and Window.Current.Current
             local BestSub
+            local BestRow
             local BestRank = 0
 
             for _, Data in Library.Searchables do
@@ -3251,6 +3278,7 @@ local Library = { } do
                     Section.Dirty = true
                     if Rank > BestRank then
                         BestSub = Section.SubTab
+                        BestRow = Data
                         BestRank = Rank
                     end
                 end
@@ -3286,6 +3314,15 @@ local Library = { } do
                     Window.SearchSig = Sig
                     if not Navigate then Sub:Show(true) end
                 end
+            end
+
+            if BestRow then
+                local Section = BestRow.Section
+                local Scroll = BestSub.Tab.Items.Page.Instance
+                local RowY = BestSub.Items.Page.Instance.Position.Y.Offset + Section.Y + Section.Items.Frame.Instance.Position.Y.Offset + BestRow.Y
+                local ViewHeight = Scroll.Size.Y.Offset
+                local CanvasHeight = Scroll.CanvasSize.Y.Offset
+                Scroll.CanvasPosition = Vector2.new(0, math.clamp(RowY - 8, 0, math.max(CanvasHeight - ViewHeight, 0)))
             end
         end
 
@@ -3331,6 +3368,36 @@ local Library = { } do
         local Items = { }
         local Index = #Window.Tabs
         local RowY = Index * 42
+
+        Items.Page = Library:Create("ScrollingFrame", {
+            Parent = Window.Items.Content.Instance,
+            Size = UDim2.fromOffset(Window.ContentW, Window.ContentH),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ScrollBarThickness = 3,
+            ScrollBarImageColor3 = Library.Theme.Accent,
+            ScrollingDirection = Enum.ScrollingDirection.Y,
+            CanvasSize = UDim2.fromOffset(0, 0),
+            Visible = false,
+            ZIndex = 3
+        }):AddToTheme({ ScrollBarImageColor3 = "Accent" })
+
+        function Tab:ReflowContent()
+            local Y = 0
+            for _, Sub in Tab.Subs do
+                local Height = Sub.CustomHeight or 0
+                for _, Column in Sub.Columns do
+                    local ColumnHeight = Column.Scroll.Instance.CanvasSize.Y.Offset
+                    Column.Scroll.Instance.Size = UDim2.fromOffset(Window.ColW, ColumnHeight)
+                    Height = math.max(Height, ColumnHeight)
+                end
+                Sub.Items.Page.Instance.Position = UDim2.fromOffset(0, Y)
+                Sub.Items.Page.Instance.Size = UDim2.fromOffset(Window.ContentW, Height)
+                Sub.Items.Page.Instance.Visible = Height > 0
+                if Height > 0 then Y += Height + 12 end
+            end
+            Items.Page.Instance.CanvasSize = UDim2.fromOffset(0, math.max(Y - 12, 0))
+        end
 
         Items.Row = MakeFrame({
             Parent = Window.Items.RailScroll.Instance,
@@ -3473,7 +3540,11 @@ local Library = { } do
                 Other:SetVisual(Other == Sub)
             end
 
-            Sub:Show(Instant)
+            for _, Group in Tab.Subs do
+                Group:Show(true)
+            end
+            Tab:ReflowContent()
+            Items.Page.Instance.Visible = true
         end
 
         function Tab:Select(Instant)
@@ -3483,6 +3554,7 @@ local Library = { } do
 
             if Window.Current then
                 Window.Current:SetVisual(false)
+                Window.Current.Items.Page.Instance.Visible = false
                 Window.Current.Items.SubRow.Instance.Visible = false
 
                 if Window.Current.Current then
@@ -3528,7 +3600,6 @@ local Library = { } do
             Sections = { },
             Columns = { },
             Active = false,
-            ShowToken = 0,
             Items = { }
         }
 
@@ -3584,7 +3655,7 @@ local Library = { } do
         })
 
         Items.Page = MakeFrame({
-            Parent = Library.UnusedHolder.Instance,
+            Parent = Tab.Items.Page.Instance,
             Size = UDim2.fromOffset(ContentW, ContentH),
             Z = 3
         })
@@ -3595,6 +3666,7 @@ local Library = { } do
             local Scroll = Library:Create("ScrollingFrame", {
                 Parent = Items.Page.Instance,
                 BackgroundTransparency = 1,
+                ScrollingEnabled = false,
                 ScrollBarThickness = 0,
                 ScrollBarImageTransparency = 1,
                 Selectable = false,
@@ -3624,6 +3696,7 @@ local Library = { } do
                 end
 
                 Scroll.Instance.CanvasSize = UDim2.fromOffset(0, math.max(Y - 10, 0))
+                Tab:ReflowContent()
             end
 
             return Column
@@ -3659,227 +3732,40 @@ local Library = { } do
             Items.Icon:Tween({ ImageColor3 = Library.Theme.DimIcon })
         end)
 
-        local RowIn = TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-        local Sink = TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-
-        local PageSlide = 22
-        local RowSlide = 18
-        local SectionStep = 0.07
-        local RowStep = 0.045
-
-        local function ForEachSectionPart(Section, Handler)
-            local Parts = Section.Items
-
-            local Objects = {
-                Parts.Holder.Instance,
-                Parts.Label.Instance
-            }
-
-            for _, Object in Objects do
-                local Properties = Library:GetTweenProperty(Object)
-                if not Properties then continue end
-
-                for _, Property in Properties do
-                    Handler(Object, Property)
-                end
-            end
-        end
-
-        local function PrimeParts(Section)
-            ForEachSectionPart(Section, function(Object, Property)
-                Library:CaptureResting(Object, Property)
-                Object[Property] = 1
-            end)
-        end
-
-        local function RevealParts(Section)
-            ForEachSectionPart(Section, function(Object, Property)
-                local Resting = Library:CaptureResting(Object, Property)
-                Library:Tween({ [Property] = Resting }, nil, Object)
-            end)
-        end
-
-        local function ForEachRow(Handler)
-            for _, Column in SubTab.Columns do
-                for _, Section in Column.Sections do
-                    for _, Data in Section.Rows do
-                        Handler(Data, Section)
-                    end
-                end
-            end
-        end
-
-        local PageTween
-
-        local function StopTween(Handle)
-            if not Handle then return end
-
-            pcall(function()
-                Handle:Cancel()
-            end)
-        end
-
-        local function StopPageTween()
-            StopTween(PageTween)
-            PageTween = nil
-        end
-
-        local function StopRowTweens()
-            ForEachRow(function(Data)
-                StopTween(Data.Move)
-                Data.Move = nil
-            end)
-        end
-
-        local function LayoutPage()
-            for _, Column in SubTab.Columns do
-                for _, Section in Column.Sections do
-                    Section.Items.Holder.Instance.Position = UDim2.fromOffset(0, Section.Y)
-
-                    for _, Data in Section.Rows do
-                        Data.Frame:CancelFade()
-                        Data.Frame.Instance.Visible = Data.Visible ~= false
-                    end
-                end
-            end
-        end
-
-        local function CleanPage()
-            Items.Page.Instance.Position = UDim2.fromOffset(0, 0)
-            Items.Page:HardRestore()
-
-            LayoutPage()
-
-            ForEachRow(function(Data)
-                Data.Frame.Instance.Position = UDim2.fromOffset(0, Data.Y)
-            end)
-        end
-
         function SubTab:Show(Instant)
-            SubTab.ShowToken += 1
-
-            local Token = SubTab.ShowToken
             SubTab.Active = true
-
-            StopPageTween()
-            StopRowTweens()
-
-            Items.Page:CancelFade()
-            Items.Page:HardRestore()
-            Items.Page.Instance.Parent = Window.Items.Content.Instance
-            Items.Page.Instance.Position = UDim2.fromOffset(0, 0)
+            Items.Page.Instance.Parent = Tab.Items.Page.Instance
             Items.Page.Instance.Visible = true
-
-            Library:SafeCall(SubTab.PageIntro)
-
-            if #SubTab.Sections == 0 then return end
-
-            LayoutPage()
-            if Instant then return end
-
-            local Order = 0
-
-            for _, Column in SubTab.Columns do
-                for _, Section in Column.Sections do
-                    Order += 1
-                    PrimeParts(Section)
-
-                    for _, Data in Section.Rows do
-                        Data.Frame:CancelFade()
-                        Data.Frame.Instance.Visible = false
-                    end
-
-                    local Slot = Order
-
-                    task.delay((Slot - 1) * SectionStep, function()
-                        if SubTab.ShowToken ~= Token or not SubTab.Active then return end
-
-                        RevealParts(Section)
-
-                        for RowIndex, Data in Section.Rows do
-                            if Data.Visible == false then continue end
-
-                            task.delay(RowIndex * RowStep, function()
-                                if SubTab.ShowToken ~= Token or not SubTab.Active or Data.Visible == false then return end
-
-                                local Home = UDim2.fromOffset(0, Data.Y)
-                                Data.Frame.Instance.Visible = true
-                                Data.Frame.Instance.Position = UDim2.fromOffset(RowSlide, Data.Y)
-                                Data.Move = Library:Tween({ Position = Home }, RowIn, Data.Frame.Instance)
-                                Data.Frame:FadeDescendants(true)
-                            end)
-                        end
-                    end)
-                end
+            for _, Section in SubTab.Sections do
+                Section:Reflow()
             end
+            Tab:ReflowContent()
+            if Window.Current == Tab then
+                Tab.Items.Page.Instance.Visible = true
+            end
+            Library:SafeCall(SubTab.PageIntro)
         end
 
         function SubTab:Hide(OnDone)
             SubTab.Active = false
-            SubTab.ShowToken += 1
-
-            Library:SafeCall(SubTab.PageOutro)
-
-            StopRowTweens()
-
-            ForEachRow(function(Data)
-                Data.Frame:CancelFade()
-            end)
-
-            StopPageTween()
-
-            PageTween = Library:Tween({
-                Position = UDim2.fromOffset(-PageSlide, 0)
-            }, Sink, Items.Page.Instance)
-
-            Items.Page:FadeDescendants(false, function()
-                if not SubTab.Active then
-                    StopPageTween()
-                    Items.Page:ResetFade()
-                    CleanPage()
-
-                    Items.Page.Instance.Visible = false
-                    Items.Page.Instance.Parent = Library.UnusedHolder.Instance
-                end
-
-                if OnDone then Library:SafeCall(OnDone) end
-            end)
+            if Window.Current ~= Tab then
+                Tab.Items.Page.Instance.Visible = false
+            end
+            Library:SafeCall(OnDone)
         end
 
         function SubTab:SnapVisible()
-            SubTab.ShowToken += 1
-            SubTab.Active = true
-
-            StopPageTween()
-            StopRowTweens()
-
-            Items.Page:CancelFade()
-            CleanPage()
-
-            Items.Page.Instance.Visible = true
+            Tab:ReflowContent()
+            Tab.Items.Page.Instance.Visible = Window.Current == Tab
         end
 
         function SubTab:Select(Instant)
-            if Window.Current ~= Tab then
-                Tab.Current = SubTab
-                Tab:Select(Instant)
-                return
-            end
-
-            if Tab.Current == SubTab then return end
-
-            Library:CloseAllPopups()
-
-            if Tab.Current then
-                Tab.Current:SetVisual(false)
-                Tab.Current:Hide()
-            end
-
             Tab.Current = SubTab
-            SubTab:SetVisual(true)
-            SubTab:Show(Instant)
-
-            Window:LayoutSubBar()
+            if Window.Current ~= Tab then
+                Tab:Select(true)
+            else
+                SubTab:Show(true)
+            end
         end
 
         Items.Hit:Connect("MouseButton1Down", function()
@@ -3888,25 +3774,8 @@ local Library = { } do
 
         table.insert(Tab.Subs, SubTab)
 
-        if #Tab.Subs == 1 then
-            Tab.Current = SubTab
-            SubTab:SetVisual(true, true)
-
-            if Window.Current == Tab then
-                task.defer(function()
-                    if Window.Current ~= Tab or Tab.Current ~= SubTab then return end
-
-                    local Content = Window.Items.Content.Instance
-                    if not Content.Parent or Items.Page.Instance.Parent == Content then return end
-
-                    SubTab:Show(true)
-                end)
-            end
-        end
-
-        if Window.Current == Tab then
-            Window:LayoutSubBar()
-        end
+        if #Tab.Subs == 1 then Tab.Current = SubTab end
+        SubTab:Show(true)
 
         return setmetatable(SubTab, Library)
     end
@@ -5609,6 +5478,8 @@ local Library = { } do
         local ColW = Window.ColW
         local Col2X = Window.Col2X
 
+        SubTab.CustomHeight = math.max(ContentH, 410)
+        SubTab.Tab:ReflowContent()
         SubTab.Columns[1].Scroll.Instance.Visible = false
         SubTab.Columns[2].Scroll.Instance.Visible = false
 
@@ -6269,6 +6140,10 @@ local Library = { } do
                     Library:Tween({ Position = Block.Home }, Slide, Block.Frame.Instance)
                 end)
             end
+        end
+
+        if Window.Current == SubTab.Tab then
+            SubTab:Show(true)
         end
 
         SubTab.PageOutro = function()
