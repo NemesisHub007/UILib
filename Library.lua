@@ -6192,7 +6192,11 @@ local Library = { } do
         end
 
         local MaxItems = math.max(1, math.floor(tonumber(Params.MaxItems) or 10))
-        local DefaultDuration = math.max(0, tonumber(Params.Duration) or 4)
+        local DefaultDuration = math.max(0, tonumber(Params.Duration) or 6)
+        local FadeDuration = math.max(0.1, tonumber(Params.FadeDuration) or 0.75)
+        local FadeInfo = TweenInfo.new(FadeDuration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+        local CollapseDuration = 0.2
+        local CollapseInfo = TweenInfo.new(CollapseDuration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
         local Position = Params.Position or UDim2.fromOffset(20, 180)
         local Visible = Params.Visible ~= false
         local Rows = { }
@@ -6258,20 +6262,26 @@ local Library = { } do
         local function Remove(Row)
             if Row.Removing or not Row.Slot.Instance.Parent then return end
             Row.Removing = true
+            Row.CollapseAt = os.clock() + FadeDuration
+            Row.Slot:CancelFade()
 
-            -- A simultaneous HUD fade must never restore an outgoing label.
-            Library:StampResting(Row.Label.Instance, "TextTransparency", 1)
-            Row.Slot:FadeDescendants(false, function()
-                Row.Slot.Instance:Destroy()
-                -- Rows are short-lived; release their theme registrations too.
-                local ThemeData = Library.ThemeMap[Row.Label.Instance]
-                Library.ThemeMap[Row.Label.Instance] = nil
-                local Index = table.find(Library.ThemingStuff, ThemeData)
-                if Index then table.remove(Library.ThemingStuff, Index) end
-                local RowIndex = table.find(Rows, Row)
-                if RowIndex then table.remove(Rows, RowIndex) end
-            end)
-            Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, 0) })
+            -- Keep the full slot height while the text dissolves in place.
+            -- Parent HUD fades must also keep outgoing text invisible.
+            for _, Text in { Row.Label, Row.Timer } do
+                Library:StampResting(Text.Instance, "TextTransparency", 1)
+                Text:Tween({ TextTransparency = 1 }, FadeInfo)
+            end
+        end
+
+        local function DestroyRow(Index, Row)
+            Row.Slot.Instance:Destroy()
+            for _, Text in { Row.Label, Row.Timer } do
+                local ThemeData = Library.ThemeMap[Text.Instance]
+                Library.ThemeMap[Text.Instance] = nil
+                local ThemeIndex = table.find(Library.ThemingStuff, ThemeData)
+                if ThemeIndex then table.remove(Library.ThemingStuff, ThemeIndex) end
+            end
+            table.remove(Rows, Index)
         end
 
         function Actions:Step(Name, Success, Duration)
@@ -6292,7 +6302,7 @@ local Library = { } do
                 Parent = Slot.Instance,
                 Text = (Success and "[+] Step " or "[-] Step ") .. tostring(Name),
                 TextSize = 13,
-                Size = UDim2.new(1, 0, 0, RowHeight - 2),
+                Size = UDim2.new(1, -36, 0, RowHeight - 2),
                 Truncate = true,
                 Z = 68
             })
@@ -6307,10 +6317,25 @@ local Library = { } do
             Label.Instance.TextColor3 = Library.ThemeMap[Label.Instance].Properties.TextColor3()
             SetRest(Label.Instance, "TextTransparency", 0)
 
+            local Lifetime = math.max(0, tonumber(Duration) or DefaultDuration)
+            local Timer = MakeText({
+                Parent = Slot.Instance,
+                Text = tostring(math.ceil(Lifetime)) .. "s",
+                TextSize = 11,
+                Color = "DimText",
+                Pos = UDim2.new(1, -32, 0, 0),
+                Size = UDim2.fromOffset(32, RowHeight - 2),
+                Align = Enum.TextXAlignment.Right,
+                Z = 68
+            })
+            Timer.Instance.Active = false
+            SetRest(Timer.Instance, "TextTransparency", 0)
+
             local Row = {
                 Slot = Slot,
                 Label = Label,
-                Expires = os.clock() + math.max(0, tonumber(Duration) or DefaultDuration)
+                Timer = Timer,
+                Expires = os.clock() + Lifetime
             }
             table.insert(Rows, Row)
 
@@ -6318,6 +6343,7 @@ local Library = { } do
                 Slot:FadeDescendants(true)
             else
                 Label.Instance.TextTransparency = 1
+                Timer.Instance.TextTransparency = 1
             end
             Slot:Tween({ Size = UDim2.new(1, 0, 0, RowHeight) })
 
@@ -6388,8 +6414,22 @@ local Library = { } do
         Library:Thread(function()
             while Alive() do
                 local Now = os.clock()
-                for _, Row in Rows do
-                    if not Row.Removing and Now >= Row.Expires then Remove(Row) end
+                for Index = #Rows, 1, -1 do
+                    local Row = Rows[Index]
+                    if not Row.Slot.Instance.Parent then
+                        DestroyRow(Index, Row)
+                    elseif not Row.Removing then
+                        local Remaining = math.max(0, Row.Expires - Now)
+                        Row.Timer.Instance.Text = Remaining < 1 and string.format("%.1fs", Remaining)
+                            or tostring(math.ceil(Remaining)) .. "s"
+                        if Remaining <= 0 then Remove(Row) end
+                    elseif Row.DestroyAt and Now >= Row.DestroyAt then
+                        DestroyRow(Index, Row)
+                    elseif not Row.DestroyAt and Now >= Row.CollapseAt then
+                        -- Only invisible text moves when the empty slot closes.
+                        Row.DestroyAt = Now + CollapseDuration
+                        Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, 0) }, CollapseInfo)
+                    end
                 end
                 task.wait(0.05)
             end
