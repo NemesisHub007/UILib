@@ -2482,7 +2482,7 @@ local Library = { } do
         local MaxSubW = SubW
 
         local Window = {
-            Name = Params.Name or "ZOLAR",
+            Name = Params.Name or "Nemesis",
             Icon = Params.Icon or "layers",
             IsOpen = true,
             Tabs = { },
