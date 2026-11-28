@@ -6576,14 +6576,11 @@ local Library = { } do
             table.remove(Rows, Index)
         end
 
-        local function AddRow(Name, Status, Duration, Plain)
+        local function AddRow(Name, Status, Duration)
             if not Alive() then return nil end
             Order += 1
-            local Prefix = Status == "warn" and "[!] Step "
-                or Status == "error" and "[-] Step " or "[+] Step "
-            if Plain then
-                Prefix = Status == "warn" and "[!] " or Status == "error" and "[-] " or "[+] "
-            end
+            local Prefix = Status == "warn" and "[!] "
+                or Status == "error" and "[-] " or "[+] "
             local TextColor = Status == "warn" and Color3.fromRGB(190, 119, 55)
                 or Status == "error" and Color3.fromRGB(180, 74, 74)
                 or Color3.fromRGB(215, 215, 220)
@@ -6687,9 +6684,9 @@ local Library = { } do
         end
 
         local function FormatResponse(Value)
-            if Value == nil then return "Server returned nil (no payload)", "warn" end
+            if Value == nil then return "nil", "warn" end
             if type(Value) == "string" then
-                if not string.find(Value, "%S") then return "Server returned an empty string", "warn" end
+                if not string.find(Value, "%S") then return '""', "warn" end
                 -- Make control characters visible instead of rendering blank text.
                 local Text = string.gsub(Value, "[%z\1-\8\11\12\14-\31\127]", function(Character)
                     return string.format("\\x%02X", string.byte(Character))
@@ -6703,23 +6700,23 @@ local Library = { } do
                         or rawget(Value, "Success") == false
                     return Json, Rejected and "error" or "info"
                 end
-                return "Response could not be encoded: " .. tostring(Json), "error"
+                return "encode.error: " .. tostring(Json), "error"
             end
             return tostring(Value), Value == false and "error" or "info"
         end
 
-        -- Plain logs have a status marker without the boot-step prefix.
+        -- Compact status markers; response data is preserved.
         function Actions:Log(Value, Duration, Status)
             local Text, DetectedStatus = FormatResponse(Value)
-            return AddRow(Text, Status or DetectedStatus, Duration, true)
+            return AddRow(Text, Status or DetectedStatus, Duration)
         end
 
         function Actions:Response(Name, Value, Duration, CallOk)
             local Text, Status = FormatResponse(Value)
             if CallOk == false then Status = "error" end
-            local Label = tostring(Name or "Server response")
-            local Separator = CallOk == false and " failed: " or " -> "
-            return AddRow(Label .. Separator .. Text, Status, Duration, true)
+            local Label = tostring(Name or "rpc.result")
+            local Separator = CallOk == false and " ! " or " -> "
+            return AddRow(Label .. Separator .. Text, Status, Duration)
         end
 
         -- Execute an explicit request and automatically log its returned payload.
