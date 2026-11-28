@@ -1094,7 +1094,6 @@ local Library = { } do
     local function MakeFrame(Params)
         local Frame = Library:Create("Frame", {
             Parent = Params.Parent,
-            Name = "\0",
             Position = Params.Pos or UDim2.fromOffset(0, 0),
             Size = Params.Size or UDim2.fromOffset(0, 0),
             AnchorPoint = Params.Anchor or Vector2.new(0, 0),
@@ -1125,7 +1124,6 @@ local Library = { } do
     local function MakeText(Params)
         return Library:Create("TextLabel", {
             Parent = Params.Parent,
-            Name = "\0",
             FontFace = Params.Bold and UiFontBold or UiFont,
             Text = Params.Text or "",
             TextSize = Params.TextSize or 15,
@@ -1147,7 +1145,6 @@ local Library = { } do
 
         local Image = Library:Create("ImageLabel", {
             Parent = Params.Parent,
-            Name = "\0",
             BackgroundTransparency = 1,
             ImageColor3 = Raw or Library.Theme[Params.Color or "DimIcon"],
             Position = Params.Pos or UDim2.fromOffset(0, 0),
@@ -1169,7 +1166,6 @@ local Library = { } do
     local function MakeButton(Params)
         return Library:Create("TextButton", {
             Parent = Params.Parent,
-            Name = "\0",
             Text = "",
             AutoButtonColor = false,
             BackgroundTransparency = 1,
@@ -1184,7 +1180,6 @@ local Library = { } do
     local function MakeInput(Params)
         local Input = Library:Create("TextBox", {
             Parent = Params.Parent,
-            Name = "\0",
             FontFace = UiFont,
             TextColor3 = Library.Theme.Text,
             PlaceholderColor3 = Library.Theme.DimText,
@@ -1223,7 +1218,7 @@ local Library = { } do
     local function MakeShadow(Parent, Color, Spread, Blur, Transparency)
         local Ok, Shadow = pcall(function()
             local S = Instance.new("UIShadow")
-            S.Name = "\0"
+            S.Name = GenerateSafeName()
             S.Color = Color
             S.Spread = Spread
             S.BlurRadius = Blur
@@ -1256,7 +1251,6 @@ local Library = { } do
     for Index = 1, 3 do
         local Dim = Library:Create("Frame", {
             Parent = Library.UnusedHolder.Instance,
-            Name = "\0",
             BackgroundColor3 = Color3.new(0, 0, 0),
             BackgroundTransparency = 1,
             Visible = false,
@@ -1320,8 +1314,8 @@ local Library = { } do
     local function UpdateScale()
         local Scale = Library.UserScale
 
-        if IsMobile and workspace.CurrentCamera then
-            local Viewport = workspace.CurrentCamera.ViewportSize
+        if IsMobile and Workspace.CurrentCamera then
+            local Viewport = Workspace.CurrentCamera.ViewportSize
             local FitX = (Viewport.X * 0.94) / Library.WindowWidth
             local FitY = (Viewport.Y * 0.9) / Library.WindowHeight
             Scale = Scale * math.clamp(math.min(FitX, FitY), 0.3, 1)
@@ -1354,7 +1348,7 @@ local Library = { } do
             return
         end
 
-        local Viewport = workspace.CurrentCamera.ViewportSize
+        local Viewport = Workspace.CurrentCamera.ViewportSize
 
         for Index, Window in Library.Windows do
             local Root = Window.Items and Window.Items.Root
@@ -1383,7 +1377,7 @@ local Library = { } do
 
     UpdateScale()
 
-    Library:Connect(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), function()
+    Library:Connect(Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), function()
         task.wait()
         UpdateScale()
     end)
@@ -1751,7 +1745,6 @@ local Library = { } do
 
         Items.Scroll = Library:Create("ScrollingFrame", {
             Parent = Items.Frame.Instance,
-            Name = "\0",
             BackgroundTransparency = 1,
             ScrollBarThickness = 0,
             ScrollBarImageTransparency = 1,
@@ -1969,7 +1962,6 @@ local Library = { } do
 
         Items.Field = Library:Create("ImageButton", {
             Parent = Items.Window.Instance,
-            Name = "\0",
             AutoButtonColor = false,
             BackgroundColor3 = Color3.fromRGB(255, 0, 0),
             Position = UDim2.fromOffset(16, 16),
@@ -2043,7 +2035,6 @@ local Library = { } do
         local function MakeBar(Y)
             local Bar = Library:Create("ImageButton", {
                 Parent = Items.Window.Instance,
-                Name = "\0",
                 AutoButtonColor = false,
                 Position = UDim2.fromOffset(16, Y),
                 Size = UDim2.fromOffset(Field, 10),
@@ -2477,18 +2468,19 @@ local Library = { } do
         local Gap = 10
         local RailW = 60
         local RailH = 340
-        local SubW = 260
-        local SubH = 50
+        local SubW = W - 30
+        local SubH = 40
         local MainX = RailW + Gap
         local RailY = math.floor((H - RailH) / 2)
-        local SubX = MainX + math.floor((W - SubW) / 2)
-        local SubY = H - math.floor(SubH / 2)
+        local SubX = 15
+        local SubY = TopH + 9
+        local ContentY = SubY + SubH + 10
+        local ContentH = H - ContentY - 14
         local RootW = MainX + W
-        local RootH = SubY + SubH
+        local RootH = H
         local ColW = math.floor((W - 46) / 2)
         local Col2X = ColW + 16
-        local SubCenterX = MainX + math.floor(W / 2)
-        local MaxSubW = W - 120
+        local MaxSubW = SubW
 
         local Window = {
             Name = Params.Name or "ZOLAR",
@@ -2497,7 +2489,7 @@ local Library = { } do
             Tabs = { },
             Current = nil,
             ContentW = W - 30,
-            ContentH = H - 96,
+            ContentH = ContentH,
             ColW = ColW,
             Col2X = Col2X,
             Items = { }
@@ -2508,7 +2500,7 @@ local Library = { } do
         end
 
         local Items = { }
-        local Viewport = workspace.CurrentCamera.ViewportSize
+        local Viewport = Workspace.CurrentCamera.ViewportSize
         local Scale = Library:GetScreenScale()
 
         Items.Root = MakeFrame({
@@ -2541,11 +2533,11 @@ local Library = { } do
         })
 
         Items.SubBar = MakeFrame({
-            Parent = Items.Root.Instance,
+            Parent = Items.Main.Instance,
             Pos = UDim2.fromOffset(SubX, SubY),
             Size = UDim2.fromOffset(SubW, SubH),
             Color = "Section",
-            Round = 10,
+            Round = 8,
             Clip = true,
             Z = 20
         })
@@ -2653,7 +2645,6 @@ local Library = { } do
         local function MakeAvatar(Parent, Props)
             local Avatar = Library:Create("ImageLabel", {
                 Parent = Parent,
-                Name = "\0",
                 AnchorPoint = Props.Anchor or Vector2.new(0, 0),
                 Position = Props.Pos,
                 Size = UDim2.fromOffset(Props.Size, Props.Size),
@@ -3129,8 +3120,8 @@ local Library = { } do
 
         Items.Content = MakeFrame({
             Parent = Items.Main.Instance,
-            Pos = UDim2.fromOffset(15, 65),
-            Size = UDim2.fromOffset(W - 30, H - 96),
+            Pos = UDim2.fromOffset(15, ContentY),
+            Size = UDim2.fromOffset(W - 30, ContentH),
             Clip = true,
             Z = 2
         })
@@ -3144,7 +3135,7 @@ local Library = { } do
 
         function Window:Center()
             local CScale = Library:GetScreenScale()
-            local Vp = workspace.CurrentCamera.ViewportSize
+            local Vp = Workspace.CurrentCamera.ViewportSize
 
             Items.Root.Instance.Position = UDim2.fromOffset(
                 Vp.X / (2 * CScale) - RootW / 2,
@@ -3172,17 +3163,6 @@ local Library = { } do
             if Content <= 16 then return end
 
             local Overflow = Content > MaxSubW
-            local Target = math.min(Content, MaxSubW)
-            local NewX = SubCenterX - math.floor(Target / 2)
-
-            local Info = Instant and TweenInfo.new(0)
-            or TweenInfo.new(0.24, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-
-            Library:Tween({
-                Position = UDim2.fromOffset(NewX, SubY),
-                Size = UDim2.fromOffset(Target, SubH)
-            }, Info, Items.SubBar.Instance)
-
             local Row = Tab.Items.SubRow.Instance
             Row.ScrollingEnabled = Overflow
             Row.ScrollBarThickness = Overflow and 3 or 0
@@ -3370,7 +3350,6 @@ local Library = { } do
 
         Items.SubRow = Library:Create("ScrollingFrame", {
             Parent = Window.Items.SubBar.Instance,
-            Name = "\0",
             BackgroundTransparency = 1,
             ScrollBarThickness = 0,
             ScrollBarImageColor3 = Library.Theme.Accent,
@@ -3596,7 +3575,6 @@ local Library = { } do
         local function MakeColumn(X)
             local Scroll = Library:Create("ScrollingFrame", {
                 Parent = Items.Page.Instance,
-                Name = "\0",
                 BackgroundTransparency = 1,
                 ScrollBarThickness = 0,
                 ScrollBarImageTransparency = 1,
@@ -5725,7 +5703,6 @@ local Library = { } do
 
         Items.List = Library:Create("ScrollingFrame", {
             Parent = Items.ListHolder.Instance,
-            Name = "\0",
             BackgroundTransparency = 1,
             ScrollBarThickness = 0,
             ScrollBarImageTransparency = 1,
