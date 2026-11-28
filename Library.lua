@@ -569,7 +569,7 @@ local Library = { } do
         if type(Function) ~= "function" then return end
 
         local Success, Result = pcall(Function, ...)
-        if not Success then warn(Result) end
+        if not Success then Library.LastCallbackError = Result end
 
         return Success, Result
     end
