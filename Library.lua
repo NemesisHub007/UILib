@@ -6284,10 +6284,14 @@ local Library = { } do
             table.remove(Rows, Index)
         end
 
-        function Actions:Step(Name, Success, Duration)
+        local function AddRow(Name, Status, Duration)
             if not Alive() then return nil end
-            Success = Success ~= false
             Order += 1
+            local Prefix = Status == "warn" and "[!] Step "
+                or Status == "error" and "[-] Step " or "[+] Step "
+            local TextColor = Status == "warn" and Color3.fromRGB(190, 119, 55)
+                or Status == "error" and Color3.fromRGB(180, 74, 74)
+                or Color3.fromRGB(215, 215, 220)
 
             local Slot = MakeFrame({
                 Parent = Body.Instance,
@@ -6300,7 +6304,7 @@ local Library = { } do
 
             local Label = MakeText({
                 Parent = Slot.Instance,
-                Text = (Success and "[+] Step " or "[-] Step ") .. tostring(Name),
+                Text = Prefix .. tostring(Name),
                 TextSize = 13,
                 Size = UDim2.new(1, -36, 0, RowHeight - 2),
                 Truncate = true,
@@ -6309,9 +6313,8 @@ local Library = { } do
             Label.Instance.Active = false
             Label:ChangeItemTheme({
                 TextColor3 = function()
-                    local StatusColor = Success and Color3.fromRGB(140, 211, 157)
-                        or Color3.fromRGB(232, 139, 139)
-                    return Library.Theme.Text:Lerp(StatusColor, 0.8)
+                    -- Keep the log palette independent of the menu accent/theme.
+                    return TextColor
                 end
             })
             Label.Instance.TextColor3 = Library.ThemeMap[Label.Instance].Properties.TextColor3()
@@ -6361,7 +6364,15 @@ local Library = { } do
             return Row
         end
 
+        function Actions:Step(Name, Success, Duration)
+            return AddRow(Name, Success == false and "error" or "info", Duration)
+        end
+
         Actions.Add = Actions.Step
+
+        function Actions:Warn(Name, Duration)
+            return AddRow(Name, "warn", Duration)
+        end
 
         function Actions:Success(Name, Duration)
             return self:Step(Name, true, Duration)
