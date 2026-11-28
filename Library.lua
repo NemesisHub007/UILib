@@ -3225,22 +3225,35 @@ local Library = { } do
         end)
 
         local function RunSearch(Query)
-            Query = string.lower(Query)
+            Query = string.lower(string.match(Query, "^%s*(.-)%s*$"))
+            local Current = Window.Current and Window.Current.Current
+            local BestSub
+            local BestRank = 0
 
             for _, Data in Library.Searchables do
                 if Data.Window ~= Window then continue end
 
-                local Match = Query == ""
-                or string.find(string.lower(Data.Name), Query, 1, true) ~= nil
-
-                if not Match and Data.Section then
-                    Match = string.find(string.lower(Data.Section.Name), Query, 1, true) ~= nil
+                local Section = Data.Section
+                local Rank = 0
+                if Query ~= "" then
+                    local Name = string.lower(Data.Name)
+                    if Name == Query then
+                        Rank = 3
+                    elseif string.find(Name, Query, 1, true) then
+                        Rank = 2
+                    elseif Section and string.find(string.lower(Section.Name), Query, 1, true) then
+                        Rank = 1
+                    end
                 end
 
-                Data.Visible = Match
-
-                if Data.Section then
-                    Data.Section.Dirty = true
+                Data.Visible = Query == "" or Rank > 0
+                if Section then
+                    Section.Dirty = true
+                    local Sub = Section.SubTab
+                    if Rank > 0 and (Rank > BestRank or (Rank == BestRank and Sub == Current)) then
+                        BestSub = Sub
+                        BestRank = Rank
+                    end
                 end
             end
 
@@ -3255,9 +3268,12 @@ local Library = { } do
                 end
             end
 
-            local Tab = Window.Current
-            local Sub = Tab and Tab.Current
+            local Navigate = BestSub and BestSub ~= Current
+            if Navigate then
+                BestSub:Select()
+            end
 
+            local Sub = BestSub or Current
             if Sub and #Sub.Sections > 0 then
                 local Sig = tostring(Sub)
 
@@ -3269,7 +3285,7 @@ local Library = { } do
 
                 if Sig ~= Window.SearchSig then
                     Window.SearchSig = Sig
-                    Sub:Show()
+                    if not Navigate then Sub:Show() end
                 end
             end
         end
@@ -3798,15 +3814,10 @@ local Library = { } do
                             if Data.Visible == false then continue end
 
                             task.delay(RowIndex * RowStep, function()
+                                if SubTab.ShowToken ~= Token or not SubTab.Active or Data.Visible == false then return end
+
                                 local Home = UDim2.fromOffset(0, Data.Y)
-
                                 Data.Frame.Instance.Visible = true
-
-                                if SubTab.ShowToken ~= Token or not SubTab.Active then
-                                    Data.Frame.Instance.Position = Home
-                                    return
-                                end
-
                                 Data.Frame.Instance.Position = UDim2.fromOffset(RowSlide, Data.Y)
                                 Data.Move = Library:Tween({ Position = Home }, RowIn, Data.Frame.Instance)
                                 Data.Frame:FadeDescendants(true)
@@ -3862,7 +3873,13 @@ local Library = { } do
             Items.Page.Instance.Visible = true
         end
 
-        Items.Hit:Connect("MouseButton1Down", function()
+        function SubTab:Select()
+            if Window.Current ~= Tab then
+                Tab.Current = SubTab
+                Tab:Select()
+                return
+            end
+
             if Tab.Current == SubTab then return end
 
             Library:CloseAllPopups()
@@ -3877,6 +3894,10 @@ local Library = { } do
             SubTab:Show()
 
             Window:LayoutSubBar()
+        end
+
+        Items.Hit:Connect("MouseButton1Down", function()
+            SubTab:Select()
         end)
 
         table.insert(Tab.Subs, SubTab)
