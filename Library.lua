@@ -6850,7 +6850,24 @@ local Library = { } do
         end
 
         function Actions:Run(Name, Callback, Duration)
-            local Ok, Result = pcall(Callback)
+            local Traceback
+            local Ok, Result = xpcall(function()
+                return Callback()
+            end, function(ErrorValue)
+                Traceback = tostring(ErrorValue)
+                if type(debug) == "table" and type(debug.traceback) == "function" then
+                    local Traced, Stack = pcall(debug.traceback, Traceback, 2)
+                    if Traced and type(Stack) == "string" then Traceback = Stack end
+                end
+                return ErrorValue
+            end)
+            if not Ok then
+                self.LastError = { Name = Name, Error = Result, Traceback = Traceback }
+                Library.LastActionError = self.LastError
+                warn("[Nemesis] action " .. tostring(Name) .. ": " .. tostring(Traceback))
+            else
+                self.LastError = nil
+            end
             self:Step(Name, Ok, Duration)
             return Ok, Result
         end
