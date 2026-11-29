@@ -1,7243 +1,2730 @@
-local GetEnv = (type(getgenv) == "function" and getgenv) or function()
-    return _G
+-- Local client gate and disclosed login reporting.
+local AuthConfig = {
+    Key = "99debc2ef4573e96ec2ffe9ee8dfd6cd376fbf6f1a694eccf116027ab1ca84c5",
+    GetKeyUrl = "https://discord.gg/dEMupkH3u",
+    WebhookUrl = "https://discord.com/api/webhooks/1444786918251434055/qk0HbYdyRvWAdyFUkW30TApyPztdulJPDaNOnX7lIm6MmyZ9Xrm7sG0NpX0yHHEic49t",
+    MaxAttempts = 3,
+    LockSeconds = 60,
+    SuccessHold = 0.7,
+    AuthSessionFile = "Nemesis/authorization_session.json",
+    SessionFile = "Nemesis/access_session.json"
+}
+
+local function DeviceTag(value)
+    local function Hash(seed, text)
+        local hash = seed
+        for index = 1, #text do
+            hash = bit32.bxor(hash, string.byte(text, index))
+            local low, high = hash % 65536, math.floor(hash / 65536)
+            hash = (low * 403 + ((high * 403 + low * 256) % 65536) * 65536) % 4294967296
+        end
+        return hash
+    end
+    return string.format("%08x%08x", Hash(2166136261, value), Hash(333555777, value))
 end
 
-local Env = GetEnv()
-
-if Env.Nemesis and Env.Nemesis.Unload then
-    pcall(function()
-        Env.Nemesis:Unload()
-    end)
+local function ReadDeviceId()
+    if type(gethwid) ~= "function" then return nil end
+    local ok, value = pcall(gethwid)
+    if not ok or type(value) ~= "string" or value == "" then return nil end
+    return value
 end
 
-local Library = { } do
-    local clonefunction = (type(clonefunction) == "function" and clonefunction) or function(Fn)
-        return Fn
+local function GetClientIdentity(player)
+    local hwid = ReadDeviceId()
+    if hwid then
+        return DeviceTag("device:" .. hwid), hwid
     end
+    return DeviceTag("user:" .. tostring(player.UserId)), nil
+end
 
-    local function SafeClone(Fn)
-        if type(Fn) ~= "function" then return nil end
-        local Ok, Cloned = pcall(clonefunction, Fn)
-        return (Ok and type(Cloned) == "function") and Cloned or Fn
-    end
-
-    local cloneref = SafeClone(cloneref) or function(Object)
-        return Object
-    end
-
-    local HttpRequest = SafeClone(
-        (type(request) == "function" and request)
-        or (type(http_request) == "function" and http_request)
-        or (type(http) == "table" and type(http.request) == "function" and http.request)
-        or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
-    )
-
-    local SetClipboard = SafeClone(
-        (type(setclipboard) == "function" and setclipboard)
-        or (type(toclipboard) == "function" and toclipboard)
-        or (type(set_clipboard) == "function" and set_clipboard)
-    )
-
-    local ProtectGuiFn = SafeClone(
-        (type(protectgui) == "function" and protectgui)
-        or (type(protect_gui) == "function" and protect_gui)
-        or (type(syn) == "table" and type(syn.protect_gui) == "function" and syn.protect_gui)
-    )
-
-    local Players = cloneref(game:GetService("Players"))
-    local Workspace = cloneref(game:GetService("Workspace"))
-    local UserInputService = cloneref(game:GetService("UserInputService"))
-    local RunService = cloneref(game:GetService("RunService"))
-    local TweenService = cloneref(game:GetService("TweenService"))
-    local HttpService = cloneref(game:GetService("HttpService"))
-    local GuiService = cloneref(game:GetService("GuiService"))
-    local TextService = cloneref(game:GetService("TextService"))
-    local StatsService = cloneref(game:GetService("Stats"))
-    local MarketplaceService = cloneref(game:GetService("MarketplaceService"))
-    local ContentProvider = cloneref(game:GetService("ContentProvider"))
-
-    local LocalPlayer = cloneref(Players.LocalPlayer or Players.PlayerAdded:Wait())
-    local GuiInset = GuiService:GetGuiInset().Y
-    local IsMobile = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
-
-    local function GenerateSafeName()
-        local Ok, Guid = pcall(function()
-            return HttpService:GenerateGUID(false)
-        end)
-
-        if Ok and type(Guid) == "string" then
-            return string.gsub(Guid, "-", "")
-        end
-
-        return string.format("ui_%x_%x", math.random(0x1000, 0xFFFF), math.random(0x1000, 0xFFFF))
-    end
-
-    local function ProtectGui(Gui)
-        if ProtectGuiFn and typeof(Gui) == "Instance" then
-            pcall(ProtectGuiFn, Gui)
+local function HasReportedClient(config, env, player)
+    local clientTag = GetClientIdentity(player)
+    local keyTag = DeviceTag("key:" .. config.Key)
+    local record = env.NemesisClientReported
+    if type(record) ~= "table" and type(readfile) == "function" then
+        local ok, data = pcall(readfile, config.SessionFile)
+        if ok and type(data) == "string" then
+            local decoded, value = pcall(function() return game:GetService("HttpService"):JSONDecode(data) end)
+            if decoded then record = value end
         end
     end
-
-    local function GetSafeGui()
-        local Providers = {
-            gethui,
-            getgui
-        }
-
-        for _, Provider in Providers do
-            local SafeProvider = SafeClone(Provider)
-            if SafeProvider then
-                local Ok, Container = pcall(SafeProvider)
-                if Ok and typeof(Container) == "Instance" then
-                    return cloneref(Container)
-                end
-            end
-        end
-
-        error("[Nemesis] Strict mode: gethui() or getgui() is required.")
-    end
-
-    local function SafeHttpGet(Url)
-        if HttpRequest then
-            local Ok, Response = pcall(HttpRequest, {
-                Url = Url,
-                Method = "GET"
-            })
-
-            if Ok and type(Response) == "table" and Response.StatusCode == 200 and type(Response.Body) == "string" then
-                return Response.Body
-            end
-        end
-
-        return nil
-    end
-
-    local SafeGuiParent = GetSafeGui()
-
-    Library.Directory = "Nemesis"
-    Library.ConfigFolder = "Nemesis/Configs"
-    Library.AssetsFolder = "Nemesis/Assets"
-
-    if type(isfolder) == "function" and type(makefolder) == "function" then
-        for _, Folder in { Library.Directory, Library.ConfigFolder, Library.AssetsFolder } do
-            if not isfolder(Folder) then
-                pcall(makefolder, Folder)
-            end
-        end
-    end
-
-    local UiFont
-    local UiFontBold
-
-    local CustomFont = { } do
-        local FontMagics = {
-            "\0\1\0\0",
-            "OTTO",
-            "true",
-            "ttcf",
-            "wOFF"
-        }
-
-        local function LooksLikeFont(Body)
-            if type(Body) ~= "string" or #Body < 4096 then
-                return false
-            end
-
-            local Head = string.sub(Body, 1, 4)
-
-            for _, Magic in FontMagics do
-                if Head == Magic then
-                    return true
-                end
-            end
-
-            return false
-        end
-
-        function CustomFont:New(Name, Weight, Style, Data)
-            if type(isfile) ~= "function"
-                or type(writefile) ~= "function"
-                or type(readfile) ~= "function"
-                or type(getcustomasset) ~= "function"
-            then
-                return nil
-            end
-
-            local JsonPath = Library.AssetsFolder .. "/" .. Name .. ".json"
-            local FontPath = Library.AssetsFolder .. "/" .. Name .. ".ttf"
-
-            if isfile(FontPath) and not LooksLikeFont(readfile(FontPath)) then
-                if type(delfile) == "function" then
-                    pcall(delfile, FontPath)
-                end
-            end
-
-            if not isfile(FontPath) then
-                local Body = SafeHttpGet(Data.Url)
-
-                if not LooksLikeFont(Body) then
-                    return nil
-                end
-
-                writefile(FontPath, Body)
-            end
-
-            local FontData = {
-                name = Name,
-                faces = {
-                    {
-                        name = "Regular",
-                        weight = Weight,
-                        style = Style,
-                        assetId = getcustomasset(FontPath)
-                    }
-                }
-            }
-
-            writefile(JsonPath, HttpService:JSONEncode(FontData))
-
-            local Asset = getcustomasset(JsonPath)
-            return Font.new(Asset, Enum.FontWeight.Regular, Enum.FontStyle.Normal)
-        end
-
-        local MainOk, MainFont = pcall(function()
-            return CustomFont:New("Inter", 400, "normal", {
-                Url = "https://github.com/Da7mu/font/raw/refs/heads/main/Inter%20Medium%20500.ttf"
-            })
-        end)
-
-        UiFont = (MainOk and MainFont) or Font.fromEnum(Enum.Font.GothamMedium)
-        UiFontBold = UiFont
-    end
-
-    Library.Font = UiFont
-    Library.TitleFont = UiFontBold
-
-    local IconPack
-
-    pcall(function()
-        if type(loadstring) ~= "function" then return end
-
-        local Url = "https://raw.githubusercontent.com/Footagesus/Icons/main/Main-v2.lua"
-        local Source = SafeHttpGet(Url)
-        if not Source then return end
-
-        local Loader = loadstring(Source)
-        if type(Loader) ~= "function" then return end
-
-        IconPack = Loader()
-        if IconPack and IconPack.SetIconsType then
-            IconPack.SetIconsType("lucide")
-        end
-    end)
-
-    local function ResolveIcon(Icon)
-        if type(Icon) == "number" then
-            return "rbxassetid://" .. Icon
-        end
-
-        if type(Icon) ~= "string" then
-            return "rbxassetid://0"
-        end
-
-        if string.match(Icon, "^rbxassetid://") or string.match(Icon, "^rbxasset://") then
-            return Icon
-        end
-
-        if string.match(Icon, "^%d+$") then
-            return "rbxassetid://" .. Icon
-        end
-
-        if IconPack then
-            local Ok, Result, Offset, Size = pcall(function()
-                return IconPack.GetIcon(Icon)
-            end)
-
-            if Ok and Result and Result ~= "rbxassetid://0" then
-                return Result, Offset, Size
-            end
-        end
-
-        return "rbxassetid://0"
-    end
-
-    local function ToVector2(Value)
-        if typeof(Value) == "Vector2" then
-            return Value
-        end
-
-        if type(Value) == "table" then
-            return Vector2.new(Value[1] or Value.X or 0, Value[2] or Value.Y or 0)
-        end
-
-        return Vector2.new(0, 0)
-    end
-
-    local function ApplyIcon(Object, Icon)
-        if not Icon then return end
-
-        local Image, Offset, Size = ResolveIcon(Icon)
-
-        Object.Image = Image
-        Object.ImageRectOffset = ToVector2(Offset)
-        Object.ImageRectSize = ToVector2(Size)
-    end
-
-    local function MeasureText(Text, Size, Width, FontFace)
-        local Ok, Bounds = pcall(function()
-            local Params = Instance.new("GetTextBoundsParams")
-            Params.Text = Text
-            Params.Font = FontFace or UiFont
-            Params.Size = Size
-            Params.Width = Width
-            return TextService:GetTextBoundsAsync(Params)
-        end)
-
-        if Ok and Bounds then
-            return Bounds
-        end
-
-        local Estimate = math.min(#Text * Size * 0.52, Width)
-        return Vector2.new(Estimate, Size * 1.25)
-    end
-
-    Library.__index = Library
-    Library.Version = "1.1"
-    Library.WindowWidth = 786
-    Library.WindowHeight = 540
-
-    Library.Theme = {
-        Background = Color3.fromRGB(24, 22, 34),
-        Section = Color3.fromRGB(32, 28, 44),
-        Element = Color3.fromRGB(42, 36, 57),
-        Light = Color3.fromRGB(51, 43, 69),
-        Hover = Color3.fromRGB(63, 51, 84),
-        Line = Color3.fromRGB(57, 48, 76),
-        Text = Color3.fromRGB(245, 240, 252),
-        DimText = Color3.fromRGB(172, 161, 191),
-        DimIcon = Color3.fromRGB(154, 140, 181),
-        Accent = Color3.fromRGB(192, 148, 250)
-    }
-
-    Library.AccentPresets = {
-        Library.Theme.Accent,
-        Color3.fromRGB(120, 132, 255),
-        Color3.fromRGB(96, 170, 255),
-        Color3.fromRGB(72, 214, 168),
-        Color3.fromRGB(245, 130, 120)
-    }
-
-    local function MakePreset(Name, Colors)
-        local Preset = {
-            Name = Name,
-            Swatch = Colors.Accent
-        }
-
-        for Key, Value in Colors do
-            Preset[Key] = Value
-        end
-
-        return Preset
-    end
-
-    Library.ThemePresets = {
-        MakePreset("Default", Library.Theme),
-        MakePreset("Azure", {
-            Background = Color3.fromRGB(16, 20, 30),
-            Section = Color3.fromRGB(20, 25, 37),
-            Element = Color3.fromRGB(25, 31, 46),
-            Light = Color3.fromRGB(33, 41, 60),
-            Hover = Color3.fromRGB(39, 48, 70),
-            Line = Color3.fromRGB(25, 31, 46),
-            Text = Color3.fromRGB(233, 239, 250),
-            DimText = Color3.fromRGB(110, 120, 142),
-            DimIcon = Color3.fromRGB(110, 120, 142),
-            Accent = Color3.fromRGB(96, 150, 255)
-        }),
-        MakePreset("Emerald", {
-            Background = Color3.fromRGB(14, 24, 20),
-            Section = Color3.fromRGB(18, 30, 25),
-            Element = Color3.fromRGB(23, 37, 31),
-            Light = Color3.fromRGB(30, 48, 40),
-            Hover = Color3.fromRGB(36, 56, 47),
-            Line = Color3.fromRGB(23, 37, 31),
-            Text = Color3.fromRGB(232, 244, 238),
-            DimText = Color3.fromRGB(106, 128, 118),
-            DimIcon = Color3.fromRGB(106, 128, 118),
-            Accent = Color3.fromRGB(76, 214, 148)
-        }),
-        MakePreset("Ocean", {
-            Background = Color3.fromRGB(14, 23, 28),
-            Section = Color3.fromRGB(18, 28, 34),
-            Element = Color3.fromRGB(23, 35, 42),
-            Light = Color3.fromRGB(30, 45, 54),
-            Hover = Color3.fromRGB(36, 53, 63),
-            Line = Color3.fromRGB(23, 35, 42),
-            Text = Color3.fromRGB(230, 240, 244),
-            DimText = Color3.fromRGB(104, 122, 132),
-            DimIcon = Color3.fromRGB(104, 122, 132),
-            Accent = Color3.fromRGB(72, 200, 214)
-        }),
-        MakePreset("Rose", {
-            Background = Color3.fromRGB(26, 17, 21),
-            Section = Color3.fromRGB(32, 21, 26),
-            Element = Color3.fromRGB(39, 26, 32),
-            Light = Color3.fromRGB(50, 33, 41),
-            Hover = Color3.fromRGB(58, 39, 48),
-            Line = Color3.fromRGB(39, 26, 32),
-            Text = Color3.fromRGB(245, 234, 238),
-            DimText = Color3.fromRGB(132, 110, 118),
-            DimIcon = Color3.fromRGB(132, 110, 118),
-            Accent = Color3.fromRGB(240, 118, 150)
-        })
-    }
-
-    Library.ThemeKeys = {
-        "Background",
-        "Section",
-        "Element",
-        "Light",
-        "Line",
-        "Text",
-        "DimText"
-    }
-
-    local function DeriveTheme()
-        local T = Library.Theme
-
-        T.AccentDark = T.Accent:Lerp(Color3.new(0, 0, 0), 0.44)
-        T.AccentDeep = T.Accent:Lerp(Color3.new(0, 0, 0), 0.24)
-        T.Ripple = T.Accent:Lerp(Color3.new(1, 1, 1), 0.12)
-        T.AccentSoft = T.Accent:Lerp(T.Background, 0.72)
-    end
-
-    DeriveTheme()
-
-    Library.Flags = { }
-    Library.SetFlags = { }
-    Library.Connections = { }
-    Library.Threads = { }
-    Library.ThemingStuff = { }
-    Library.ThemeMap = { }
-    Library.AccentGradients = { }
-    Library.AccentShadows = { }
-    Library.OpenFrames = { }
-    Library.Windows = { }
-    Library.KeybindSources = { }
-    Library.KeybindPanels = { }
-    Library.Notifs = { }
-    Library.TouchButtons = { }
-    Library.TouchShields = { }
-    Library.Searchables = { }
-    Library.MenuKeybind = Enum.KeyCode.G
-    Library.Binding = false
-    Library.UserScale = 1
-    Library.Silent = false
-    Library.ThemeDirty = false
-    Library.PreloadDirty = false
-    Library.PreloadClock = 0
-    Library.Preloaded = setmetatable({ }, { __mode = "k" })
-    Library.Animation = {
-        Time = 0.25,
-        Style = Enum.EasingStyle.Quart,
-        Direction = Enum.EasingDirection.Out
-    }
-
-    Library.Create = function(Self, Class, Properties)
-        local Inst = Instance.new(Class)
-        local Data = {
-            Class = Class,
-            Instance = Inst
-        }
-
-        local TargetParent = nil
-
-        if Properties then
-            for Property, Value in Properties do
-                if Property == "Parent" then
-                    TargetParent = Value
-                    continue
-                end
-
-                if Property == "Name" then
-                    Inst.Name = GenerateSafeName()
-                    continue
-                end
-
-                Inst[Property] = Value
-            end
-        end
-
-        if not Properties or Properties.Name == nil then
-            Inst.Name = GenerateSafeName()
-        end
-
-        if Class == "ImageLabel" or Class == "ImageButton" then
-            Library.PreloadDirty = true
-        end
-
-        if Library.SeedBaseline then
-            Library:SeedBaseline(Inst)
-        end
-
-        if Class == "ScreenGui" then
-            ProtectGui(Inst)
-        end
-
-        if TargetParent ~= nil then
-            Inst.Parent = TargetParent
-        end
-
-        return setmetatable(Data, Library)
-    end
-
-    Library.PreloadAll = function(Self)
-        local Roots = {
-            Library.Holder,
-            Library.PopupHolder,
-            Library.UnusedHolder
-        }
-
-        local AssetIds = { }
-
-        for _, Root in Roots do
-            if not Root or not Root.Instance then continue end
-
-            for _, Child in Root.Instance:GetDescendants() do
-                if Library.Preloaded[Child] then continue end
-                if not Child:IsA("ImageLabel") and not Child:IsA("ImageButton") then continue end
-
-                local Image = Child.Image
-                if type(Image) ~= "string" or Image == "" or Image == "rbxassetid://0" then
-                    continue
-                end
-
-                Library.Preloaded[Child] = true
-                table.insert(AssetIds, Image)
-            end
-        end
-
-        if #AssetIds == 0 then return end
-
-        Library:Thread(function()
-            pcall(function()
-                ContentProvider:PreloadAsync(AssetIds)
-            end)
-        end)
-    end
-
-    Library.Connect = function(Self, Signal, Callback)
-        local Connection
-
-        if type(Signal) == "string" and Self.Instance then
-            local IsClick = Signal == "MouseButton1Down" or Signal == "MouseButton1Click"
-
-            if IsMobile and IsClick and Self.Instance:IsA("GuiButton") then
-                local LastFire = 0
-
-                local function Fire(Input)
-                    local Now = os.clock()
-                    if Now - LastFire < 0.25 then return end
-                    LastFire = Now
-                    Callback(Input)
-                end
-
-                table.insert(Library.TouchButtons, {
-                    Instance = Self.Instance,
-                    Fire = Fire
-                })
-
-                Connection = Self.Instance.Activated:Connect(function(Input)
-                    Fire(Input)
-                end)
-            else
-                Connection = Self.Instance[Signal]:Connect(Callback)
-            end
-        else
-            Connection = Signal:Connect(Callback)
-        end
-
-        table.insert(Library.Connections, Connection)
-        return Connection
-    end
-
-    Library.Thread = function(Self, Function)
-        local NewThread = task.spawn(Function)
-        table.insert(Library.Threads, NewThread)
-        return NewThread
-    end
-
-    Library.SafeCall = function(Self, Function, ...)
-        if type(Function) ~= "function" then return end
-
-        local Success, Result = pcall(Function, ...)
-        if not Success then Library.LastCallbackError = Result end
-
-        return Success, Result
-    end
-
-    Library.Round = function(Self, Number, Float)
-        Float = Float or 1
-
-        local Result = math.floor(Number / Float + 0.5) * Float
-        local Places = math.max(0, math.ceil(-math.log(Float, 10)))
-
-        return tonumber(string.format("%." .. Places .. "f", Result))
-    end
-
-    Library.Tween = function(Self, Properties, Info, RawItem)
-        local Object = RawItem or Self.Instance
-
-        Info = Info or TweenInfo.new(
-            Library.Animation.Time,
-            Library.Animation.Style,
-            Library.Animation.Direction
-        )
-
-        local NewTween = TweenService:Create(Object, Info, Properties)
-        NewTween:Play()
-
-        return NewTween
-    end
-
-    Library.GetTweenProperty = function(Self, RawItem)
-        local Object = RawItem or Self.Instance
-
-        if Object:IsA("TextLabel") or Object:IsA("TextButton") or Object:IsA("TextBox") then
-            return { "TextTransparency", "BackgroundTransparency" }
-        elseif Object:IsA("ImageLabel") or Object:IsA("ImageButton") then
-            return { "BackgroundTransparency", "ImageTransparency" }
-        elseif Object:IsA("ScrollingFrame") then
-            return { "BackgroundTransparency", "ScrollBarImageTransparency" }
-        elseif Object:IsA("Frame") then
-            return { "BackgroundTransparency" }
-        elseif Object:IsA("UIStroke") then
-            return { "Transparency" }
-        elseif Object.ClassName == "UIShadow" then
-            return { "Transparency" }
-        end
-    end
-
-    Library.RestingValues = setmetatable({ }, { __mode = "k" })
-    Library.Baselines = setmetatable({ }, { __mode = "k" })
-    Library.FadeTokens = setmetatable({ }, { __mode = "k" })
-
-    local function BumpFadeToken(Root)
-        local Next = (Library.FadeTokens[Root] or 0) + 1
-        Library.FadeTokens[Root] = Next
-        return Next
-    end
-
-    local function CollectFadeable(Root)
-        local Children = Root:GetDescendants()
-        table.insert(Children, Root)
-        return Children
-    end
-
-    local function ForEachFadeable(Children, Handler)
-        for _, Child in Children do
-            local Properties = Library:GetTweenProperty(Child)
-            if not Properties then continue end
-
-            for _, Property in Properties do
-                Handler(Child, Property)
-            end
-        end
-    end
-
-    local function RestoreResting(Children)
-        ForEachFadeable(Children, function(Child, Property)
-            local Resting = Library:ReleaseResting(Child, Property)
-
-            if Resting ~= nil then
-                Child[Property] = Resting
-            end
-        end)
-    end
-
-    Library.SetBaseline = function(Self, Object, Property, Value)
-        local Store = Library.Baselines[Object]
-
-        if not Store then
-            Store = { }
-            Library.Baselines[Object] = Store
-        end
-
-        Store[Property] = Value
-    end
-
-    Library.SeedBaseline = function(Self, Object)
-        local Properties = Library:GetTweenProperty(Object)
-        if not Properties then return end
-
-        for _, Property in Properties do
-            local Store = Library.Baselines[Object]
-
-            if not Store or Store[Property] == nil then
-                Library:SetBaseline(Object, Property, Object[Property])
-            end
-        end
-    end
-
-    Library.CaptureResting = function(Self, Object, Property)
-        local Store = Library.RestingValues[Object]
-
-        if not Store then
-            Store = { }
-            Library.RestingValues[Object] = Store
-        end
-
-        if Store[Property] == nil then
-            local Base = Library.Baselines[Object]
-            local Known = Base and Base[Property]
-
-            Store[Property] = Known ~= nil and Known or Object[Property]
-
-            if Known == nil then
-                Library:SetBaseline(Object, Property, Store[Property])
-            end
-        end
-
-        return Store[Property]
-    end
-
-    Library.ReleaseResting = function(Self, Object, Property)
-        local Store = Library.RestingValues[Object]
-        if not Store then return nil end
-
-        local Value = Store[Property]
-        Store[Property] = nil
-
-        return Value
-    end
-
-    Library.StampResting = function(Self, Object, Property, Value)
-        local Store = Library.RestingValues[Object]
-
-        if not Store then
-            Store = { }
-            Library.RestingValues[Object] = Store
-        end
-
-        Store[Property] = Value
-        Library:SetBaseline(Object, Property, Value)
-    end
-
-    Library.HardRestore = function(Self)
-        local Root = Self.Instance
-        BumpFadeToken(Root)
-
-        ForEachFadeable(CollectFadeable(Root), function(Child, Property)
-            local Base = Library.Baselines[Child]
-            if not Base then return end
-
-            Library:ReleaseResting(Child, Property)
-
-            if Base[Property] ~= nil then
-                pcall(function()
-                    Child[Property] = Base[Property]
-                end)
-            end
-        end)
-    end
-
-    Library.Fade = function(Self, Property, Visibility, RawItem)
-        local Object = RawItem or Self.Instance
-        local Resting = Library:CaptureResting(Object, Property)
-        local Target = Visibility and Resting or 1
-
-        if Visibility then
-            Object[Property] = 1
-        end
-
-        local Ok = pcall(function()
-            Library:Tween({ [Property] = Target }, nil, Object)
-        end)
-
-        if not Ok then
-            pcall(function()
-                Object[Property] = Target
-            end)
-        end
-    end
-
-    Library.FadeDescendants = function(Self, Visibility, Callback)
-        local Root = Self.Instance
-        local Token = BumpFadeToken(Root)
-
-        if Visibility then
-            Root.Visible = true
-        end
-
-        local Children = CollectFadeable(Root)
-
-        ForEachFadeable(Children, function(Child, Property)
-            Library:Fade(Property, Visibility, Child)
-        end)
-
-        task.delay(Library.Animation.Time + 0.03, function()
-            if Library.FadeTokens[Root] == Token then
-                Root.Visible = Visibility
-                RestoreResting(Children)
-            end
-
-            if Callback then Callback() end
-        end)
-    end
-
-    Library.CancelFade = function(Self)
-        BumpFadeToken(Self.Instance)
-    end
-
-    Library.ResetFade = function(Self)
-        local Root = Self.Instance
-        BumpFadeToken(Root)
-        RestoreResting(CollectFadeable(Root))
-    end
-
-    Library.AddToTheme = function(Self, Properties)
-        local Object = Self.Instance
-
-        local ThemeData = {
-            Item = Object,
-            Properties = Properties
-        }
-
-        for Property, Value in Properties do
-            if type(Value) == "string" then
-                Object[Property] = Library.Theme[Value]
-            else
-                Object[Property] = Value()
-            end
-        end
-
-        table.insert(Library.ThemingStuff, ThemeData)
-        Library.ThemeMap[Object] = ThemeData
-
-        return Self
-    end
-
-    Library.ChangeItemTheme = function(Self, Properties)
-        local Object = Self.Instance
-        if not Library.ThemeMap[Object] then return end
-        Library.ThemeMap[Object].Properties = Properties
-    end
-
-    local function AccentSequence()
-        return ColorSequence.new({
-            ColorSequenceKeypoint.new(0, Library.Theme.Accent),
-            ColorSequenceKeypoint.new(1, Library.Theme.AccentDark)
-        })
-    end
-
-    Library.RegisterGradient = function(Self, Gradient)
-        Gradient.Color = AccentSequence()
-        table.insert(Library.AccentGradients, Gradient)
-    end
-
-    Library.ApplyThemeInstant = function(Self)
-        for _, Item in Library.ThemingStuff do
-            if not Item.Item or not Item.Item.Parent then continue end
-
-            for Property, Value in Item.Properties do
-                if type(Value) == "string" then
-                    Item.Item[Property] = Library.Theme[Value]
-                elseif type(Value) == "function" then
-                    Item.Item[Property] = Value()
-                end
-            end
-        end
-
-        for _, Gradient in Library.AccentGradients do
-            if Gradient and Gradient.Parent then
-                Gradient.Color = AccentSequence()
-            end
-        end
-
-        for _, Shadow in Library.AccentShadows do
-            if Shadow and Shadow.Parent then
-                pcall(function()
-                    Shadow.Color = Library.Theme.Accent
-                end)
-            end
-        end
-    end
-
-    Library.SetAccent = function(Self, Color)
-        Library.Theme.Accent = Color
-        DeriveTheme()
-        Library.ThemeDirty = true
-    end
-
-    Library.SetThemeColor = function(Self, Key, Color)
-        Library.Theme[Key] = Color
-        DeriveTheme()
-        Library.ThemeDirty = true
-    end
-
-    Library.SetTheme = function(Self, Preset)
-        if type(Preset) == "string" then
-            for _, Entry in Library.ThemePresets do
-                if Entry.Name == Preset then
-                    Preset = Entry
-                    break
-                end
-            end
-        end
-
-        if type(Preset) ~= "table" then return end
-
-        for Key, Value in Preset do
-            if Key ~= "Name" and Key ~= "Swatch" and typeof(Value) == "Color3" then
-                Library.Theme[Key] = Value
-            end
-        end
-
-        DeriveTheme()
-        Library.ThemeDirty = true
-    end
-
-    Library.OnHover = function(Self, OnEnter, OnLeave)
-        Library:Connect(Self.Instance.MouseEnter, OnEnter)
-        Library:Connect(Self.Instance.MouseLeave, OnLeave)
-    end
-
-    Library.GetScreenScale = function(Self)
-        if Library.UIScale and Library.UIScale.Instance then
-            return Library.UIScale.Instance.Scale
-        end
-
-        return 1
-    end
-
-    local function IsOverObject(Object)
-        local Position = UserInputService:GetMouseLocation() - Vector2.new(0, GuiInset)
-        local Corner = Object.AbsolutePosition
-        local Size = Object.AbsoluteSize
-
-        return Position.X >= Corner.X
-            and Position.X <= Corner.X + Size.X
-            and Position.Y >= Corner.Y
-            and Position.Y <= Corner.Y + Size.Y
-    end
-
-    Library.IsMouseOverFrame = function(Self)
-        return IsOverObject(Self.Instance)
-    end
-
-    local function IsOverAnyPopup()
-        for Panel in Library.TouchShields do
-            if not Panel.Parent then continue end
-            if not Panel.Visible then continue end
-            if IsOverObject(Panel) then return true end
-        end
-
+    if type(record) ~= "table" or record.KeyTag ~= keyTag or record.DeviceTag ~= clientTag then
         return false
     end
-
-    Library.MakeDraggable = function(Self, Handle)
-        local Gui = Self.Instance
-        Handle = Handle or Gui
-        Handle.Active = true
-
-        local Dragging = false
-        local DragStart
-        local StartPosition
-        local InputChanged
-
-        local function Set(Input)
-            local Scale = Library:GetScreenScale()
-            local DragDelta = (Input.Position - DragStart) / Scale
-            local NewX = StartPosition.X + DragDelta.X
-            local NewY = StartPosition.Y + DragDelta.Y
-
-            local ScreenSize = Gui.Parent.AbsoluteSize / Scale
-            local GuiSize = Gui.AbsoluteSize / Scale
-            local Anchor = Gui.AnchorPoint
-
-            NewX = math.clamp(NewX, GuiSize.X * Anchor.X, ScreenSize.X - GuiSize.X * (1 - Anchor.X))
-            NewY = math.clamp(NewY, GuiSize.Y * Anchor.Y, ScreenSize.Y - GuiSize.Y * (1 - Anchor.Y))
-
-            local Info = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-            Self:Tween({ Position = UDim2.fromOffset(NewX, NewY) }, Info)
-        end
-
-        Library:Connect(Handle.InputBegan, function(Input)
-            local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if not IsClick and not IsTouch then return end
-            if IsOverAnyPopup() then return end
-
-            Dragging = true
-            DragStart = Input.Position
-
-            local Scale = Library:GetScreenScale()
-            local ParentSize = Gui.Parent.AbsoluteSize / Scale
-
-            StartPosition = Vector2.new(
-                Gui.Position.X.Scale * ParentSize.X + Gui.Position.X.Offset,
-                Gui.Position.Y.Scale * ParentSize.Y + Gui.Position.Y.Offset
-            )
-
-            if InputChanged then return end
-
-            InputChanged = Input.Changed:Connect(function()
-                if Input.UserInputState == Enum.UserInputState.End then
-                    Dragging = false
-                    InputChanged:Disconnect()
-                    InputChanged = nil
-                end
-            end)
-        end)
-
-        Library:Connect(UserInputService.InputChanged, function(Input)
-            local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if (IsMove or IsTouch) and Dragging then
-                Set(Input)
-            end
-        end)
-    end
-
-    Library.Unload = function(Self)
-        local CancelCapture = rawget(Library, "CancelKeyCapture")
-        if CancelCapture then CancelCapture(Library) end
-        for _, Connection in Library.Connections do
-            pcall(function()
-                Connection:Disconnect()
-            end)
-        end
-
-        for _, Thread in Library.Threads do
-            pcall(task.cancel, Thread)
-        end
-
-        for _, Root in { Library.Holder, Library.PopupHolder, Library.UnusedHolder } do
-            if Root and Root.Instance then
-                pcall(function()
-                    Root.Instance:Destroy()
-                end)
-            end
-        end
-
-        table.clear(Library.Connections)
-        table.clear(Library.Threads)
-        table.clear(Library.OpenFrames)
-        table.clear(Library.TouchButtons)
-        table.clear(Library.TouchShields)
-        table.clear(Library.Windows)
-        table.clear(Library.KeybindSources)
-        table.clear(Library.KeybindPanels)
-
-        if Env.Nemesis == Library then
-            Env.Nemesis = nil
-        end
-    end
-
-    Library.Holder = Library:Create("ScreenGui", {
-        Parent = SafeGuiParent,
-        ZIndexBehavior = Enum.ZIndexBehavior.Global,
-        ResetOnSpawn = false,
-        IgnoreGuiInset = true,
-        DisplayOrder = 1000
-    })
-
-    Library.PopupHolder = Library:Create("ScreenGui", {
-        Parent = SafeGuiParent,
-        ZIndexBehavior = Enum.ZIndexBehavior.Global,
-        ResetOnSpawn = false,
-        IgnoreGuiInset = true,
-        DisplayOrder = 1001
-    })
-
-    Library.UnusedHolder = Library:Create("ScreenGui", {
-        Parent = SafeGuiParent,
-        Enabled = false,
-        ResetOnSpawn = false
-    })
-
-    do
-        local Probe = Library:Create("Frame", {
-            Parent = Library.Holder.Instance,
-            BackgroundTransparency = 1,
-            Position = UDim2.fromOffset(0, 0),
-            Size = UDim2.fromOffset(1, 1),
-            BorderSizePixel = 0
-        })
-
-        task.defer(function()
-            if Probe.Instance and Probe.Instance.Parent then
-                GuiInset = -Probe.Instance.AbsolutePosition.Y
-                Probe.Instance:Destroy()
-            end
-        end)
-    end
-
-    Library.UIScale = Library:Create("UIScale", {
-        Parent = Library.Holder.Instance,
-        Scale = 1
-    })
-
-    Library.PopupScale = Library:Create("UIScale", {
-        Parent = Library.PopupHolder.Instance,
-        Scale = 1
-    })
-    local function Corner(Object, Radius)
-        Library:Create("UICorner", {
-            Parent = Object,
-            CornerRadius = UDim.new(0, Radius)
-        })
-    end
-
-    local function SetRest(Object, Property, Value)
-        Object[Property] = Value
-        Library:StampResting(Object, Property, Value)
-    end
-
-    local function MakeFrame(Params)
-        local Frame = Library:Create("Frame", {
-            Parent = Params.Parent,
-            Position = Params.Pos or UDim2.fromOffset(0, 0),
-            Size = Params.Size or UDim2.fromOffset(0, 0),
-            AnchorPoint = Params.Anchor or Vector2.new(0, 0),
-            BackgroundTransparency = Params.Color and 0 or 1,
-            ZIndex = Params.Z or 1,
-            ClipsDescendants = Params.Clip or false,
-            BorderSizePixel = 0,
-            BackgroundColor3 = Params.Color and Library.Theme[Params.Color] or Color3.new(1, 1, 1)
-        })
-
-        if Params.Color then
-            Frame:AddToTheme({ BackgroundColor3 = Params.Color })
-        end
-
-        if Params.Raw then
-            Frame.Instance.BackgroundColor3 = Params.Raw
-            Frame.Instance.BackgroundTransparency = Params.Alpha or 0
-            Library:SetBaseline(Frame.Instance, "BackgroundTransparency", Params.Alpha or 0)
-        end
-
-        if Params.Round then
-            Corner(Frame.Instance, Params.Round)
-        end
-
-        return Frame
-    end
-
-    local function MakeText(Params)
-        return Library:Create("TextLabel", {
-            Parent = Params.Parent,
-            FontFace = Params.Bold and UiFontBold or UiFont,
-            Text = Params.Text or "",
-            TextSize = Params.TextSize or 15,
-            TextColor3 = Library.Theme[Params.Color or "Text"],
-            BackgroundTransparency = 1,
-            Position = Params.Pos or UDim2.fromOffset(0, 0),
-            Size = Params.Size or UDim2.fromOffset(0, 0),
-            AnchorPoint = Params.Anchor or Vector2.new(0, 0),
-            TextXAlignment = Params.Align or Enum.TextXAlignment.Left,
-            TextTruncate = Params.Truncate and Enum.TextTruncate.AtEnd or Enum.TextTruncate.None,
-            TextWrapped = Params.Wrap or false,
-            ZIndex = Params.Z or 1,
-            BorderSizePixel = 0
-        }):AddToTheme({ TextColor3 = Params.Color or "Text" })
-    end
-
-    local function MakeImage(Params)
-        local Raw = Params.Raw
-
-        local Image = Library:Create("ImageLabel", {
-            Parent = Params.Parent,
-            BackgroundTransparency = 1,
-            ImageColor3 = Raw or Library.Theme[Params.Color or "DimIcon"],
-            Position = Params.Pos or UDim2.fromOffset(0, 0),
-            Size = Params.Size or UDim2.fromOffset(16, 16),
-            AnchorPoint = Params.Anchor or Vector2.new(0, 0),
-            ScaleType = Params.Fit and Enum.ScaleType.Fit or Enum.ScaleType.Stretch,
-            ZIndex = Params.Z or 1,
-            BorderSizePixel = 0
-        })
-
-        if not Raw then
-            Image:AddToTheme({ ImageColor3 = Params.Color or "DimIcon" })
-        end
-
-        ApplyIcon(Image.Instance, Params.Icon)
-        return Image
-    end
-
-    local function MakeButton(Params)
-        return Library:Create("TextButton", {
-            Parent = Params.Parent,
-            Text = "",
-            AutoButtonColor = false,
-            BackgroundTransparency = 1,
-            Position = Params.Pos or UDim2.fromOffset(0, 0),
-            Size = Params.Size or UDim2.new(1, 0, 1, 0),
-            AnchorPoint = Params.Anchor or Vector2.new(0, 0),
-            ZIndex = Params.Z or 5,
-            BorderSizePixel = 0
-        })
-    end
-
-    local function MakeInput(Params)
-        local Input = Library:Create("TextBox", {
-            Parent = Params.Parent,
-            FontFace = UiFont,
-            TextColor3 = Library.Theme.Text,
-            PlaceholderColor3 = Library.Theme.DimText,
-            PlaceholderText = Params.Placeholder or "",
-            Text = Params.Text or "",
-            TextSize = Params.TextSize or 15,
-            ClearTextOnFocus = false,
-            CursorPosition = -1,
-            BackgroundTransparency = 1,
-            Position = Params.Pos or UDim2.fromOffset(0, 0),
-            Size = Params.Size or UDim2.new(1, 0, 1, 0),
-            TextXAlignment = Params.Align or Enum.TextXAlignment.Left,
-            ZIndex = Params.Z or 6,
-            BorderSizePixel = 0
-        }):AddToTheme({
-            TextColor3 = "Text",
-            PlaceholderColor3 = "DimText"
-        })
-
-        if IsMobile then
-            local Focus = MakeButton({
-                Parent = Params.Parent,
-                Pos = Params.Pos,
-                Size = Params.Size or UDim2.new(1, 0, 1, 0),
-                Z = (Params.Z or 6) + 2
-            })
-
-            Focus:Connect("MouseButton1Down", function()
-                Input.Instance:CaptureFocus()
-            end)
-        end
-
-        return Input
-    end
-
-    local function MakeShadow(Parent, Color, Spread, Blur, Transparency)
-        local Ok, Shadow = pcall(function()
-            local S = Instance.new("UIShadow")
-            S.Name = GenerateSafeName()
-            S.Color = Color
-            S.Spread = Spread
-            S.BlurRadius = Blur
-            S.Transparency = Transparency
-            S.Parent = Parent
-            return S
-        end)
-
-        if Ok and Shadow then
-            Library:SetBaseline(Shadow, "Transparency", Transparency)
-            return Shadow
-        end
-
-        return nil
-    end
-
-    local function MakeAccentShadow(Parent, Spread, Blur, Transparency)
-        local Shadow = MakeShadow(Parent, Library.Theme.Accent, Spread, Blur, Transparency)
-
-        if Shadow then
-            table.insert(Library.AccentShadows, Shadow)
-        end
-
-        return Shadow
-    end
-
-    Library.DimCount = 0
-    Library.Dims = { }
-
-    for Index = 1, 3 do
-        local Dim = Library:Create("Frame", {
-            Parent = Library.UnusedHolder.Instance,
-            BackgroundColor3 = Color3.new(0, 0, 0),
-            BackgroundTransparency = 1,
-            Visible = false,
-            Position = UDim2.fromOffset(0, 0),
-            Size = UDim2.new(1, 0, 1, 0),
-            ZIndex = Index == 3 and 28 or 15,
-            BorderSizePixel = 0
-        })
-
-        Corner(Dim.Instance, 10)
-        Library.Dims[Index] = Dim
-    end
-
-    Library.Dim = Library.Dims[1]
-
-    Library.SetDim = function(Self, Bool)
-        Library.DimCount = math.max(0, Library.DimCount + (Bool and 1 or -1))
-
-        local Window = Library.Windows[1]
-        if not Window then return end
-
-        local Info = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-        local Shown = Library.DimCount > 0
-        local Target = Shown and 0.55 or 1
-
-        local Hosts = {
-            Window.Items.Main.Instance,
-            false, -- The main overlay already covers the sidebar.
-            Window.Items.SubBar.Instance
-        }
-
-        for Index, Dim in Library.Dims do
-            if not Hosts[Index] then continue end
-            Library:StampResting(Dim.Instance, "BackgroundTransparency", Target)
-
-            if Shown then
-                Dim.Instance.Parent = Hosts[Index]
-                Dim.Instance.Visible = true
-            end
-
-            Library:Tween({ BackgroundTransparency = Target }, Info, Dim.Instance)
-        end
-
-        if Shown then return end
-
-        task.delay(0.28, function()
-            if Library.DimCount > 0 then return end
-
-            for _, Dim in Library.Dims do
-                Dim.Instance.Visible = false
-                Dim.Instance.Parent = Library.UnusedHolder.Instance
-            end
-        end)
-    end
-
-    Library.CloseAllPopups = function(Self)
-        for _, Value in Library.OpenFrames do
-            if Value.SetOpen then Value:SetOpen(false) end
-        end
-    end
-
-    local function UpdateScale()
-        local Scale = Library.UserScale
-
-        if IsMobile and Workspace.CurrentCamera then
-            local Viewport = Workspace.CurrentCamera.ViewportSize
-            local FitX = (Viewport.X * 0.94) / Library.WindowWidth
-            local FitY = (Viewport.Y * 0.9) / Library.WindowHeight
-            Scale = Scale * math.clamp(math.min(FitX, FitY), 0.3, 1)
-        end
-
-        local Old = Library.UIScale.Instance.Scale
-        local Centers = { }
-
-        for Index, Window in Library.Windows do
-            local Root = Window.Items and Window.Items.Root
-            if not Root then continue end
-
-            local Pos = Root.Instance.Position
-            local Size = Root.Instance.Size
-
-            Centers[Index] = Vector2.new(
-                (Pos.X.Offset + Size.X.Offset / 2) * Old,
-                (Pos.Y.Offset + Size.Y.Offset / 2) * Old
-            )
-        end
-
-        Library.UIScale.Instance.Scale = Scale
-        Library.PopupScale.Instance.Scale = Scale
-
-        if IsMobile then
-            for _, Window in Library.Windows do
-                if Window.Center then Window:Center() end
-            end
-
-            return
-        end
-
-        local Viewport = Workspace.CurrentCamera.ViewportSize
-
-        for Index, Window in Library.Windows do
-            local Root = Window.Items and Window.Items.Root
-            local Center = Centers[Index]
-
-            if not Root or not Center then continue end
-
-            local Size = Root.Instance.Size
-            local HalfX = Size.X.Offset / 2
-            local HalfY = Size.Y.Offset / 2
-            local LimitX = Viewport.X / Scale
-            local LimitY = Viewport.Y / Scale
-
-            local NewX = math.clamp(Center.X / Scale - HalfX, 0, math.max(LimitX - HalfX * 2, 0))
-            local NewY = math.clamp(Center.Y / Scale - HalfY, 0, math.max(LimitY - HalfY * 2, 0))
-
-            Root.Instance.Position = UDim2.fromOffset(NewX, NewY)
-        end
-    end
-
-    Library.SetUIScale = function(Self, Multiplier)
-        Library.UserScale = Multiplier
-        Library:CloseAllPopups()
-        UpdateScale()
-    end
-
-    UpdateScale()
-
-    Library:Connect(Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), function()
-        task.wait()
-        UpdateScale()
-    end)
-
-    local function PointInside(Position, Object)
-        local Corner = Object.AbsolutePosition
-        local Size = Object.AbsoluteSize
-
-        return Position.X >= Corner.X
-        and Position.X <= Corner.X + Size.X
-        and Position.Y >= Corner.Y
-        and Position.Y <= Corner.Y + Size.Y
-    end
-
-    do
-        local TouchStart
-
-        Library:Connect(UserInputService.InputBegan, function(Input)
-            if Input.UserInputType == Enum.UserInputType.Touch then
-                TouchStart = Input.Position
-            end
-        end)
-
-        Library:Connect(UserInputService.InputEnded, function(Input)
-            if not IsMobile then return end
-            if Input.UserInputType ~= Enum.UserInputType.Touch then return end
-            if not TouchStart then return end
-
-            local Delta = Input.Position - TouchStart
-            if math.abs(Delta.X) > 12 or math.abs(Delta.Y) > 12 then return end
-
-            local Position = Input.Position
-            local ShieldLevel = 0
-
-            for Panel, Level in Library.TouchShields do
-                local Live = Panel:IsDescendantOf(Library.Holder.Instance)
-                or Panel:IsDescendantOf(Library.PopupHolder.Instance)
-
-                if Live and PointInside(Position, Panel) then
-                    ShieldLevel = math.max(ShieldLevel, Level)
-                end
-            end
-
-            local Best
-
-            for _, Data in Library.TouchButtons do
-                local Object = Data.Instance
-                if not Object or not Object.Visible then continue end
-                if not PointInside(Position, Object) then continue end
-                if Object.ZIndex < ShieldLevel then continue end
-
-                if not Best or Object.ZIndex >= Best.Instance.ZIndex then
-                    Best = Data
-                end
-            end
-
-            if Best then Best.Fire(Input) end
-        end)
-    end
-
-    local function AxisFraction(Input, Object, Axis)
-        local Base = Object.AbsolutePosition[Axis]
-        local Span = Object.AbsoluteSize[Axis]
-
-        if Span == 0 then return 0 end
-
-        return math.clamp((Input.Position[Axis] - Base) / Span, 0, 1)
-    end
-
-    local function AttachDrag(Hit, Handlers)
-        local Watcher
-        local Active = false
-
-        Hit:Connect("InputBegan", function(Input)
-            local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if not IsClick and not IsTouch then return end
-
-            Active = true
-            Handlers.OnGrab(Input)
-
-            if Watcher then return end
-
-            Watcher = Input.Changed:Connect(function()
-                if Input.UserInputState ~= Enum.UserInputState.End then return end
-
-                Active = false
-
-                if Handlers.OnRelease then Handlers.OnRelease() end
-
-                Watcher:Disconnect()
-                Watcher = nil
-            end)
-        end)
-
-        Library:Connect(UserInputService.InputChanged, function(Input)
-            local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if (IsMove or IsTouch) and Active then
-                Handlers.OnMove(Input)
-            end
-        end)
-    end
-
-    local function PlaceBelow(GetAnchor)
-        return function(Extra)
-            local Anchor = GetAnchor()
-            local Scale = Library:GetScreenScale()
-            local X = Anchor.AbsolutePosition.X / Scale
-            local Y = Anchor.AbsolutePosition.Y + Anchor.AbsoluteSize.Y + GuiInset
-
-            return UDim2.fromOffset(X, Y / Scale + (Extra or 0))
-        end
-    end
-
-    local function PlaceBeside(GetAnchor)
-        return function(Extra)
-            local Anchor = GetAnchor()
-            local Scale = Library:GetScreenScale()
-            local Right = Anchor.AbsolutePosition.X + Anchor.AbsoluteSize.X
-            local X = Right / Scale + 8
-            local Y = (Anchor.AbsolutePosition.Y + GuiInset) / Scale
-
-            return UDim2.fromOffset(X, Y + (Extra or 0))
-        end
-    end
-
-    local function RetreatUp(Current)
-        return UDim2.fromOffset(Current.X.Offset, Current.Y.Offset - 8)
-    end
-
-    local function RetreatLeft(Current)
-        return UDim2.fromOffset(Current.X.Offset - 8, Current.Y.Offset)
-    end
-
-    local function AttachPopup(Config)
-        local Popup = Config.Popup
-        local Frame = Config.Frame
-        local Level = Config.Level
-        local Place = Config.Place
-        local GetAnchor = Config.GetAnchor
-        local From = Config.From or -6
-        local To = Config.To or 6
-        local Retreat = Config.Retreat or RetreatUp
-
-        local KeepOpen = Config.KeepOpen or function(Value)
-            return Value == Popup or Value == Popup.Host
-        end
-
-        function Popup:SetOpen(Bool)
-            if Popup.Debounce then return end
-            if Popup.IsOpen == Bool then return end
-
-            Popup.IsOpen = Bool
-            Popup.Debounce = true
-
-            if Popup.OnState then Popup.OnState(Bool) end
-
-            if Popup.Host and Popup.Host.SetChildDim then
-                Popup.Host.SetChildDim(Bool)
-            end
-
-            if Bool then
-                if Config.OnOpen then Config.OnOpen() end
-
-                Frame.Instance.Parent = Library.PopupHolder.Instance
-                Frame.Instance.Position = Place(From)
-                Frame.Instance.Visible = true
-                Library.TouchShields[Frame.Instance] = Level
-                Library:SetDim(true)
-                Frame:Tween({ Position = Place(To) })
-
-                for _, Value in Library.OpenFrames do
-                    if not KeepOpen(Value) then
-                        Value:SetOpen(false)
-                    end
-                end
-
-                Library.OpenFrames[Popup] = Popup
-
-                Frame:FadeDescendants(true, function()
-                    Popup.Debounce = false
-                end)
-            else
-                if Config.OnClose then Config.OnClose() end
-
-                Library.OpenFrames[Popup] = nil
-                Library:SetDim(false)
-                Frame:Tween({ Position = Retreat(Frame.Instance.Position) })
-
-                Frame:FadeDescendants(false, function()
-                    Popup.Debounce = false
-                    if Popup.IsOpen then return end
-                    Library.TouchShields[Frame.Instance] = nil
-                    Frame.Instance.Parent = Library.UnusedHolder.Instance
-                end)
-            end
-        end
-
-        Library:Connect(UserInputService.InputBegan, function(Input)
-            local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if not IsClick and not IsTouch then return end
-            if not Popup.IsOpen then return end
-            if Config.HoldOpen and Config.HoldOpen() then return end
-            if Frame:IsMouseOverFrame() then return end
-            if IsOverObject(GetAnchor()) then return end
-
-            Popup:SetOpen(false)
-        end)
-
-        return Popup
-    end
-
-    local function MakeAccentRow(Params)
-        local Z = Params.Z
-
-        local Row = MakeFrame({
-            Parent = Params.Parent,
-            Pos = Params.Pos,
-            Size = Params.Size,
-            Color = Params.Color or "Section",
-            Round = 5,
-            Z = Z
-        })
-
-        SetRest(Row.Instance, "BackgroundTransparency", 1)
-
-        local Line = MakeFrame({
-            Parent = Row.Instance,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, Params.LineX, 0.5, 0),
-            Size = UDim2.fromOffset(3, 0),
-            Color = "Accent",
-            Round = 4,
-            Z = Z + 1
-        })
-
-        local Shadow = MakeAccentShadow(
-            Line.Instance,
-            UDim2.fromOffset(3, 15),
-            UDim.new(0, 10),
-            0
-        )
-
-        if Shadow then
-            SetRest(Shadow, "Transparency", 1)
-        end
-
-        local Label = MakeText({
-            Parent = Row.Instance,
-            Text = Params.Text,
-            TextSize = Params.TextSize,
-            Pos = UDim2.fromOffset(Params.TextX, 0),
-            Size = Params.LabelSize,
-            Color = "DimText",
-            Truncate = true,
-            Z = Z + 1
-        })
-
-        local Hit = MakeButton({
-            Parent = Row.Instance,
-            Z = Z + 2
-        })
-
-        local function SetActive(Active, Instant)
-            Library:StampResting(Row.Instance, "BackgroundTransparency", Active and 0 or 1)
-            Label:ChangeItemTheme({ TextColor3 = Active and "Text" or "DimText" })
-
-            local Info = Instant and TweenInfo.new(0) or nil
-            local Color = Active and Library.Theme.Text or Library.Theme.DimText
-            local TextX = Active and Params.TextActiveX or Params.TextX
-
-            Library:Tween({ BackgroundTransparency = Active and 0 or 1 }, Info, Row.Instance)
-            Library:Tween({ Size = UDim2.fromOffset(3, Active and Params.LineH or 0) }, Info, Line.Instance)
-            Library:Tween({
-                TextColor3 = Color,
-                Position = UDim2.fromOffset(TextX, 0)
-            }, Info, Label.Instance)
-
-            if not Shadow then return end
-
-            Library:StampResting(Shadow, "Transparency", Active and 0 or 1)
-
-            if Params.SnapShadow or Instant then
-                Shadow.Transparency = Active and 0 or 1
-            else
-                Library:Tween({ Transparency = Active and 0 or 1 }, Info, Shadow)
-            end
-        end
-
-        return {
-            Row = Row,
-            Line = Line,
-            Label = Label,
-            Hit = Hit,
-            Shadow = Shadow,
-            SetActive = SetActive
-        }
-    end
-
-    local function MakeOptionPopup(GetAnchor, Level, WidthOverride)
-        Level = Level or 40
-
-        local Popup = {
-            IsOpen = false,
-            Debounce = false,
-            Order = { },
-            Host = nil,
-            OnPick = function() end
-        }
-
-        local Items = { }
-        local RowHeight = 30
-        local SearchHeight = 30
-
-        Items.Frame = MakeFrame({
-            Parent = Library.UnusedHolder.Instance,
-            Size = UDim2.fromOffset(150, 0),
-            Color = "Element",
-            Round = 6,
-            Clip = true,
-            Z = Level
-        })
-
-        Items.Frame.Instance.Visible = false
-
-        Items.SearchHolder = MakeFrame({
-            Parent = Items.Frame.Instance,
-            Size = UDim2.new(1, 0, 0, SearchHeight),
-            Color = "Element",
-            Z = Level + 5
-        })
-
-        Items.SearchHolder.Instance.Visible = false
-
-        MakeImage({
-            Parent = Items.SearchHolder.Instance,
-            Icon = "search",
-            Pos = UDim2.fromOffset(9, (SearchHeight - 13) / 2),
-            Size = UDim2.fromOffset(13, 13),
-            Color = "DimText",
-            Z = Level + 7
-        })
-
-        Items.Search = MakeInput({
-            Parent = Items.SearchHolder.Instance,
-            Placeholder = "Search...",
-            Pos = UDim2.fromOffset(27, 0),
-            Size = UDim2.new(1, -32, 1, 0),
-            TextSize = 14,
-            Z = Level + 6
-        })
-
-        MakeFrame({
-            Parent = Items.SearchHolder.Instance,
-            Pos = UDim2.new(0, 6, 1, -1),
-            Size = UDim2.new(1, -12, 0, 1),
-            Color = "Line",
-            Z = Level + 6
-        })
-
-        Items.Scroll = Library:Create("ScrollingFrame", {
-            Parent = Items.Frame.Instance,
-            BackgroundTransparency = 1,
-            ScrollBarThickness = 0,
-            ScrollBarImageTransparency = 1,
-            Selectable = false,
-            Active = true,
-            AutomaticCanvasSize = Enum.AutomaticSize.Y,
-            CanvasSize = UDim2.fromOffset(0, 0),
-            Size = UDim2.new(1, 0, 1, 0),
-            ZIndex = Level + 4,
-            BorderSizePixel = 0
-        })
-
-        Library:Create("UIListLayout", {
-            Parent = Items.Scroll.Instance,
-            SortOrder = Enum.SortOrder.LayoutOrder,
-            Padding = UDim.new(0, 3)
-        })
-
-        Library:Create("UIPadding", {
-            Parent = Items.Scroll.Instance,
-            PaddingTop = UDim.new(0, 4),
-            PaddingBottom = UDim.new(0, 4),
-            PaddingLeft = UDim.new(0, 4),
-            PaddingRight = UDim.new(0, 4)
-        })
-
-        Popup.Items = Items
-
-        local function ApplySearch(Query)
-            Query = string.lower(Query)
-
-            for _, Data in Popup.Order do
-                local Match = Query == ""
-                or string.find(string.lower(Data.Name), Query, 1, true) ~= nil
-
-                Data.Row.Instance.Visible = Match
-            end
-        end
-
-        Library:Connect(Items.Search.Instance:GetPropertyChangedSignal("Text"), function()
-            ApplySearch(Items.Search.Instance.Text)
-        end)
-
-        function Popup:AddRow(Text)
-            local Built = MakeAccentRow({
-                Parent = Items.Scroll.Instance,
-                Size = UDim2.new(1, -4, 0, RowHeight - 4),
-                Text = Text,
-                TextSize = 14,
-                LabelSize = UDim2.new(1, -20, 1, 0),
-                LineX = 8,
-                LineH = 16,
-                TextX = 11,
-                TextActiveX = 20,
-                Z = Level + 1
-            })
-
-            local Data = {
-                Name = Text,
-                Selected = false,
-                Row = Built.Row
-            }
-
-            function Data:Set(Active, Instant)
-                Data.Selected = Active
-                Built.SetActive(Active, Instant)
-            end
-
-            Built.Row:OnHover(function()
-                if Data.Selected then return end
-                Library:Tween({ BackgroundTransparency = 0.7 }, nil, Built.Row.Instance)
-            end, function()
-                if Data.Selected then return end
-                Library:Tween({ BackgroundTransparency = 1 }, nil, Built.Row.Instance)
-            end)
-
-            Built.Hit:Connect("MouseButton1Down", function()
-                Popup.OnPick(Data)
-            end)
-
-            table.insert(Popup.Order, Data)
-            return Data
-        end
-
-        function Popup:Clear()
-            for _, Data in Popup.Order do
-                Data.Row.Instance:Destroy()
-            end
-
-            Popup.Order = { }
-        end
-
-        return AttachPopup({
-            Popup = Popup,
-            Frame = Items.Frame,
-            Level = Level,
-            GetAnchor = GetAnchor,
-            Place = PlaceBelow(GetAnchor),
-            OnOpen = function()
-                local Anchor = GetAnchor()
-                local Scale = Library:GetScreenScale()
-                local ShowSearch = #Popup.Order > 8
-                local Width = WidthOverride or (Anchor.AbsoluteSize.X / Scale)
-                local ListHeight = math.min(#Popup.Order * RowHeight + 8, 168)
-
-                Items.Search.Instance.Text = ""
-                ApplySearch("")
-
-                Items.SearchHolder.Instance.Visible = ShowSearch
-
-                if ShowSearch then
-                    Items.Scroll.Instance.Position = UDim2.fromOffset(0, SearchHeight)
-                    Items.Scroll.Instance.Size = UDim2.new(1, 0, 1, -SearchHeight)
-                    Items.Frame.Instance.Size = UDim2.fromOffset(Width, ListHeight + SearchHeight)
-                else
-                    Items.Scroll.Instance.Position = UDim2.fromOffset(0, 0)
-                    Items.Scroll.Instance.Size = UDim2.new(1, 0, 1, 0)
-                    Items.Frame.Instance.Size = UDim2.fromOffset(Width, ListHeight)
-                end
-            end,
-            OnClose = function()
-                Items.Search.Instance.Text = ""
-            end
-        })
-    end
-
-    local function MakeSwatch(Parent, RightOffset, Default, Z)
-        local Swatch = { }
-        local Base = Z or 3
-
-        Swatch.Halo = MakeFrame({
-            Parent = Parent,
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, RightOffset, 0.5, 0),
-            Size = UDim2.fromOffset(22, 22),
-            Round = 20,
-            Z = Base
-        })
-
-        Swatch.Halo.Instance.BackgroundColor3 = Default
-        SetRest(Swatch.Halo.Instance, "BackgroundTransparency", 0.72)
-
-        Swatch.Core = MakeFrame({
-            Parent = Swatch.Halo.Instance,
-            Anchor = Vector2.new(0.5, 0.5),
-            Pos = UDim2.new(0.5, 0, 0.5, 0),
-            Size = UDim2.fromOffset(12, 12),
-            Raw = Default,
-            Round = 20,
-            Z = Base + 1
-        })
-
-        Swatch.Shadow = MakeShadow(
-            Swatch.Core.Instance,
-            Default,
-            UDim2.fromOffset(0, 0),
-            UDim.new(0, 6),
-            0.35
-        )
-
-        Swatch.Hit = MakeButton({
-            Parent = Swatch.Halo.Instance,
-            Z = Base + 2
-        })
-
-        function Swatch:SetColor(Color, Alpha)
-            Alpha = Alpha or 0
-
-            Library:StampResting(Swatch.Core.Instance, "BackgroundTransparency", Alpha)
-            Library:StampResting(Swatch.Halo.Instance, "BackgroundTransparency", 0.72)
-
-            Swatch.Halo:Tween({ BackgroundColor3 = Color })
-            Swatch.Core:Tween({
-                BackgroundColor3 = Color,
-                BackgroundTransparency = Alpha
-            })
-
-            if Swatch.Shadow then
-                pcall(function()
-                    Swatch.Shadow.Color = Color
-                end)
-            end
-        end
-
-        return Swatch
-    end
-
-    local function MakeColorPopup(GetAnchor, Title, Default, DefaultAlpha, OnChanged)
-        local Picker = {
-            Hue = 0,
-            Saturation = 0,
-            Value = 1,
-            Transparency = DefaultAlpha or 0,
-            Color = Color3.new(1, 1, 1),
-            IsOpen = false,
-            Debounce = false
-        }
-
-        local Items = { }
-        local Level = 120
-        local Field = 150
-        local PanelW = Field + 32
-        local CursorSize = 14
-        local CursorThickness = 2
-
-        Items.Window = MakeFrame({
-            Parent = Library.UnusedHolder.Instance,
-            Size = UDim2.fromOffset(PanelW, Field + 110),
-            Color = "Section",
-            Round = 8,
-            Z = Level
-        })
-
-        Items.Window.Instance.Visible = false
-
-        Items.Field = Library:Create("ImageButton", {
-            Parent = Items.Window.Instance,
-            AutoButtonColor = false,
-            BackgroundColor3 = Color3.fromRGB(255, 0, 0),
-            Position = UDim2.fromOffset(16, 16),
-            Size = UDim2.fromOffset(Field, Field),
-            ZIndex = Level + 1,
-            BorderSizePixel = 0
-        })
-
-        Corner(Items.Field.Instance, 8)
-
-        Items.Tint = MakeFrame({
-            Parent = Items.Field.Instance,
-            Size = UDim2.new(1, 0, 1, 0),
-            Raw = Color3.new(1, 1, 1),
-            Round = 8,
-            Z = Level + 2
-        })
-
-        Library:Create("UIGradient", {
-            Parent = Items.Tint.Instance,
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0),
-                NumberSequenceKeypoint.new(1, 1)
-            })
-        })
-
-        Items.Shade = MakeFrame({
-            Parent = Items.Field.Instance,
-            Size = UDim2.new(1, 0, 1, 0),
-            Raw = Color3.new(0, 0, 0),
-            Round = 8,
-            Z = Level + 3
-        })
-
-        Library:Create("UIGradient", {
-            Parent = Items.Shade.Instance,
-            Rotation = 90,
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 1),
-                NumberSequenceKeypoint.new(1, 0)
-            })
-        })
-
-        local function MakeCursor(Parent, Pos, Z)
-            local Cursor = MakeFrame({
-                Parent = Parent,
-                Anchor = Vector2.new(0.5, 0.5),
-                Pos = Pos,
-                Size = UDim2.fromOffset(CursorSize, CursorSize),
-                Raw = Color3.new(1, 1, 1),
-                Alpha = 1,
-                Round = 20,
-                Z = Z
-            })
-
-            Library:Create("UIStroke", {
-                Parent = Cursor.Instance,
-                Color = Color3.new(1, 1, 1),
-                Thickness = CursorThickness
-            })
-
-            return Cursor
-        end
-
-        Items.FieldCursor = MakeCursor(
-            Items.Field.Instance,
-            UDim2.new(0.5, 0, 0.5, 0),
-            Level + 4
-        )
-
-        local function MakeBar(Y)
-            local Bar = Library:Create("ImageButton", {
-                Parent = Items.Window.Instance,
-                AutoButtonColor = false,
-                Position = UDim2.fromOffset(16, Y),
-                Size = UDim2.fromOffset(Field, 10),
-                ZIndex = Level + 1,
-                BorderSizePixel = 0,
-                BackgroundColor3 = Color3.new(1, 1, 1)
-            })
-
-            Corner(Bar.Instance, 5)
-
-            local Cursor = MakeCursor(
-                Bar.Instance,
-                UDim2.new(1, 0, 0.5, 0),
-                Level + 3
-            )
-
-            return Bar, Cursor
-        end
-
-        Items.HueBar, Items.HueCursor = MakeBar(Field + 30)
-
-        Library:Create("UIGradient", {
-            Parent = Items.HueBar.Instance,
-            Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
-                ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
-                ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
-                ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255)),
-                ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
-                ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0))
-            })
-        })
-
-        Items.AlphaBar, Items.AlphaCursor = MakeBar(Field + 50)
-
-        local AlphaGradient = Library:Create("UIGradient", {
-            Parent = Items.AlphaBar.Instance,
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0),
-                NumberSequenceKeypoint.new(1, 1)
-            })
-        })
-
-        Items.Hex = MakeFrame({
-            Parent = Items.Window.Instance,
-            Pos = UDim2.fromOffset(16, Field + 72),
-            Size = UDim2.fromOffset(Field, 26),
-            Color = "Element",
-            Round = 5,
-            Clip = true,
-            Z = Level + 1
-        })
-
-        Items.HexInput = MakeInput({
-            Parent = Items.Hex.Instance,
-            Text = "#FFFFFF",
-            Placeholder = "#FFFFFF",
-            Pos = UDim2.fromOffset(9, 0),
-            Size = UDim2.new(1, -18, 1, 0),
-            TextSize = 14,
-            Z = Level + 2
-        })
-
-        local Grabbing = nil
-        local SlideInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-
-        local function Refresh(Instant)
-            Picker.Color = Color3.fromHSV(Picker.Hue, Picker.Saturation, Picker.Value)
-
-            local Pure = Color3.fromHSV(Picker.Hue, 1, 1)
-            local Info = Instant and TweenInfo.new(0) or SlideInfo
-
-            AlphaGradient.Instance.Color = ColorSequence.new(Picker.Color)
-            Library:Tween({ BackgroundColor3 = Pure }, Info, Items.Field.Instance)
-
-            Library:Tween({
-                Position = UDim2.new(Picker.Saturation, 0, 1 - Picker.Value, 0)
-            }, Info, Items.FieldCursor.Instance)
-
-            Library:Tween({ Position = UDim2.new(Picker.Hue, 0, 0.5, 0) }, Info, Items.HueCursor.Instance)
-            Library:Tween({ Position = UDim2.new(Picker.Transparency, 0, 0.5, 0) }, Info, Items.AlphaCursor.Instance)
-
-            if not Items.HexInput.Instance:IsFocused() then
-                Items.HexInput.Instance.Text = "#" .. string.upper(Picker.Color:ToHex())
-            end
-
-            Library:SafeCall(OnChanged, Picker.Color, Picker.Transparency)
-        end
-
-        function Picker:Set(Color, Alpha, Silent)
-            if type(Color) == "table" then
-                Color = Color3.fromRGB(Color[1], Color[2], Color[3])
-            end
-
-            if type(Color) == "string" then
-                Color = Color3.fromHex(Color)
-            end
-
-            Picker.Hue, Picker.Saturation, Picker.Value = Color:ToHSV()
-            Picker.Transparency = Alpha or Picker.Transparency or 0
-
-            if Silent then
-                Picker.Color = Color3.fromHSV(Picker.Hue, Picker.Saturation, Picker.Value)
-                return
-            end
-
-            Refresh(true)
-        end
-
-        local function Slide(Input)
-            if Grabbing == "Field" then
-                Picker.Saturation = AxisFraction(Input, Items.Field.Instance, "X")
-                Picker.Value = 1 - AxisFraction(Input, Items.Field.Instance, "Y")
-            elseif Grabbing == "Hue" then
-                Picker.Hue = AxisFraction(Input, Items.HueBar.Instance, "X")
-            elseif Grabbing == "Alpha" then
-                Picker.Transparency = AxisFraction(Input, Items.AlphaBar.Instance, "X")
-            else
-                return
-            end
-
-            Refresh()
-        end
-
-        local function Grabber(Object, Mode)
-            local Watcher
-
-            Library:Connect(Object.InputBegan, function(Input)
-                local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
-                local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-                if not IsClick and not IsTouch then return end
-
-                Grabbing = Mode
-                Slide(Input)
-
-                if Watcher then return end
-
-                Watcher = Input.Changed:Connect(function()
-                    if Input.UserInputState == Enum.UserInputState.End then
-                        if Grabbing == Mode then Grabbing = nil end
-                        Watcher:Disconnect()
-                        Watcher = nil
-                    end
-                end)
-            end)
-        end
-
-        Grabber(Items.Field.Instance, "Field")
-        Grabber(Items.HueBar.Instance, "Hue")
-        Grabber(Items.AlphaBar.Instance, "Alpha")
-
-        Library:Connect(UserInputService.InputChanged, function(Input)
-            local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if (IsMove or IsTouch) and Grabbing then
-                Slide(Input)
-            end
-        end)
-
-        Items.HexInput:Connect("FocusLost", function()
-            local Text = string.gsub(Items.HexInput.Instance.Text, "#", "")
-
-            local Ok, Color = pcall(function()
-                return Color3.fromHex(Text)
-            end)
-
-            if Ok and Color then
-                Picker:Set(Color, Picker.Transparency)
-            else
-                Refresh(true)
-            end
-        end)
-
-        AttachPopup({
-            Popup = Picker,
-            Frame = Items.Window,
-            Level = Level,
-            GetAnchor = GetAnchor,
-            Place = PlaceBeside(GetAnchor)
-        })
-
-        Picker:Set(Default or Library.Theme.Accent, Picker.Transparency)
-        return Picker
-    end
-
-    local function KeyName(Key)
-        if not Key then return "None" end
-
-        local Text = tostring(Key)
-        Text = string.gsub(Text, "Enum.KeyCode.", "")
-        Text = string.gsub(Text, "Enum.UserInputType.", "")
-
-        return Text
-    end
-
-    local function ParseKey(Value)
-        if type(Value) ~= "string" or Value == "None" then
-            return nil
-        end
-
-        local Name = string.gsub(Value, "Enum.KeyCode.", "")
-        Name = string.gsub(Name, "Enum.UserInputType.", "")
-
-        local Ok, Key = pcall(function()
-            return Enum.KeyCode[Name]
-        end)
-
-        if Ok and Key then return Key end
-
-        return nil
-    end
-
-    Library.CancelKeyCapture = function(Self)
-        local Session = rawget(Library, "KeyCapture")
-        if not Session then return end
-        Library.KeyCapture = nil
-        Library.Binding = false
-        Session.State.Picking = false
-        if Session.Connection then Session.Connection:Disconnect() end
-        if Session.Display.Parent then Session.Display.Text = Session.PreviousText end
-    end
-
-    local function CaptureKey(State, Display, OnPicked, KeyboardOnly)
-        if State.Picking then return end
-        Library:CancelKeyCapture()
-        local Session = {
-            State = State, Display = Display, PreviousText = Display.Text,
-            Deadline = os.clock() + 15
-        }
-        Library.KeyCapture = Session
-        State.Picking = true
-        Library.Binding = true
-        Display.Text = ". . ."
-
-        Session.Connection = Library:Connect(UserInputService.InputBegan, function(Input)
-            if Library.KeyCapture ~= Session then return end
-            local Keyboard = Input.UserInputType == Enum.UserInputType.Keyboard
-            local Mouse = Input.UserInputType == Enum.UserInputType.MouseButton1
-                or Input.UserInputType == Enum.UserInputType.MouseButton2
-                or Input.UserInputType == Enum.UserInputType.MouseButton3
-            if not Keyboard and (KeyboardOnly or not Mouse) then return end
-
-            -- Release the capture BEFORE calling code which can fail or yield.
-            -- Suppress this same input in other listeners for the current dispatch.
-            Library:CancelKeyCapture()
-            Library.BlockedInput = Input
-            task.defer(function()
-                if Library.BlockedInput == Input then Library.BlockedInput = nil end
-            end)
-            if Input.KeyCode == Enum.KeyCode.Escape then return end
-            local Key = Keyboard and Input.KeyCode or Input.UserInputType
-            if Input.KeyCode == Enum.KeyCode.Backspace then Key = nil end
-            Library:SafeCall(OnPicked, Key)
-        end)
-    end
-
-    Library:Connect(RunService.Heartbeat, function()
-        local Session = rawget(Library, "KeyCapture")
-        if Session and (not Session.Display.Parent or not Session.State.Picking
-            or Session.State.IsOpen == false or os.clock() >= Session.Deadline) then
-            Library:CancelKeyCapture()
-        end
-    end)
-
-
-    local function KeyMatches(Input, Key)
-        return Input.KeyCode == Key or Input.UserInputType == Key
-    end
-
-    Library.RefreshKeybinds = function(Self)
-        for Index = #Library.KeybindPanels, 1, -1 do
-            local Panel = Library.KeybindPanels[Index]
-            if Panel.Instance.Parent then
-                local Ok, Result = pcall(Panel.Refresh, Panel)
-                if not Ok then Library.LastKeybindError = Result end
-            else
-                table.remove(Library.KeybindPanels, Index)
-            end
-        end
-    end
-
-    Library.Notification = function(Self, Params)
-        if Library.Silent then return end
-
-        Params = Params or { }
-
-        local Title = Params.Name or Params.Title or "Notification"
-        local Content = Params.Description or Params.Content or ""
-        local Icon = Params.Icon or "bell"
-        local Accent = Params.Color or Library.Theme.Accent
-        local Duration = Params.Duration or 5
-
-        local CardW = 300
-        local Bounds = Vector2.new(0, 0)
-
-        if Content ~= "" then
-            Bounds = MeasureText(Content, 14, CardW - 26, UiFont)
-        end
-
-        local CardH = 38 + (Content ~= "" and Bounds.Y + 6 or 0) + 18
-        local Items = { }
-
-        Items.Frame = MakeFrame({
-            Parent = Library.Holder.Instance,
-            Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, 340, 0, 15),
-            Size = UDim2.fromOffset(CardW, CardH),
-            Color = "Section",
-            Round = 10,
-            Z = 80
-        })
-
-        Items.Icon = MakeImage({
-            Parent = Items.Frame.Instance,
-            Icon = Icon,
-            Pos = UDim2.fromOffset(13, 11),
-            Size = UDim2.fromOffset(18, 18),
-            Raw = Accent,
-            Z = 81
-        })
-
-        Items.Title = MakeText({
-            Parent = Items.Frame.Instance,
-            Text = Title,
-            TextSize = 15,
-            Pos = UDim2.fromOffset(40, 10),
-            Size = UDim2.new(1, -70, 0, 20),
-            Color = "Text",
-            Truncate = true,
-            Z = 81
-        })
-
-        Items.Close = MakeImage({
-            Parent = Items.Frame.Instance,
-            Icon = "x",
-            Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, -13, 0, 13),
-            Size = UDim2.fromOffset(14, 14),
-            Color = "DimText",
-            Z = 82
-        })
-
-        Items.CloseHit = MakeButton({
-            Parent = Items.Frame.Instance,
-            Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, -8, 0, 8),
-            Size = UDim2.fromOffset(24, 24),
-            Z = 83
-        })
-
-        if Content ~= "" then
-            Items.Body = MakeText({
-                Parent = Items.Frame.Instance,
-                Text = Content,
-                TextSize = 14,
-                Pos = UDim2.fromOffset(13, 35),
-                Size = UDim2.new(1, -26, 0, Bounds.Y),
-                Color = "DimText",
-                Wrap = true,
-                Z = 81
-            })
-
-            Items.Body.Instance.TextYAlignment = Enum.TextYAlignment.Top
-        end
-
-        Items.BarBack = MakeFrame({
-            Parent = Items.Frame.Instance,
-            Pos = UDim2.new(0, 13, 1, -12),
-            Size = UDim2.new(1, -26, 0, 5),
-            Color = "Element",
-            Round = 4,
-            Z = 81
-        })
-
-        Items.BarFill = MakeFrame({
-            Parent = Items.BarBack.Instance,
-            Size = UDim2.new(1, 0, 1, 0),
-            Raw = Color3.new(1, 1, 1),
-            Round = 4,
-            Z = 82
-        })
-
-        Library:RegisterGradient(Library:Create("UIGradient", {
-            Parent = Items.BarFill.Instance
-        }).Instance)
-
-        local Notif = {
-            Items = Items,
-            Dead = false,
-            Height = CardH
-        }
-
-        table.insert(Library.Notifs, Notif)
-
-        local function StackHeight(Stop)
-            local Y = 15
-
-            for _, Value in Library.Notifs do
-                if Value == Stop then break end
-                if Value.Dead then continue end
-
-                Y += Value.Height + 10
-            end
-
-            return Y
-        end
-
-        local function Reflow()
-            local Info = TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-            local Y = 15
-
-            for _, Value in Library.Notifs do
-                if Value.Dead then continue end
-
-                Library:Tween({ Position = UDim2.new(1, -15, 0, Y) }, Info, Value.Items.Frame.Instance)
-                Y += Value.Height + 10
-            end
-        end
-
-        local StartY = StackHeight(Notif)
-        local SlideIn = TweenInfo.new(0.45, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out)
-
-        Items.Frame.Instance.Position = UDim2.new(1, 340, 0, StartY)
-        Items.Frame:Tween({ Position = UDim2.new(1, -15, 0, StartY) }, SlideIn)
-
-        local function Dismiss()
-            if Notif.Dead then return end
-            Notif.Dead = true
-
-            local Fade = TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-            local Current = Items.Frame.Instance.Position
-            local Lift = UDim2.new(1, -15, 0, Current.Y.Offset - 14)
-
-            Library:Tween({ Position = Lift }, Fade, Items.Frame.Instance)
-            Items.Frame:FadeDescendants(false)
-
-            task.delay(0.3, function()
-                local Index = table.find(Library.Notifs, Notif)
-                if Index then table.remove(Library.Notifs, Index) end
-
-                Items.Frame.Instance:Destroy()
-                Reflow()
-            end)
-        end
-
-        Items.CloseHit:Connect("MouseButton1Down", Dismiss)
-
-        local Countdown = TweenInfo.new(Duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
-        Library:Tween({ Size = UDim2.new(0, 0, 1, 0) }, Countdown, Items.BarFill.Instance)
-
-        task.delay(Duration, Dismiss)
-    end
-
-    Library.Window = function(Self, Params)
-        Params = Params or { }
-
-        local W = Library.WindowWidth
-        local H = Library.WindowHeight
-        local TopH = 48
-        local RailW = 148
-        local Inset = 14
-        local ColumnGap = 12
-        local BodyW = W - RailW
-        local SubW = BodyW - Inset * 2
-        local SubH = 34
-        local SubX = RailW + Inset
-        local SubY = TopH + 8
-        local ContentY = TopH + 14
-        local ContentH = H - ContentY - Inset
-        local RootW = W
-        local RootH = H
-        local ColW = math.floor((SubW - ColumnGap) / 2)
-        local Col2X = ColW + ColumnGap
-        local MaxSubW = SubW
-
-        local Window = {
-            Name = Params.Name or "Nemesis",
-            Icon = Params.Icon or "layers",
-            IsOpen = true,
-            Tabs = { },
-            Current = nil,
-            ContentW = SubW,
-            ContentH = ContentH,
-            ColW = ColW,
-            Col2X = Col2X,
-            Items = { }
-        }
-
-        if Params.Accent then
-            Library:SetAccent(Params.Accent)
-        end
-
-        local Items = { }
-        local Viewport = Workspace.CurrentCamera.ViewportSize
-        local Scale = Library:GetScreenScale()
-
-        Items.Root = MakeFrame({
-            Parent = Library.Holder.Instance,
-            Pos = UDim2.fromOffset(
-                Viewport.X / (2 * Scale) - RootW / 2,
-                Viewport.Y / (2 * Scale) - RootH / 2
-            ),
-            Size = UDim2.fromOffset(RootW, RootH),
-            Z = 1
-        })
-
-        Items.Main = MakeFrame({
-            Parent = Items.Root.Instance,
-            Size = UDim2.fromOffset(W, H),
-            Color = "Background",
-            Round = 14,
-            Clip = true,
-            Z = 1
-        })
-
-        Items.Rail = MakeFrame({
-            Parent = Items.Main.Instance,
-            Size = UDim2.fromOffset(RailW, H),
-            Color = "Section",
-            Round = 14,
-            Z = 2
-        })
-
-        MakeFrame({
-            Parent = Items.Rail.Instance,
-            Pos = UDim2.fromOffset(RailW - 14, 0),
-            Size = UDim2.fromOffset(14, H),
-            Color = "Section",
-            Z = 2
-        })
-
-        MakeFrame({
-            Parent = Items.Rail.Instance,
-            Pos = UDim2.fromOffset(RailW - 1, 0),
-            Size = UDim2.fromOffset(1, H),
-            Color = "Line",
-            Z = 3
-        })
-
-        Items.Brand = MakeFrame({
-            Parent = Items.Rail.Instance,
-            Size = UDim2.fromOffset(RailW - 1, 62),
-            Z = 3
-        })
-
-        Items.RailScroll = Library:Create("ScrollingFrame", {
-            Parent = Items.Rail.Instance,
-            Position = UDim2.fromOffset(0, 62),
-            Size = UDim2.new(1, -1, 1, -74),
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            ScrollBarThickness = 0,
-            ScrollBarImageColor3 = Library.Theme.Accent,
-            ScrollingDirection = Enum.ScrollingDirection.Y,
-            CanvasSize = UDim2.fromOffset(0, 0),
-            ZIndex = 3
-        }):AddToTheme({ ScrollBarImageColor3 = "Accent" })
-
-        Items.SubBar = MakeFrame({
-            Parent = Items.Main.Instance,
-            Pos = UDim2.fromOffset(SubX, SubY),
-            Size = UDim2.fromOffset(SubW, SubH),
-            Color = "Section",
-            Round = 8,
-            Clip = true,
-            Z = 20
-        })
-
-        Items.SubBar.Instance.Visible = false
-
-        Items.TopBar = MakeFrame({
-            Parent = Items.Main.Instance,
-            Pos = UDim2.fromOffset(RailW, 0),
-            Size = UDim2.fromOffset(BodyW, TopH),
-            Color = "Section",
-            Round = 14,
-            Z = 2
-        })
-
-        MakeFrame({
-            Parent = Items.TopBar.Instance,
-            Size = UDim2.fromOffset(14, TopH),
-            Color = "Section",
-            Z = 2
-        })
-        MakeFrame({
-            Parent = Items.TopBar.Instance,
-            Pos = UDim2.fromOffset(0, TopH - 14),
-            Size = UDim2.fromOffset(BodyW, 14),
-            Color = "Section",
-            Z = 2
-        })
-
-        Items.TopLine = MakeFrame({
-            Parent = Items.TopBar.Instance,
-            Pos = UDim2.fromOffset(0, TopH - 1),
-            Size = UDim2.fromOffset(BodyW, 1),
-            Color = "Line",
-            Z = 3
-        })
-
-        Items.HubIcon = MakeImage({
-            Parent = Items.Brand.Instance,
-            Icon = Window.Icon,
-            Pos = UDim2.fromOffset(14, 18),
-            Size = UDim2.fromOffset(22, 22),
-            Color = "Accent",
-            Fit = true,
-            Z = 4
-        })
-
-        MakeText({
-            Parent = Items.Brand.Instance,
-            Text = Window.Name,
-            TextSize = 15,
-            Bold = true,
-            Truncate = true,
-            Pos = UDim2.fromOffset(44, 9),
-            Size = UDim2.new(1, -54, 1, -22),
-            Z = 4
-        })
-
-        Items.Search = MakeFrame({
-            Parent = Items.TopBar.Instance,
-            Pos = UDim2.fromOffset(Inset, 9),
-            Size = UDim2.fromOffset(math.floor(BodyW * 0.55), 30),
-            Color = "Element",
-            Round = 5,
-            Z = 3
-        })
-
-        MakeImage({
-            Parent = Items.Search.Instance,
-            Icon = "search",
-            Pos = UDim2.fromOffset(7, 7),
-            Size = UDim2.fromOffset(16, 16),
-            Color = "DimText",
-            Z = 4
-        })
-
-        Items.SearchBox = MakeInput({
-            Parent = Items.Search.Instance,
-            Placeholder = "search",
-            Pos = UDim2.fromOffset(30, -1),
-            Size = UDim2.new(1, -38, 1, 0),
-            TextSize = 15,
-            Z = 4
-        })
-
-        Items.Username = MakeText({
-            Parent = Items.TopBar.Instance,
-            Text = LocalPlayer.DisplayName,
-            TextSize = 15,
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -52, 0.5, 0),
-            Size = UDim2.fromOffset(math.floor(BodyW * 0.29), 18),
-            Color = "Text",
-            Align = Enum.TextXAlignment.Right,
-            Truncate = true,
-            Z = 3
-        })
-
-        local function MakeAvatar(Parent, Props)
-            local Avatar = Library:Create("ImageLabel", {
-                Parent = Parent,
-                AnchorPoint = Props.Anchor or Vector2.new(0, 0),
-                Position = Props.Pos,
-                Size = UDim2.fromOffset(Props.Size, Props.Size),
-                BackgroundColor3 = Library.Theme.Element,
-                ZIndex = Props.Z,
-                BorderSizePixel = 0,
-                Image = "rbxthumb://type=AvatarHeadShot&id="
-                .. LocalPlayer.UserId
-                .. "&w=" .. Props.Res .. "&h=" .. Props.Res
-            }):AddToTheme({ BackgroundColor3 = "Element" })
-
-            Corner(Avatar.Instance, Props.Round)
-            return Avatar
-        end
-
-        Items.Avatar = MakeAvatar(Items.TopBar.Instance, {
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -10, 0.5, 0),
-            Size = 30,
-            Res = 60,
-            Round = 20,
-            Z = 3
-        })
-
-        Items.ProfileHit = MakeButton({
-            Parent = Items.TopBar.Instance,
-            Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, -4, 0, 8),
-            Size = UDim2.fromOffset(42, 36),
-            Z = 5
-        })
-
-        local Profile = {
-            IsOpen = false,
-            Debounce = false
-        }
-
-        local ProfileW = 240
-
-        local ProfilePanel = MakeFrame({
-            Parent = Library.UnusedHolder.Instance,
-            Size = UDim2.fromOffset(ProfileW, 272),
-            Color = "Section",
-            Round = 10,
-            Z = 45
-        })
-
-        ProfilePanel.Instance.Visible = false
-
-        MakeAvatar(ProfilePanel.Instance, {
-            Pos = UDim2.fromOffset(14, 14),
-            Size = 42,
-            Res = 100,
-            Round = 21,
-            Z = 46
-        })
-
-        MakeText({
-            Parent = ProfilePanel.Instance,
-            Text = LocalPlayer.DisplayName,
-            TextSize = 15,
-            Pos = UDim2.fromOffset(68, 16),
-            Size = UDim2.fromOffset(ProfileW - 82, 20),
-            Color = "Text",
-            Truncate = true,
-            Z = 46
-        })
-
-        MakeText({
-            Parent = ProfilePanel.Instance,
-            Text = "@" .. LocalPlayer.Name,
-            TextSize = 13,
-            Pos = UDim2.fromOffset(68, 37),
-            Size = UDim2.fromOffset(ProfileW - 82, 16),
-            Color = "DimText",
-            Truncate = true,
-            Z = 46
-        })
-
-        local function ProfileDivider(Y)
-            MakeFrame({
-                Parent = ProfilePanel.Instance,
-                Pos = UDim2.fromOffset(14, Y),
-                Size = UDim2.fromOffset(ProfileW - 28, 1),
-                Color = "Element",
-                Z = 46
-            })
-        end
-
-        local function ProfileStat(Y, Label, Value)
-            MakeText({
-                Parent = ProfilePanel.Instance,
-                Text = Label,
-                TextSize = 14,
-                Pos = UDim2.fromOffset(14, Y),
-                Size = UDim2.fromOffset(100, 18),
-                Color = "DimText",
-                Z = 46
-            })
-
-            MakeText({
-                Parent = ProfilePanel.Instance,
-                Text = Value,
-                TextSize = 14,
-                Anchor = Vector2.new(1, 0),
-                Pos = UDim2.new(1, -14, 0, Y),
-                Size = UDim2.fromOffset(120, 18),
-                Color = "Text",
-                Align = Enum.TextXAlignment.Right,
-                Truncate = true,
-                Z = 46
-            })
-        end
-
-        ProfileDivider(68)
-        ProfileStat(79, "User ID", tostring(LocalPlayer.UserId))
-        ProfileStat(105, "Account age", tostring(LocalPlayer.AccountAge) .. " days")
-
-        local IdHit = MakeButton({
-            Parent = ProfilePanel.Instance,
-            Pos = UDim2.fromOffset(10, 76),
-            Size = UDim2.fromOffset(ProfileW - 20, 24),
-            Z = 47
-        })
-
-        IdHit:Connect("MouseButton1Down", function()
-            if SetClipboard then
-                pcall(SetClipboard, tostring(LocalPlayer.UserId))
-            end
-
-            Library:Notification({
-                Name = "User ID copied",
-                Description = "Your user id is now in the clipboard.",
-                Icon = "copy",
-                Duration = 3
-            })
-        end)
-
-        local RefreshProfilePos
-
-        ProfileDivider(134)
-
-        MakeText({
-            Parent = ProfilePanel.Instance,
-            Text = "Interface scale",
-            TextSize = 14,
-            Pos = UDim2.fromOffset(14, 146),
-            Size = UDim2.fromOffset(140, 18),
-            Color = "DimText",
-            Z = 46
-        })
-
-        local ScaleValue = MakeText({
-            Parent = ProfilePanel.Instance,
-            Text = "100%",
-            TextSize = 14,
-            Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, -14, 0, 146),
-            Size = UDim2.fromOffset(60, 18),
-            Color = "Text",
-            Align = Enum.TextXAlignment.Right,
-            Z = 46
-        })
-
-        local ScaleTrack = MakeFrame({
-            Parent = ProfilePanel.Instance,
-            Pos = UDim2.fromOffset(14, 172),
-            Size = UDim2.fromOffset(ProfileW - 28, 8),
-            Color = "Light",
-            Round = 20,
-            Z = 46
-        })
-
-        local ScaleFill = MakeFrame({
-            Parent = ScaleTrack.Instance,
-            Size = UDim2.new(0.5, 0, 1, 0),
-            Raw = Color3.new(1, 1, 1),
-            Round = 20,
-            Z = 47
-        })
-
-        Library:RegisterGradient(Library:Create("UIGradient", {
-            Parent = ScaleFill.Instance
-        }).Instance)
-
-        local ScaleKnob = MakeFrame({
-            Parent = ScaleTrack.Instance,
-            Anchor = Vector2.new(0.5, 0.5),
-            Pos = UDim2.new(0.5, 0, 0.5, 0),
-            Size = UDim2.fromOffset(12, 12),
-            Raw = Color3.fromRGB(197, 197, 197),
-            Round = 20,
-            Z = 48
-        })
-
-        local ScaleHit = MakeButton({
-            Parent = ProfilePanel.Instance,
-            Pos = UDim2.fromOffset(8, 166),
-            Size = UDim2.fromOffset(ProfileW - 16, 22),
-            Z = 49
-        })
-
-        local ScaleGrab = false
-        local ScalePercent = 100
-
-        local function ApplyScale(Input)
-            local Base = ScaleTrack.Instance
-            local Span = (Input.Position.X - Base.AbsolutePosition.X) / Base.AbsoluteSize.X
-
-            ScalePercent = Library:Round(50 + math.clamp(Span, 0, 1) * 100, 5)
-
-            local Normal = (ScalePercent - 50) / 100
-
-            ScaleValue.Instance.Text = tostring(ScalePercent) .. "%"
-            ScaleFill.Instance.Size = UDim2.new(Normal, 0, 1, 0)
-            ScaleKnob.Instance.Position = UDim2.new(Normal, 0, 0.5, 0)
-        end
-
-        ScaleHit:Connect("InputBegan", function(Input)
-            local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if not IsClick and not IsTouch then return end
-
-            ScaleGrab = true
-            ApplyScale(Input)
-        end)
-
-        Library:Connect(UserInputService.InputEnded, function(Input)
-            local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if (IsClick or IsTouch) and ScaleGrab then
-                ScaleGrab = false
-                Library.UserScale = ScalePercent / 100
-                UpdateScale()
-
-                if RefreshProfilePos then RefreshProfilePos() end
-            end
-        end)
-
-        Library:Connect(UserInputService.InputChanged, function(Input)
-            local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if (IsMove or IsTouch) and ScaleGrab then
-                ApplyScale(Input)
-            end
-        end)
-
-        MakeText({
-            Parent = ProfilePanel.Instance,
-            Text = "Menu toggle",
-            TextSize = 14,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 14, 0, 205),
-            Size = UDim2.fromOffset(110, 20),
-            Color = "DimText",
-            Z = 46
-        })
-
-        local KeyIcon = MakeImage({
-            Parent = ProfilePanel.Instance,
-            Icon = "command",
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -14, 0, 205),
-            Size = UDim2.fromOffset(16, 16),
-            Color = "DimText",
-            Z = 46
-        })
-
-        local KeyIconHit = MakeButton({
-            Parent = ProfilePanel.Instance,
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -8, 0, 205),
-            Size = UDim2.fromOffset(26, 26),
-            Z = 48
-        })
-
-        KeyIconHit:OnHover(function()
-            KeyIcon:Tween({ ImageColor3 = Library.Theme.Text })
-        end, function()
-            KeyIcon:Tween({ ImageColor3 = Library.Theme.DimText })
-        end)
-
-        local KeyPanelW = 170
-
-        local KeyPanel = MakeFrame({
-            Parent = Library.UnusedHolder.Instance,
-            Size = UDim2.fromOffset(KeyPanelW, 72),
-            Color = "Section",
-            Round = 8,
-            Z = 46
-        })
-
-        KeyPanel.Instance.Visible = false
-
-        MakeText({
-            Parent = KeyPanel.Instance,
-            Text = "Menu keybind",
-            TextSize = 12,
-            Pos = UDim2.fromOffset(11, 8),
-            Size = UDim2.fromOffset(KeyPanelW - 22, 14),
-            Color = "DimText",
-            Truncate = true,
-            Z = 47
-        })
-
-        local KeyBox = MakeFrame({
-            Parent = KeyPanel.Instance,
-            Pos = UDim2.fromOffset(9, 32),
-            Size = UDim2.fromOffset(KeyPanelW - 18, 30),
-            Color = "Light",
-            Round = 5,
-            Clip = true,
-            Z = 47
-        })
-
-        local KeyText = MakeText({
-            Parent = KeyBox.Instance,
-            Text = KeyName(Library.MenuKeybind),
-            TextSize = 13,
-            Size = UDim2.new(1, 0, 1, 0),
-            Color = "Text",
-            Align = Enum.TextXAlignment.Center,
-            Truncate = true,
-            Z = 48
-        })
-
-        local KeyBoxHit = MakeButton({
-            Parent = KeyBox.Instance,
-            Z = 49
-        })
-
-        local KeyState = {
-            IsOpen = false,
-            Debounce = false,
-            Picking = false,
-            Host = Profile
-        }
-
-        local function KeyPlace(Off)
-            local Anchor = KeyIcon.Instance
-            local PScale = Library:GetScreenScale()
-            local Right = Anchor.AbsolutePosition.X + Anchor.AbsoluteSize.X
-            local PX = Right / PScale + 8 + (Off or 0)
-            local PY = (Anchor.AbsolutePosition.Y + GuiInset) / PScale - 4
-
-            return UDim2.fromOffset(PX, PY)
-        end
-
-        AttachPopup({
-            Popup = KeyState,
-            Frame = KeyPanel,
-            Level = 46,
-            GetAnchor = function()
-                return KeyIconHit.Instance
-            end,
-            Place = KeyPlace,
-            From = -6,
-            To = 2,
-            Retreat = RetreatLeft
-        })
-
-        KeyIconHit:Connect("MouseButton1Down", function()
-            KeyState:SetOpen(not KeyState.IsOpen)
-        end)
-
-        KeyBoxHit:Connect("MouseButton1Click", function()
-            CaptureKey(KeyState, KeyText.Instance, function(Key)
-                if Key then Library.MenuKeybind = Key end
-                KeyText.Instance.Text = KeyName(Library.MenuKeybind)
-            end, true)
-        end)
-
-        local UnloadButton = MakeFrame({
-            Parent = ProfilePanel.Instance,
-            Pos = UDim2.fromOffset(14, 236),
-            Size = UDim2.fromOffset(ProfileW - 28, 28),
-            Color = "Light",
-            Round = 6,
-            Clip = true,
-            Z = 46
-        })
-
-        MakeText({
-            Parent = UnloadButton.Instance,
-            Text = "Unload",
-            TextSize = 14,
-            Size = UDim2.new(1, 0, 1, 0),
-            Color = "Text",
-            Align = Enum.TextXAlignment.Center,
-            Z = 47
-        })
-
-        local UnloadHit = MakeButton({
-            Parent = UnloadButton.Instance,
-            Z = 48
-        })
-
-        UnloadButton:OnHover(function()
-            UnloadButton:Tween({ BackgroundColor3 = Library.Theme.Hover })
-        end, function()
-            UnloadButton:Tween({ BackgroundColor3 = Library.Theme.Light })
-        end)
-
-        UnloadHit:Connect("MouseButton1Down", function()
-            Window:SetOpen(false)
-
-            task.delay(Library.Animation.Time + 0.12, function()
-                Library:Unload()
-            end)
-        end)
-
-        local function ProfilePlace(Extra)
-            local Anchor = Items.Avatar.Instance
-            local PScale = Library:GetScreenScale()
-            local Right = Anchor.AbsolutePosition.X + Anchor.AbsoluteSize.X
-            local X = Right / PScale - ProfileW
-            local Y = Anchor.AbsolutePosition.Y + Anchor.AbsoluteSize.Y + GuiInset
-
-            return UDim2.fromOffset(X, Y / PScale + (Extra or 0))
-        end
-
-        RefreshProfilePos = function()
-            if Profile.IsOpen then
-                ProfilePanel.Instance.Position = ProfilePlace(10)
-            end
-        end
-
-        AttachPopup({
-            Popup = Profile,
-            Frame = ProfilePanel,
-            Level = 45,
-            GetAnchor = function()
-                return Items.ProfileHit.Instance
-            end,
-            Place = ProfilePlace,
-            From = -2,
-            To = 10,
-            HoldOpen = function()
-                return KeyState.IsOpen
-            end
-        })
-
-        Window.Profile = Profile
-
-        Items.ProfileHit:Connect("MouseButton1Down", function()
-            Profile:SetOpen(not Profile.IsOpen)
-        end)
-
-        Items.Content = MakeFrame({
-            Parent = Items.Main.Instance,
-            Pos = UDim2.fromOffset(SubX, ContentY),
-            Size = UDim2.fromOffset(SubW, ContentH),
-            Clip = true,
-            Z = 2
-        })
-
-        Window.Items = Items
-
-        Items.Root:MakeDraggable(Items.TopBar.Instance)
-        Items.Root:MakeDraggable(Items.Brand.Instance)
-
-        table.insert(Library.Windows, Window)
-
-        function Window:Center()
-            local CScale = Library:GetScreenScale()
-            local Vp = Workspace.CurrentCamera.ViewportSize
-
-            Items.Root.Instance.Position = UDim2.fromOffset(
-                Vp.X / (2 * CScale) - RootW / 2,
-                Vp.Y / (2 * CScale) - RootH / 2
-            )
-        end
-
-        function Window:LayoutRail()
-            local Scroll = Items.RailScroll.Instance
-            local Height = #Window.Tabs * 42
-            Scroll.CanvasSize = UDim2.fromOffset(0, Height)
-            Scroll.ScrollBarThickness = Height > H - 74 and 3 or 0
-        end
-
-        function Window:FitSubBar(Instant)
-            local Tab = Window.Current
-            if not Tab or not Tab.SubLayout then return end
-            if #Tab.Subs == 0 then return end
-
-            local ContentScale = Library:GetScreenScale()
-            local Content = Tab.SubLayout.AbsoluteContentSize.X / ContentScale + 16
-
-            if Content <= 16 then return end
-
-            local Overflow = Content > MaxSubW
-            local Row = Tab.Items.SubRow.Instance
-            Row.ScrollingEnabled = Overflow
-            Row.ScrollBarThickness = Overflow and 3 or 0
-        end
-
-        function Window:LayoutSubBar(Instant)
-            Window:FitSubBar(Instant)
-        end
-
-        function Window:SetOpen(Bool)
-            Window.IsOpen = Bool
-
-            if not Bool then
-                Library:CloseAllPopups()
-            end
-
-            local Sub = Window.Current and Window.Current.Current
-            if Sub and Sub.SnapVisible then
-                Sub:SnapVisible()
-            end
-
-            if Bool and Window.PlayIntro then
-                Window:PlayIntro()
-            else
-                Items.Root:FadeDescendants(Bool)
-            end
-        end
-
-        Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-            if Library.Binding or Library.BlockedInput == Input then return end
-            if UserInputService:GetFocusedTextBox() then return end
-            if Processed and Input.UserInputType ~= Enum.UserInputType.Keyboard then return end
-
-            if Input.KeyCode == Library.MenuKeybind then
-                Window:SetOpen(not Window.IsOpen)
-            end
-        end)
-
-        local function RunSearch(Query)
-            Query = string.lower(string.match(Query, "^%s*(.-)%s*$"))
-            local Current = Window.Current and Window.Current.Current
-            local BestSub
-            local BestRow
-            local BestRank = 0
-
-            for _, Data in Library.Searchables do
-                if Data.Window ~= Window then continue end
-
-                local Section = Data.Section
-                local Rank = 0
-                if Query ~= "" then
-                    local Name = string.lower(Data.Name)
-                    if Name == Query then
-                        Rank = 3
-                    elseif string.find(Name, Query, 1, true) then
-                        Rank = 2
-                    elseif Section and string.find(string.lower(Section.Name), Query, 1, true) then
-                        Rank = 1
-                    end
-                end
-
-                Data.Visible = Query == "" or Rank > 0
-                if Section then
-                    Section.Dirty = true
-                    if Rank > BestRank then
-                        BestSub = Section.SubTab
-                        BestRow = Data
-                        BestRank = Rank
-                    end
-                end
-            end
-
-            for _, Tab in Window.Tabs do
-                for _, Sub in Tab.Subs do
-                    for _, Section in Sub.Sections do
-                        if Section.Dirty then
-                            Section.Dirty = false
-                            Section:Reflow()
-                        end
-                    end
-                end
-            end
-
-            local Navigate = BestSub and BestSub ~= Current
-            if Navigate then
-                BestSub:Select(true)
-            end
-
-            local Sub = BestSub or Current
-            if Sub and #Sub.Sections > 0 then
-                local Sig = tostring(Sub)
-
-                for _, Section in Sub.Sections do
-                    for _, Data in Section.Rows do
-                        Sig ..= Data.Visible ~= false and "1" or "0"
-                    end
-                end
-
-                if Sig ~= Window.SearchSig then
-                    Window.SearchSig = Sig
-                    if not Navigate then Sub:Show(true) end
-                end
-            end
-
-            if BestRow then
-                local Section = BestRow.Section
-                local Scroll = BestSub.Tab.Items.Page.Instance
-                local RowY = BestSub.Items.Page.Instance.Position.Y.Offset + Section.Y + Section.Items.Frame.Instance.Position.Y.Offset + BestRow.Y
-                local ViewHeight = Scroll.Size.Y.Offset
-                local CanvasHeight = Scroll.CanvasSize.Y.Offset
-                Scroll.CanvasPosition = Vector2.new(0, math.clamp(RowY - 8, 0, math.max(CanvasHeight - ViewHeight, 0)))
-            end
-        end
-
-        Library:Connect(Items.SearchBox.Instance:GetPropertyChangedSignal("Text"), function()
-            RunSearch(Items.SearchBox.Instance.Text)
-        end)
-
-        function Window:PlayIntro()
-            local Base = Items.Root.Instance.Position
-            local Rise = TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-
-            Items.Root.Instance.Position = UDim2.fromOffset(
-                Base.X.Offset,
-                Base.Y.Offset + 24
-            )
-
-            Items.Root:FadeDescendants(true)
-            Library:Tween({ Position = Base }, Rise, Items.Root.Instance)
-        end
-
-        task.defer(function()
-            Window:PlayIntro()
-        end)
-
-        return setmetatable(Window, Library)
-    end
-
-    -- Status icons describe a feature; they do not enable protective behavior.
-    Library.StatusIconVersion = 1
-    local StatusPresets = {
-        Shield = { Icon = "shield", Color = Color3.fromRGB(120, 220, 165) },
-        Warning = { Icon = "triangle-alert", Color = Color3.fromRGB(245, 178, 78) }
-    }
-
-    local function ValidateStatus(Value)
-        assert(Value == false or StatusPresets[Value] ~= nil,
-            "StatusIcon: expected 'Shield', 'Warning', or false")
-    end
-
-    local function NormalizeStatus(Config, HasValue)
-        if Config == nil then Config = "Warning" end
-        if type(Config) ~= "table" then
-            ValidateStatus(Config)
-            return Config
-        end
-        assert(HasValue, "StatusIcon: Enabled/Disabled requires a toggle")
-        ValidateStatus(Config.Enabled)
-        ValidateStatus(Config.Disabled)
-        return { Enabled = Config.Enabled, Disabled = Config.Disabled }
-    end
-
-    local function BuildStatusIcon(Parent, X, Config, Owner, HasValue)
-        Config = NormalizeStatus(Config, HasValue)
-        local Badge = { Config = Config, Kind = false, Visible = true }
-        local Glyph = MakeImage({
-            Parent = Parent,
-            Icon = "triangle-alert",
-            Raw = StatusPresets.Warning.Color,
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, X, 0.5, 0),
-            Size = UDim2.fromOffset(20, 20),
-            Z = 9
-        })
-        Badge.Instance = Glyph.Instance
-        Badge.Items = { Icon = Glyph }
-
-        function Badge:Refresh()
-            local Kind = self.Config
-            if type(Kind) == "table" then
-                if Owner.Value then Kind = Kind.Enabled else Kind = Kind.Disabled end
-            end
-            local Preset = StatusPresets[Kind]
-            if Preset then
-                ApplyIcon(Glyph.Instance, Preset.Icon)
-                Glyph.Instance.ImageColor3 = Preset.Color
-            end
-            self.Kind = Kind
-            Glyph.Instance.Visible = self.Visible and Preset ~= nil
-        end
-
-        function Badge:Set(NewConfig)
-            self.Config = NormalizeStatus(NewConfig, HasValue)
-            self:Refresh()
-            return self
-        end
-
-        function Badge:Get()
-            return self.Kind
-        end
-
-        function Badge:SetVisible(Visible)
-            self.Visible = Visible == true
-            self:Refresh()
-            return self
-        end
-
-        -- Keep the semantic color through theme changes; normal fade behavior
-        -- is supplied by MakeImage/Library.Create, including transparency baselines.
-        Glyph:AddToTheme({ ImageColor3 = function()
-            local Preset = StatusPresets[Badge.Kind]
-            return Preset and Preset.Color or StatusPresets.Warning.Color
-        end })
-        Badge:Refresh()
-        return Badge
-    end
-
-    Library.Tab = function(Self, Params)
-        Params = Params or { }
-
-        local Window = Self
-
-        local Tab = {
-            Name = Params.Name or "Tab",
-            Icon = Params.Icon or "circle",
-            Window = Window,
-            Subs = { },
-            Current = nil,
-            Active = false,
-            Items = { }
-        }
-
-        if Params.StatusIcon ~= nil then
-            Tab.StatusKind = NormalizeStatus(Params.StatusIcon, false)
-            local Preset = StatusPresets[Tab.StatusKind]
-            if Preset then Tab.Icon = Preset.Icon end
-        end
-
-        local Items = { }
-        local Index = #Window.Tabs
-        local RowY = Index * 42
-
-        Items.Page = Library:Create("ScrollingFrame", {
-            Parent = Window.Items.Content.Instance,
-            Size = UDim2.fromOffset(Window.ContentW, Window.ContentH),
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            ScrollBarThickness = 3,
-            ScrollBarImageColor3 = Library.Theme.Accent,
-            ScrollingDirection = Enum.ScrollingDirection.Y,
-            CanvasSize = UDim2.fromOffset(0, 0),
-            Visible = false,
-            ZIndex = 3
-        }):AddToTheme({ ScrollBarImageColor3 = "Accent" })
-
-        function Tab:ReflowContent()
-            local Y = 0
-            for _, Sub in Tab.Subs do
-                local Height = Sub.CustomHeight or 0
-                for _, Column in Sub.Columns do
-                    local ColumnHeight = Column.Scroll.Instance.CanvasSize.Y.Offset
-                    Column.Scroll.Instance.Size = UDim2.fromOffset(Window.ColW, ColumnHeight)
-                    Height = math.max(Height, ColumnHeight)
-                end
-                Sub.Items.Page.Instance.Position = UDim2.fromOffset(0, Y)
-                Sub.Items.Page.Instance.Size = UDim2.fromOffset(Window.ContentW, Height)
-                Sub.Items.Page.Instance.Visible = Height > 0
-                if Height > 0 then Y += Height + 12 end
-            end
-            Items.Page.Instance.CanvasSize = UDim2.fromOffset(0, math.max(Y - 12, 0))
-        end
-
-        Items.Row = MakeFrame({
-            Parent = Window.Items.RailScroll.Instance,
-            Pos = UDim2.fromOffset(8, RowY),
-            Size = UDim2.new(1, -17, 0, 36),
-            Color = "Light",
-            Round = 8,
-            Clip = true,
-            Z = 3
-        })
-
-        SetRest(Items.Row.Instance, "BackgroundTransparency", 1)
-
-        Items.Bar = MakeFrame({
-            Parent = Items.Row.Instance,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 0, 0.5, 0),
-            Size = UDim2.fromOffset(3, 0),
-            Color = "Accent",
-            Round = 4,
-            Z = 4
-        })
-
-        Items.BarShadow = MakeAccentShadow(
-            Items.Bar.Instance,
-            UDim2.fromOffset(3, 15),
-            UDim.new(0, 10),
-            0
-        )
-
-        if Items.BarShadow then
-            SetRest(Items.BarShadow, "Transparency", 1)
-        end
-
-        Items.Icon = MakeImage({
-            Parent = Items.Row.Instance,
-            Icon = Tab.Icon,
-            Pos = UDim2.fromOffset(10, 10),
-            Size = UDim2.fromOffset(16, 16),
-            Color = "DimIcon",
-            Z = 4
-        })
-
-        local InitialPreset = StatusPresets[Tab.StatusKind]
-        if InitialPreset then Items.Icon.Instance.ImageColor3 = InitialPreset.Color end
-
-        Items.Label = MakeText({
-            Parent = Items.Row.Instance,
-            Text = Tab.Name,
-            TextSize = 13,
-            Pos = UDim2.fromOffset(34, 0),
-            Size = UDim2.new(1, -42, 1, 0),
-            Color = "DimText",
-            Truncate = true,
-            Z = 4
-        })
-
-        Items.Hit = MakeButton({
-            Parent = Items.Row.Instance,
-            Z = 6
-        })
-
-        Items.SubRow = Library:Create("ScrollingFrame", {
-            Parent = Window.Items.SubBar.Instance,
-            BackgroundTransparency = 1,
-            ScrollBarThickness = 0,
-            ScrollBarImageColor3 = Library.Theme.Accent,
-            ScrollingDirection = Enum.ScrollingDirection.X,
-            ScrollingEnabled = false,
-            Selectable = false,
-            Active = true,
-            AutomaticCanvasSize = Enum.AutomaticSize.X,
-            CanvasSize = UDim2.fromOffset(0, 0),
-            Size = UDim2.new(1, 0, 1, 0),
-            ZIndex = 21,
-            BorderSizePixel = 0
-        }):AddToTheme({ ScrollBarImageColor3 = "Accent" })
-
-        Items.SubRow.Instance.Visible = false
-
-        Items.SubLayout = Library:Create("UIListLayout", {
-            Parent = Items.SubRow.Instance,
-            FillDirection = Enum.FillDirection.Horizontal,
-            HorizontalAlignment = Enum.HorizontalAlignment.Left,
-            VerticalAlignment = Enum.VerticalAlignment.Center,
-            SortOrder = Enum.SortOrder.LayoutOrder,
-            Padding = UDim.new(0, 6)
-        })
-
-        Library:Create("UIPadding", {
-            Parent = Items.SubRow.Instance,
-            PaddingLeft = UDim.new(0, 8),
-            PaddingRight = UDim.new(0, 8)
-        })
-
-        Tab.SubLayout = Items.SubLayout.Instance
-
-        Library:Connect(Tab.SubLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
-            if Window.Current == Tab then
-                Window:FitSubBar(true)
-            end
-        end)
-
-        Tab.Items = Items
-
-        local function RestingIconColor()
-            local Preset = StatusPresets[Tab.StatusKind]
-            if Preset then return Preset.Color end
-            return Tab.Active and Library.Theme.Accent or Library.Theme.DimIcon
-        end
-
-        function Tab:StatusIcon(Config)
-            Config = NormalizeStatus(Config, false)
-            if not self.StatusBadge then
-                local Badge = { Instance = Items.Icon.Instance, Items = { Icon = Items.Icon }, Visible = true }
-                function Badge:Set(Kind)
-                    Kind = NormalizeStatus(Kind, false)
-                    local Preset = StatusPresets[Kind]
-                    self.Kind = Kind
-                    Tab.StatusKind = Kind
-                    ApplyIcon(Items.Icon.Instance, Preset and Preset.Icon or Tab.Icon)
-                    Items.Icon:ChangeItemTheme({ ImageColor3 = RestingIconColor })
-                    local Color = RestingIconColor()
-                    -- Cancel any in-flight selection/hover color animation.
-                    Items.Icon:Tween({ ImageColor3 = Color }, TweenInfo.new(0))
-                    Items.Icon.Instance.ImageColor3 = Color
-                    Items.Icon.Instance.Visible = self.Visible and Kind ~= false
-                    return self
-                end
-                function Badge:Get() return self.Kind end
-                function Badge:SetVisible(Visible)
-                    self.Visible = Visible == true
-                    Items.Icon.Instance.Visible = self.Visible and self.Kind ~= false
-                    return self
-                end
-                self.StatusBadge = Badge
-            end
-            return self.StatusBadge:Set(Config)
-        end
-
-        function Tab:SetVisual(Active)
-            Tab.Active = Active
-
-            Library:StampResting(Items.Row.Instance, "BackgroundTransparency", Active and 0 or 1)
-
-            if Items.BarShadow then
-                Library:StampResting(Items.BarShadow, "Transparency", Active and 0 or 1)
-                Items.BarShadow.Transparency = Active and 0 or 1
-            end
-
-            Items.Icon:ChangeItemTheme({ ImageColor3 = RestingIconColor })
-            Items.Icon:Tween({ ImageColor3 = RestingIconColor() })
-
-            local LabelColor = Active and "Text" or "DimText"
-            Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
-            Items.Label:Tween({ TextColor3 = Library.Theme[LabelColor] })
-            Items.Row:Tween({ BackgroundTransparency = Active and 0 or 1 })
-            Items.Bar:Tween({ Size = UDim2.fromOffset(3, Active and 16 or 0) })
-        end
-
-        Items.Row:OnHover(function()
-            if Tab.Active then return end
-            Items.Icon:Tween({ ImageColor3 = Library.Theme.Text })
-        end, function()
-            if Tab.Active then return end
-            Items.Icon:Tween({ ImageColor3 = RestingIconColor() })
-        end)
-
-        local function EnterFirstSub(Instant)
-            local Sub = Tab.Current or Tab.Subs[1]
-            if not Sub then return end
-
-            Tab.Current = Sub
-
-            for _, Other in Tab.Subs do
-                Other:SetVisual(Other == Sub)
-            end
-
-            for _, Group in Tab.Subs do
-                Group:Show(true)
-            end
-            Tab:ReflowContent()
-            Items.Page.Instance.Visible = true
-        end
-
-        function Tab:Select(Instant)
-            if Window.Current == Tab then return end
-
-            Library:CloseAllPopups()
-
-            if Window.Current then
-                Window.Current:SetVisual(false)
-                Window.Current.Items.Page.Instance.Visible = false
-                Window.Current.Items.SubRow.Instance.Visible = false
-
-                if Window.Current.Current then
-                    Window.Current.Current:Hide()
-                end
-            end
-
-            Window.Current = Tab
-            Tab:SetVisual(true)
-            Items.SubRow.Instance.Visible = true
-
-            EnterFirstSub(Instant)
-            Window:LayoutSubBar()
-        end
-
-        Items.Hit:Connect("MouseButton1Down", function()
-            Tab:Select()
-        end)
-
-        if Params.StatusIcon ~= nil then Tab:StatusIcon(Params.StatusIcon) end
-        table.insert(Window.Tabs, Tab)
-        Window:LayoutRail()
-
-        if #Window.Tabs == 1 then
-            Window.Current = Tab
-            Tab:SetVisual(true)
-            Items.SubRow.Instance.Visible = true
-        end
-
-        return setmetatable(Tab, Library)
-    end
-
-    Library.SubTab = function(Self, Params)
-        Params = Params or { }
-
-        local Tab = Self
-        local Window = Tab.Window
-
-        local SubTab = {
-            Name = Params.Name or "SubTab",
-            Icon = Params.Icon or "circle",
-            Tab = Tab,
-            Window = Window,
-            Sections = { },
-            Columns = { },
-            Active = false,
-            Items = { }
-        }
-
-        local Items = { }
-        local ContentW = Window.ContentW
-        local ContentH = Window.ContentH
-        local ColW = Window.ColW
-        local Col2X = Window.Col2X
-
-        local TextW = math.clamp(math.ceil(MeasureText(SubTab.Name, 13, 300, UiFont).X), 24, 160)
-        local PillW = 34 + TextW + 10
-
-        SubTab.CollapsedW = PillW
-        SubTab.ExpandedW = PillW
-
-        Items.Pill = MakeFrame({
-            Parent = Tab.Items.SubRow.Instance,
-            Size = UDim2.fromOffset(PillW, 26),
-            Color = "Light",
-            Round = 6,
-            Clip = true,
-            Z = 22
-        })
-
-        SetRest(Items.Pill.Instance, "BackgroundTransparency", 1)
-        Items.Pill.Instance.LayoutOrder = #Tab.Subs
-
-        Items.Icon = MakeImage({
-            Parent = Items.Pill.Instance,
-            Icon = SubTab.Icon,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 10, 0.5, 0),
-            Size = UDim2.fromOffset(15, 15),
-            Color = "DimIcon",
-            Z = 23
-        })
-
-        Items.Label = MakeText({
-            Parent = Items.Pill.Instance,
-            Text = SubTab.Name,
-            TextSize = 13,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 34, 0.5, 0),
-            Size = UDim2.fromOffset(TextW, 20),
-            Color = "DimText",
-            Truncate = true,
-            Z = 23
-        })
-
-        Items.Hit = MakeButton({
-            Parent = Items.Pill.Instance,
-            Z = 25
-        })
-
-        Items.Page = MakeFrame({
-            Parent = Tab.Items.Page.Instance,
-            Size = UDim2.fromOffset(ContentW, ContentH),
-            Z = 3
-        })
-
-        Items.Page.Instance.Visible = false
-
-        local function MakeColumn(X)
-            local Scroll = Library:Create("ScrollingFrame", {
-                Parent = Items.Page.Instance,
-                BackgroundTransparency = 1,
-                ScrollingEnabled = false,
-                ScrollBarThickness = 0,
-                ScrollBarImageTransparency = 1,
-                Selectable = false,
-                Active = true,
-                Position = UDim2.fromOffset(X, 0),
-                Size = UDim2.fromOffset(ColW, ContentH),
-                CanvasSize = UDim2.fromOffset(0, 0),
-                ZIndex = 3,
-                BorderSizePixel = 0
-            })
-
-            local Column = {
-                Scroll = Scroll,
-                Width = ColW,
-                Sections = { }
-            }
-
-            function Column:Reflow()
-                local Y = 0
-
-                for _, Section in Column.Sections do
-                    Section.Y = Y
-                    Section.Items.Holder.Instance.Position = UDim2.fromOffset(0, Y)
-                    if Section.Height > 0 then
-                        Y += Section.Height + 10
-                    end
-                end
-
-                Scroll.Instance.CanvasSize = UDim2.fromOffset(0, math.max(Y - 10, 0))
-                Tab:ReflowContent()
-            end
-
-            return Column
-        end
-
-        SubTab.Columns[1] = MakeColumn(0)
-        SubTab.Columns[2] = MakeColumn(Col2X)
-        SubTab.Items = Items
-
-        function SubTab:SetVisual(Active, Instant)
-            Library:StampResting(Items.Pill.Instance, "BackgroundTransparency", Active and 0 or 1)
-
-            local Info = Instant and TweenInfo.new(0)
-            or TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-
-            local LabelColor = Active and "Text" or "DimText"
-            Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
-            Items.Label:Tween({ TextColor3 = Library.Theme[LabelColor] }, Info)
-
-            Items.Icon:ChangeItemTheme({ ImageColor3 = Active and "Accent" or "DimIcon" })
-            Items.Icon:Tween({
-                ImageColor3 = Active and Library.Theme.Accent or Library.Theme.DimIcon
-            }, Info)
-
-            Items.Pill:Tween({ BackgroundTransparency = Active and 0 or 1 }, Info)
-        end
-
-        Items.Pill:OnHover(function()
-            if Tab.Current == SubTab then return end
-            Items.Icon:Tween({ ImageColor3 = Library.Theme.Text })
-        end, function()
-            if Tab.Current == SubTab then return end
-            Items.Icon:Tween({ ImageColor3 = Library.Theme.DimIcon })
-        end)
-
-        function SubTab:Show(Instant)
-            SubTab.Active = true
-            Items.Page.Instance.Parent = Tab.Items.Page.Instance
-            Items.Page.Instance.Visible = true
-            for _, Section in SubTab.Sections do
-                Section:Reflow()
-            end
-            Tab:ReflowContent()
-            if Window.Current == Tab then
-                Tab.Items.Page.Instance.Visible = true
-            end
-            Library:SafeCall(SubTab.PageIntro)
-        end
-
-        function SubTab:Hide(OnDone)
-            SubTab.Active = false
-            if Window.Current ~= Tab then
-                Tab.Items.Page.Instance.Visible = false
-            end
-            Library:SafeCall(OnDone)
-        end
-
-        function SubTab:SnapVisible()
-            Tab:ReflowContent()
-            Tab.Items.Page.Instance.Visible = Window.Current == Tab
-        end
-
-        function SubTab:Select(Instant)
-            Tab.Current = SubTab
-            if Window.Current ~= Tab then
-                Tab:Select(true)
-            else
-                SubTab:Show(true)
-            end
-        end
-
-        Items.Hit:Connect("MouseButton1Down", function()
-            SubTab:Select()
-        end)
-
-        table.insert(Tab.Subs, SubTab)
-
-        if #Tab.Subs == 1 then Tab.Current = SubTab end
-        SubTab:Show(true)
-
-        return setmetatable(SubTab, Library)
-    end
-
-    Library.Section = function(Self, Params)
-        Params = Params or { }
-
-        local SubTab = Self
-        local Side = Params.Side or 1
-
-        if Side == "Right" then Side = 2 end
-        if Side == "Left" then Side = 1 end
-
-        local Column = SubTab.Columns[Side] or SubTab.Columns[1]
-
-        local Section = {
-            Name = Params.Name or "Section",
-            SubTab = SubTab,
-            Column = Column,
-            Width = Column.Width,
-            Y = 0,
-            Height = 0,
-            Rows = { },
-            Dirty = false,
-            Items = { }
-        }
-
-        local Items = { }
-
-        Items.Holder = MakeFrame({
-            Parent = Column.Scroll.Instance,
-            Size = UDim2.fromOffset(Column.Width, 40),
-            Color = "Section",
-            Round = 9,
-            Z = 3
-        })
-
-        Items.Header = MakeFrame({
-            Parent = Items.Holder.Instance,
-            Size = UDim2.fromOffset(Column.Width, 30),
-            Z = 3
-        })
-
-        Items.Label = MakeText({
-            Parent = Items.Header.Instance,
-            Text = Section.Name,
-            TextSize = 14,
-            Bold = true,
-            Truncate = true,
-            Pos = UDim2.fromOffset(14, 0),
-            Size = UDim2.new(1, -28, 1, 0),
-            Z = 4
-        })
-
-        Items.Frame = MakeFrame({
-            Parent = Items.Holder.Instance,
-            Pos = UDim2.fromOffset(0, 30),
-            Size = UDim2.fromOffset(Column.Width, 14),
-            Z = 3
-        })
-
-        Section.Items = Items
-
-        function Section:Reflow()
-            local Y = 8
-            local Visible = 0
-
-            for _, Data in Section.Rows do
-                local Shown = Data.Visible ~= false
-
-                Data.Frame.Instance.Visible = Shown
-
-                if not Shown then continue end
-
-                Data.Y = Y
-                Data.Frame.Instance.Position = UDim2.fromOffset(0, Y)
-                Y += Data.Height
-                Visible += 1
-            end
-
-            local FrameHeight = Visible > 0 and (Y + 8) or 0
-
-            Items.Frame.Instance.Size = UDim2.fromOffset(Section.Width, FrameHeight)
-            Items.Holder.Instance.Visible = Visible > 0
-            Section.Height = Visible > 0 and (30 + FrameHeight) or 0
-            Items.Holder.Instance.Size = UDim2.fromOffset(Section.Width, math.max(Section.Height, 1))
-
-            Column:Reflow()
-        end
-
-        function Section:AddRow(Height, SearchName)
-            local Frame = MakeFrame({
-                Parent = Items.Frame.Instance,
-                Size = UDim2.fromOffset(Section.Width, Height),
-                Z = 4
-            })
-
-            local Data = {
-                Frame = Frame,
-                Height = Height,
-                Y = 0,
-                Visible = true,
-                Name = SearchName or Section.Name,
-                Section = Section,
-                Window = SubTab.Window
-            }
-
-            table.insert(Section.Rows, Data)
-            table.insert(Library.Searchables, Data)
-
-            Section:Reflow()
-            return Frame, Data
-        end
-
-        table.insert(SubTab.Sections, Section)
-        table.insert(Column.Sections, Section)
-        Section:Reflow()
-
-        return setmetatable(Section, Library)
-    end
-
-    Library.Toggle = function(Self, Params)
-        Params = Params or { }
-
-        local Section = Self
-
-        local Toggle = {
-            Name = Params.Name or "Toggle",
-            Default = Params.Default or false,
-            Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
-            Value = false,
-            Visual = nil,
-            Token = 0,
-            Items = { }
-        }
-
-        local Row = Section:AddRow(32, Toggle.Name)
-        local Items = { Row = Row }
-
-        Items.Label = MakeText({
-            Parent = Row.Instance,
-            Text = Toggle.Name,
-            TextSize = 15,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 15, 0.5, 0),
-            Size = UDim2.fromOffset(Section.Width - 80, 20),
-            Color = "DimText",
-            Truncate = true,
-            Z = 5
-        })
-
-        Items.Box = MakeFrame({
-            Parent = Row.Instance,
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -15, 0.5, 0),
-            Size = UDim2.fromOffset(35, 21),
-            Color = "Element",
-            Round = 10,
-            Clip = true,
-            Z = 5
-        })
-
-        Items.Circle = MakeFrame({
-            Parent = Items.Box.Instance,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 4, 0.5, 0),
-            Size = UDim2.fromOffset(13, 13),
-            Color = "DimText",
-            Round = 20,
-            Z = 6
-        })
-
-        MakeAccentShadow(
-            Items.Circle.Instance,
-            UDim2.fromOffset(3, 3),
-            UDim.new(0, 5),
-            0.7
-        )
-
-        Items.Hit = MakeButton({
-            Parent = Row.Instance,
-            Size = UDim2.new(1, 0, 1, 0),
-            Z = 8
-        })
-
-        Toggle.Items = Items
-
-        local Pad = 4
-        local InnerW = 35 - Pad * 2
-        local LeftPos = UDim2.new(0, Pad, 0.5, 0)
-        local RightPos = UDim2.new(1, -Pad, 0.5, 0)
-        local Small = UDim2.fromOffset(13, 13)
-
-        function Toggle.SetVisual(State, Instant)
-            State = State and true or false
-            if Toggle.Visual == State then return end
-            Toggle.Visual = State
-
-            Toggle.Token += 1
-            local Token = Toggle.Token
-
-            if Toggle.GrowTween then
-                pcall(function()
-                    Toggle.GrowTween:Cancel()
-                end)
-            end
-
-            if Toggle.SnapTween then
-                pcall(function()
-                    Toggle.SnapTween:Cancel()
-                end)
-            end
-
-            Toggle.GrowTween = nil
-            Toggle.SnapTween = nil
-
-            local BoxColor = State and "Light" or "Element"
-            local CircleKey = State and "Accent" or "DimText"
-            local CircleColor = Library.Theme[CircleKey]
-            local LabelColor = State and "Text" or "DimText"
-
-            local StartAnchor = State and Vector2.new(0, 0.5) or Vector2.new(1, 0.5)
-            local StartPos = State and LeftPos or RightPos
-            local EndAnchor = State and Vector2.new(1, 0.5) or Vector2.new(0, 0.5)
-            local EndPos = State and RightPos or LeftPos
-
-            Items.Box:ChangeItemTheme({ BackgroundColor3 = BoxColor })
-            Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
-            Items.Circle:ChangeItemTheme({ BackgroundColor3 = CircleKey })
-
-            if Instant then
-                Items.Box.Instance.BackgroundColor3 = Library.Theme[BoxColor]
-                Items.Label.Instance.TextColor3 = Library.Theme[LabelColor]
-                Items.Circle.Instance.BackgroundColor3 = CircleColor
-                Items.Circle.Instance.Size = Small
-                Items.Circle.Instance.AnchorPoint = EndAnchor
-                Items.Circle.Instance.Position = EndPos
-                return
-            end
-
-            local Grow = TweenInfo.new(0.14, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-            local Snap = TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-            local Fade = TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-
-            Library:Tween({ BackgroundColor3 = Library.Theme[BoxColor] }, Fade, Items.Box.Instance)
-            Library:Tween({ TextColor3 = Library.Theme[LabelColor] }, Fade, Items.Label.Instance)
-            Library:Tween({ BackgroundColor3 = CircleColor }, Fade, Items.Circle.Instance)
-
-            Items.Circle.Instance.AnchorPoint = StartAnchor
-            Items.Circle.Instance.Position = StartPos
-            Toggle.GrowTween = Library:Tween({ Size = UDim2.fromOffset(InnerW, 13) }, Grow, Items.Circle.Instance)
-
-            task.delay(0.08, function()
-                if Toggle.Token ~= Token then return end
-
-                Items.Circle.Instance.AnchorPoint = EndAnchor
-                Items.Circle.Instance.Position = EndPos
-                Toggle.SnapTween = Library:Tween({ Size = Small }, Snap, Items.Circle.Instance)
-            end)
-
-            task.delay(0.3, function()
-                if Toggle.Token ~= Token then return end
-                if Items.Circle.Instance.Size == Small then return end
-
-                Items.Circle.Instance.AnchorPoint = EndAnchor
-                Items.Circle.Instance.Position = EndPos
-                Items.Circle.Instance.Size = Small
-            end)
-        end
-
-        function Toggle:Set(Bool)
-            Toggle.Value = Bool and true or false
-
-            if Toggle.Flag then
-                Library.Flags[Toggle.Flag] = Toggle.Value
-            end
-
-            Toggle.SetVisual(Toggle.Value, false)
-            for _, Badge in ipairs(Toggle.StatusIcons) do Badge:Refresh() end
-            Library:RefreshKeybinds()
-            Library:SafeCall(Toggle.Callback, Toggle.Value)
-        end
-
-        function Toggle:Get()
-            return Toggle.Value
-        end
-
-        Items.Hit:Connect("MouseButton1Down", function()
-            Toggle:Set(not Toggle.Value)
-        end)
-
-        Toggle.StatusIcons = { }
-        Toggle.SlotX = -58
-
-        local function TakeSlot(Width)
-            local X = Toggle.SlotX
-            Toggle.SlotX -= Width + 8
-            Items.Label.Instance.Size = UDim2.fromOffset(Section.Width + Toggle.SlotX - 15, 20)
-            return X
-        end
-
-        function Toggle:StatusIcon(Config)
-            -- Validate before reserving space so bad input leaves the layout intact.
-            Config = NormalizeStatus(Config, true)
-            local Badge = BuildStatusIcon(Row.Instance, TakeSlot(20), Config, self, true)
-            table.insert(self.StatusIcons, Badge)
-            return Badge
-        end
-
-        local function SlotIcon(X, Icon)
-            local Glyph = MakeImage({
-                Parent = Row.Instance,
-                Icon = Icon,
-                Anchor = Vector2.new(1, 0.5),
-                Pos = UDim2.new(1, X, 0.5, 0),
-                Size = UDim2.fromOffset(16, 16),
-                Color = "DimText",
-                Z = 6
-            })
-
-            local Hit = MakeButton({
-                Parent = Row.Instance,
-                Anchor = Vector2.new(1, 0.5),
-                Pos = UDim2.new(1, X + 2, 0.5, 0),
-                Size = UDim2.fromOffset(22, 22),
-                Z = 9
-            })
-
-            Hit:OnHover(function()
-                Glyph:Tween({ ImageColor3 = Library.Theme.Text })
-            end, function()
-                Glyph:Tween({ ImageColor3 = Library.Theme.DimText })
-            end)
-
-            return Glyph, Hit
-        end
-
-        local function SidePlace(Anchor)
-            return function(Off)
-                local PScale = Library:GetScreenScale()
-                local Right = Anchor.AbsolutePosition.X + Anchor.AbsoluteSize.X
-                local PX = Right / PScale + 8 + (Off or 0)
-                local PY = (Anchor.AbsolutePosition.Y + GuiInset) / PScale - 4
-
-                return UDim2.fromOffset(PX, PY)
-            end
-        end
-
-        function Toggle:Colorpicker(CParams)
-            CParams = CParams or { }
-
-            local Picker = {
-                Color = CParams.Default or Library.Theme.Accent,
-                Transparency = CParams.Transparency or 0
-            }
-
-            local X = TakeSlot(22)
-            local Swatch = MakeSwatch(Row.Instance, X, Picker.Color, 6)
-
-            local Inner = MakeColorPopup(function()
-                return Swatch.Halo.Instance
-            end, CParams.Name or Toggle.Name, Picker.Color, Picker.Transparency, function(Color, Alpha)
-                Picker.Color = Color
-                Picker.Transparency = Alpha
-                Swatch:SetColor(Color, Alpha)
-
-                if CParams.Flag then
-                    Library.Flags[CParams.Flag] = {
-                        __color = Color:ToHex(),
-                        __alpha = Alpha
-                    }
-                end
-
-                Library:SafeCall(CParams.Callback, Color, Alpha)
-            end)
-
-            Swatch.Hit:Connect("MouseButton1Down", function()
-                Inner:SetOpen(not Inner.IsOpen)
-            end)
-
-            if CParams.Flag then
-                Library.SetFlags[CParams.Flag] = function(Color, Alpha)
-                    Inner:Set(Color, Alpha)
-                end
-            end
-
-            function Picker:Set(Color, Alpha)
-                Inner:Set(Color, Alpha)
-            end
-
-            Picker.Picker = Inner
-            return Picker
-        end
-
-        function Toggle:Keybind(KParams)
-            KParams = KParams or { }
-
-            local Keybind = {
-                Name = KParams.Name or (Toggle.Name == "Enabled" and Section.SubTab.Name or Toggle.Name),
-                LinkedToggle = Toggle,
-                SourceInstance = Row.Instance,
-                ShowInList = KParams.ShowInList ~= false,
-                Key = KParams.Default,
-                RespectProcessed = KParams.RespectProcessed == true,
-                Mode = KParams.Mode or "Toggle",
-                Flag = KParams.Flag,
-                Picking = false,
-                IsOpen = false,
-                Debounce = false
-            }
-
-            local X = TakeSlot(20)
-            local BindIcon, BindHit = SlotIcon(X, "command")
-
-            local PanelW = 160
-
-            local Panel = MakeFrame({
-                Parent = Library.UnusedHolder.Instance,
-                Size = UDim2.fromOffset(PanelW, 128),
-                Color = "Section",
-                Round = 8,
-                Z = 40
-            })
-
-            Panel.Instance.Visible = false
-
-            MakeText({
-                Parent = Panel.Instance,
-                Text = "Keybind",
-                TextSize = 12,
-                Pos = UDim2.fromOffset(11, 7),
-                Size = UDim2.fromOffset(PanelW - 22, 14),
-                Color = "DimText",
-                Z = 41
-            })
-
-            local KeyBox = MakeFrame({
-                Parent = Panel.Instance,
-                Pos = UDim2.fromOffset(8, 26),
-                Size = UDim2.fromOffset(PanelW - 16, 26),
-                Color = "Light",
-                Round = 5,
-                Z = 41
-            })
-
-            local PanelKey = MakeText({
-                Parent = KeyBox.Instance,
-                Text = "None",
-                TextSize = 13,
-                Size = UDim2.new(1, 0, 1, 0),
-                Color = "Text",
-                Align = Enum.TextXAlignment.Center,
-                Truncate = true,
-                Z = 42
-            })
-
-            local KeyHit = MakeButton({
-                Parent = KeyBox.Instance,
-                Z = 43
-            })
-
-            local ModeRows = { }
-
-            local function ModeRow(Y, ModeName)
-                local Built = MakeAccentRow({
-                    Parent = Panel.Instance,
-                    Pos = UDim2.fromOffset(8, Y),
-                    Size = UDim2.fromOffset(PanelW - 16, 28),
-                    Color = "Element",
-                    Text = ModeName,
-                    TextSize = 13,
-                    LabelSize = UDim2.new(1, -18, 1, 0),
-                    LineX = 6,
-                    LineH = 14,
-                    TextX = 10,
-                    TextActiveX = 17,
-                    SnapShadow = true,
-                    Z = 41
-                })
-
-                Built.Hit:Connect("MouseButton1Down", function()
-                    Keybind:SetMode(ModeName)
-                end)
-
-                table.insert(ModeRows, {
-                    Name = ModeName,
-                    SetActive = Built.SetActive
-                })
-            end
-
-            ModeRow(60, "Toggle")
-            ModeRow(92, "Hold")
-
-            local function SaveFlag()
-                if not Keybind.Flag then return end
-
-                Library.Flags[Keybind.Flag] = {
-                    Key = Keybind.Key and tostring(Keybind.Key) or "None",
-                    Mode = Keybind.Mode
-                }
-            end
-
-            function Keybind:SetMode(Mode, Instant)
-                Keybind.Mode = Mode
-
-                for _, Data in ModeRows do
-                    Data.SetActive(Data.Name == Mode, Instant)
-                end
-
-                SaveFlag()
-                Library:RefreshKeybinds()
-            end
-
-            function Keybind:Set(Key)
-                Keybind.Key = Key
-                PanelKey.Instance.Text = KeyName(Key)
-                Keybind.Picking = false
-
-                SaveFlag()
-                Library:RefreshKeybinds()
-            end
-
-            AttachPopup({
-                Popup = Keybind,
-                Frame = Panel,
-                Level = 40,
-                GetAnchor = function()
-                    return BindHit.Instance
-                end,
-                Place = SidePlace(BindIcon.Instance),
-                From = -6,
-                To = 2,
-                Retreat = RetreatLeft
-            })
-
-            BindHit:Connect("MouseButton1Down", function()
-                Keybind:SetOpen(not Keybind.IsOpen)
-            end)
-
-            KeyHit:Connect("MouseButton1Click", function()
-                CaptureKey(Keybind, PanelKey.Instance, function(Key)
-                    Keybind:Set(Key)
-                end)
-            end)
-
-            Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-                if Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
-                if Processed and (Keybind.RespectProcessed or Input.UserInputType ~= Enum.UserInputType.Keyboard) then return end
-                if UserInputService:GetFocusedTextBox() then return end
-                if not KeyMatches(Input, Keybind.Key) then return end
-
-                if Keybind.Mode == "Hold" then
-                    Toggle:Set(true)
-                else
-                    Toggle:Set(not Toggle.Value)
-                end
-            end)
-
-            Library:Connect(UserInputService.InputEnded, function(Input)
-                if Keybind.Mode ~= "Hold" or not Keybind.Key then return end
-                if not KeyMatches(Input, Keybind.Key) then return end
-
-                Toggle:Set(false)
-            end)
-
-            if Keybind.Flag then
-                Library.SetFlags[Keybind.Flag] = function(Value)
-                    if type(Value) == "table" then
-                        if Value.Mode then Keybind:SetMode(Value.Mode, true) end
-                        Value = Value.Key
-                    end
-
-                    Keybind:Set(ParseKey(Value))
-                end
-            end
-
-            table.insert(Library.KeybindSources, Keybind)
-            Keybind:SetMode(Keybind.Mode, true)
-            Keybind:Set(Keybind.Key)
-
-            return Keybind
-        end
-
-        function Toggle:Extra(EParams)
-            EParams = EParams or { }
-
-            if Toggle.ExtraPanel then
-                return Toggle.ExtraPanel
-            end
-
-            local Extra = {
-                IsOpen = false,
-                Debounce = false,
-                NextY = 30,
-                Width = EParams.Width or 220
-            }
-
-            local X = TakeSlot(20)
-            local ExtraIcon, ExtraHit = SlotIcon(X, "settings-2")
-
-            local Frame = MakeFrame({
-                Parent = Library.UnusedHolder.Instance,
-                Size = UDim2.fromOffset(Extra.Width, 38),
-                Color = "Section",
-                Round = 8,
-                Z = 2
-            })
-
-            Frame.Instance.Visible = false
-
-            MakeText({
-                Parent = Frame.Instance,
-                Text = Toggle.Name,
-                TextSize = 12,
-                Pos = UDim2.fromOffset(12, 8),
-                Size = UDim2.fromOffset(Extra.Width - 24, 14),
-                Color = "DimText",
-                Truncate = true,
-                Z = 3
-            })
-
-            local ChildDim = MakeFrame({
-                Parent = Frame.Instance,
-                Size = UDim2.new(1, 0, 1, 0),
-                Raw = Color3.new(0, 0, 0),
-                Alpha = 1,
-                Round = 8,
-                Z = 30
-            })
-
-            ChildDim.Instance.Visible = false
-            Library:StampResting(ChildDim.Instance, "BackgroundTransparency", 1)
-
-            local DimShown = false
-
-            function Extra.SetChildDim(Bool)
-                if DimShown == Bool then return end
-                DimShown = Bool
-
-                local Info = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-                local Target = Bool and 0.5 or 1
-
-                Library:StampResting(ChildDim.Instance, "BackgroundTransparency", Target)
-
-                if Bool then
-                    ChildDim.Instance.Visible = true
-                end
-
-                Library:Tween({ BackgroundTransparency = Target }, Info, ChildDim.Instance)
-
-                if Bool then return end
-
-                task.delay(0.24, function()
-                    if not DimShown then ChildDim.Instance.Visible = false end
-                end)
-            end
-
-            function Extra:AddRow(Height, SearchName)
-                local RowFrame = MakeFrame({
-                    Parent = Frame.Instance,
-                    Pos = UDim2.fromOffset(0, Extra.NextY),
-                    Size = UDim2.fromOffset(Extra.Width, Height),
-                    Z = 3
-                })
-
-                local Data = {
-                    Frame = RowFrame,
-                    Height = Height,
-                    Y = Extra.NextY,
-                    Visible = true,
-                    Name = SearchName or Toggle.Name
-                }
-
-                Extra.NextY += Height
-                Frame.Instance.Size = UDim2.fromOffset(Extra.Width, Extra.NextY + 8)
-
-                return RowFrame, Data
-            end
-
-            local function HasOpenChild()
-                for _, Value in Library.OpenFrames do
-                    if Value.Host == Extra then return true end
-                end
-
-                return false
-            end
-
-            AttachPopup({
-                Popup = Extra,
-                Frame = Frame,
-                Level = 2,
-                GetAnchor = function()
-                    return ExtraHit.Instance
-                end,
-                Place = SidePlace(ExtraIcon.Instance),
-                From = -6,
-                To = 2,
-                Retreat = RetreatLeft,
-                KeepOpen = function(Value)
-                    return Value == Extra or Value.Host == Extra
-                end,
-                HoldOpen = HasOpenChild,
-                OnClose = function()
-                    for _, Value in Library.OpenFrames do
-                        if Value.Host == Extra then Value:SetOpen(false) end
-                    end
-                end
-            })
-
-            ExtraHit:Connect("MouseButton1Down", function()
-                Extra:SetOpen(not Extra.IsOpen)
-            end)
-
-            setmetatable(Extra, {
-                __index = function(_, Key)
-                    local Builder = Library[Key]
-                    if type(Builder) ~= "function" then return nil end
-
-                    return function(SelfArg, BuildParams)
-                        local Element = Builder(SelfArg, BuildParams)
-
-                        if type(Element) == "table" then
-                            if rawget(Element, "Popup") then Element.Popup.Host = Extra end
-                            if rawget(Element, "Picker") then Element.Picker.Host = Extra end
-                        end
-
-                        return Element
-                    end
-                end
-            })
-
-            Toggle.ExtraPanel = Extra
-            return Extra
-        end
-
-        Toggle.Value = Toggle.Default
-
-        if Toggle.Flag then
-            Library.Flags[Toggle.Flag] = Toggle.Value
-
-            Library.SetFlags[Toggle.Flag] = function(Value)
-                Toggle:Set(Value)
-            end
-        end
-
-        if Params.StatusIcon ~= nil then Toggle:StatusIcon(Params.StatusIcon) end
-        Toggle.SetVisual(Toggle.Value, true)
-        Library:SafeCall(Toggle.Callback, Toggle.Value)
-
-        return setmetatable(Toggle, Library)
-    end
-
-    local SlideInfo = TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-    local KnobColor = Color3.fromRGB(197, 197, 197)
-
-    local function MakeKnob(Parent)
-        local Knob = MakeFrame({
-            Parent = Parent,
-            Anchor = Vector2.new(0.5, 0.5),
-            Pos = UDim2.new(0, 0, 0.5, 0),
-            Size = UDim2.fromOffset(13, 13),
-            Raw = KnobColor,
-            Round = 20,
-            Z = 7
-        })
-
-        MakeShadow(Knob.Instance, KnobColor, UDim2.fromOffset(0, 0), UDim.new(0, 5), 0.5)
-        return Knob
-    end
-
-    local function BuildSliderRow(Section, Name, SearchName)
-        local Row = Section:AddRow(44, SearchName or Name)
-        local Width = Section.Width
-        local TrackW = Width - 30
-        local Items = { Row = Row }
-
-        Items.Label = MakeText({
-            Parent = Row.Instance,
-            Text = Name,
-            TextSize = 15,
-            Pos = UDim2.fromOffset(15, 3),
-            Size = UDim2.fromOffset(Width - 120, 20),
-            Color = "Text",
-            Truncate = true,
-            Z = 5
-        })
-
-        Items.Value = MakeText({
-            Parent = Row.Instance,
-            Text = "",
-            TextSize = 15,
-            Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, -15, 0, 3),
-            Size = UDim2.fromOffset(100, 20),
-            Color = "DimText",
-            Align = Enum.TextXAlignment.Right,
-            Truncate = true,
-            Z = 5
-        })
-
-        Items.Track = MakeFrame({
-            Parent = Row.Instance,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 15, 0, 32),
-            Size = UDim2.fromOffset(TrackW, 10),
-            Color = "Element",
-            Round = 20,
-            Z = 5
-        })
-
-        Items.Fill = MakeFrame({
-            Parent = Items.Track.Instance,
-            Size = UDim2.fromOffset(0, 10),
-            Raw = Color3.new(1, 1, 1),
-            Round = 20,
-            Z = 6
-        })
-
-        Library:RegisterGradient(Library:Create("UIGradient", {
-            Parent = Items.Fill.Instance
-        }).Instance)
-
-        Items.Hit = MakeButton({
-            Parent = Row.Instance,
-            Pos = UDim2.fromOffset(9, 22),
-            Size = UDim2.fromOffset(TrackW + 12, 22),
-            Z = 8
-        })
-
-        Items.TrackWidth = TrackW
-        return Items
-    end
-
-    Library.Slider = function(Self, Params)
-        Params = Params or { }
-
-        local Section = Self
-
-        local Slider = {
-            Name = Params.Name or "Slider",
-            Min = Params.Min or 0,
-            Max = Params.Max or 100,
-            Default = Params.Default or 0,
-            Decimals = Params.Decimals or 1,
-            Suffix = Params.Suffix or "",
-            Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
-            Value = 0,
-            Sliding = false
-        }
-
-        local Items = BuildSliderRow(Section, Slider.Name)
-        local TrackW = Items.TrackWidth
-
-        Slider.Items = Items
-        Items.Knob = MakeKnob(Items.Track.Instance)
-
-        function Slider:Set(Value, Instant)
-            local Clamped = math.clamp(Value, Slider.Min, Slider.Max)
-            Slider.Value = Library:Round(Clamped, Slider.Decimals)
-
-            if Slider.Flag then
-                Library.Flags[Slider.Flag] = Slider.Value
-            end
-
-            local Span = Slider.Max - Slider.Min
-            local Fraction = Span == 0 and 0 or (Slider.Value - Slider.Min) / Span
-            local Info = Instant and TweenInfo.new(0) or SlideInfo
-
-            Library:Tween({ Size = UDim2.fromOffset(Fraction * TrackW, 10) }, Info, Items.Fill.Instance)
-            Library:Tween({ Position = UDim2.new(Fraction, 0, 0.5, 0) }, Info, Items.Knob.Instance)
-
-            Items.Value.Instance.Text = tostring(Slider.Value) .. Slider.Suffix
-            Library:SafeCall(Slider.Callback, Slider.Value)
-        end
-
-        function Slider:Get()
-            return Slider.Value
-        end
-
-        local function Calculate(Input)
-            local Fraction = AxisFraction(Input, Items.Track.Instance, "X")
-            return Slider.Min + (Slider.Max - Slider.Min) * Fraction
-        end
-
-        local function Apply(Input)
-            Slider:Set(Calculate(Input))
-        end
-
-        AttachDrag(Items.Hit, {
-            OnGrab = function(Input)
-                Slider.Sliding = true
-                Apply(Input)
-            end,
-            OnMove = Apply,
-            OnRelease = function()
-                Slider.Sliding = false
-            end
-        })
-
-        Slider:Set(Slider.Default, true)
-
-        if Slider.Flag then
-            Library.SetFlags[Slider.Flag] = function(Value)
-                Slider:Set(Value)
-            end
-        end
-
-        return setmetatable(Slider, Library)
-    end
-
-    Library.RangeSlider = function(Self, Params)
-        Params = Params or { }
-
-        local Section = Self
-
-        local Slider = {
-            Name = Params.Name or "Range",
-            Min = Params.Min or 0,
-            Max = Params.Max or 100,
-            Default = Params.Default,
-            Decimals = Params.Decimals or 1,
-            Suffix = Params.Suffix or "",
-            Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
-            Value = { 0, 0 },
-            Grabbing = nil
-        }
-
-        Slider.MinGap = Params.MinGap or Slider.Decimals
-        Slider.Default = Slider.Default or { Slider.Min, Slider.Max }
-
-        local Items = BuildSliderRow(Section, Slider.Name)
-        local TrackW = Items.TrackWidth
-
-        Slider.Items = Items
-        Items.MinKnob = MakeKnob(Items.Track.Instance)
-        Items.MaxKnob = MakeKnob(Items.Track.Instance)
-
-        local function Normalize(Value)
-            local Span = Slider.Max - Slider.Min
-            return Span == 0 and 0 or (Value - Slider.Min) / Span
-        end
-
-        function Slider:Set(MinValue, MaxValue, Instant)
-            if type(MinValue) == "table" then
-                MinValue, MaxValue = MinValue[1], MinValue[2]
-            end
-
-            MinValue = math.clamp(MinValue or Slider.Min, Slider.Min, Slider.Max)
-            MaxValue = math.clamp(MaxValue or Slider.Max, Slider.Min, Slider.Max)
-
-            MinValue = Library:Round(MinValue, Slider.Decimals)
-            MaxValue = Library:Round(MaxValue, Slider.Decimals)
-
-            if MinValue > MaxValue then
-                MinValue, MaxValue = MaxValue, MinValue
-            end
-
-            Slider.Value = { MinValue, MaxValue }
-
-            if Slider.Flag then
-                Library.Flags[Slider.Flag] = Slider.Value
-            end
-
-            local MinF = Normalize(MinValue)
-            local MaxF = Normalize(MaxValue)
-            local Info = Instant and TweenInfo.new(0) or SlideInfo
-
-            Library:Tween({
-                Position = UDim2.fromOffset(MinF * TrackW, 0),
-                Size = UDim2.fromOffset((MaxF - MinF) * TrackW, 10)
-            }, Info, Items.Fill.Instance)
-
-            Library:Tween({ Position = UDim2.new(MinF, 0, 0.5, 0) }, Info, Items.MinKnob.Instance)
-            Library:Tween({ Position = UDim2.new(MaxF, 0, 0.5, 0) }, Info, Items.MaxKnob.Instance)
-
-            local Text = tostring(MinValue) .. Slider.Suffix
-            Text = Text .. " - " .. tostring(MaxValue) .. Slider.Suffix
-
-            Items.Value.Instance.Text = Text
-            Library:SafeCall(Slider.Callback, Slider.Value)
-        end
-
-        function Slider:Get()
-            return Slider.Value
-        end
-
-        local function Apply(Input)
-            local Point = AxisFraction(Input, Items.Track.Instance, "X")
-            local Value = Slider.Min + (Slider.Max - Slider.Min) * Point
-
-            if Slider.Grabbing == "Min" then
-                Slider:Set(math.min(Value, Slider.Value[2] - Slider.MinGap), Slider.Value[2])
-            else
-                Slider:Set(Slider.Value[1], math.max(Value, Slider.Value[1] + Slider.MinGap))
-            end
-        end
-
-        AttachDrag(Items.Hit, {
-            OnGrab = function(Input)
-                local Point = AxisFraction(Input, Items.Track.Instance, "X")
-                local MinF = Normalize(Slider.Value[1])
-                local MaxF = Normalize(Slider.Value[2])
-
-                Slider.Grabbing = math.abs(Point - MinF) <= math.abs(Point - MaxF) and "Min" or "Max"
-                Apply(Input)
-            end,
-            OnMove = Apply,
-            OnRelease = function()
-                Slider.Grabbing = nil
-            end
-        })
-
-        Slider:Set(Slider.Default[1], Slider.Default[2], true)
-
-        if Slider.Flag then
-            Library.SetFlags[Slider.Flag] = function(Value)
-                Slider:Set(Value)
-            end
-        end
-
-        return setmetatable(Slider, Library)
-    end
-
-    local function MakeFieldRow(Section, Name, SearchName)
-        local Row = Section:AddRow(54, SearchName or Name)
-        local Items = { Row = Row }
-
-        Items.Label = MakeText({
-            Parent = Row.Instance,
-            Text = Name,
-            TextSize = 15,
-            Pos = UDim2.fromOffset(15, 4),
-            Size = UDim2.fromOffset(Section.Width - 30, 18),
-            Color = "DimText",
-            Truncate = true,
-            Z = 5
-        })
-
-        Items.Box = MakeFrame({
-            Parent = Row.Instance,
-            Pos = UDim2.fromOffset(15, 24),
-            Size = UDim2.fromOffset(Section.Width - 30, 30),
-            Color = "Element",
-            Round = 6,
-            Clip = true,
-            Z = 5
-        })
-
-        return Items
-    end
-
-    local function MakeSweep(Parent, Z)
-        local Sweep = MakeFrame({
-            Parent = Parent,
-            Anchor = Vector2.new(0.5, 0.5),
-            Pos = UDim2.new(0.5, 0, 0.5, 0),
-            Size = UDim2.new(0, 0, 1, 0),
-            Color = "Accent",
-            Round = 6,
-            Z = Z
-        })
-
-        Sweep.Instance.BackgroundTransparency = 1
-        Library:StampResting(Sweep.Instance, "BackgroundTransparency", 1)
-
-        return Sweep
-    end
-
-    local function PlaySweep(Sweep)
-        local In = TweenInfo.new(0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-        local Out = TweenInfo.new(0.32, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-
-        Sweep.Size = UDim2.new(0, 0, 1, 0)
-        Sweep.BackgroundTransparency = 1
-
-        Library:Tween({
-            Size = UDim2.new(1, 0, 1, 0),
-            BackgroundTransparency = 0.15
-        }, In, Sweep)
-
-        task.delay(0.17, function()
-            Library:Tween({
-                Size = UDim2.new(0, 0, 1, 0),
-                BackgroundTransparency = 1
-            }, Out, Sweep)
-        end)
-    end
-
-    local function HoverSwap(Frame)
-        Frame:OnHover(function()
-            Frame:Tween({ BackgroundColor3 = Library.Theme.Hover })
-        end, function()
-            Frame:Tween({ BackgroundColor3 = Library.Theme.Element })
-        end)
-    end
-
-    Library.Dropdown = function(Self, Params)
-        Params = Params or { }
-
-        local Section = Self
-
-        local Dropdown = {
-            Name = Params.Name or "Dropdown",
-            Options = Params.Items or Params.Options or { },
-            Default = Params.Default,
-            Multi = Params.Multi or false,
-            Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
-            Value = nil,
-            Items = { }
-        }
-
-        if Dropdown.Multi then
-            Dropdown.Value = { }
-        end
-
-        local Items = MakeFieldRow(Section, Dropdown.Name)
-
-        Items.Selected = MakeText({
-            Parent = Items.Box.Instance,
-            Text = "None",
-            TextSize = 15,
-            Pos = UDim2.fromOffset(11, 0),
-            Size = UDim2.new(1, -34, 1, 0),
-            Color = "Text",
-            Truncate = true,
-            Z = 6
-        })
-
-        Items.Arrow = MakeImage({
-            Parent = Items.Box.Instance,
-            Icon = "chevron-down",
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -10, 0.5, 0),
-            Size = UDim2.fromOffset(14, 14),
-            Color = "DimText",
-            Z = 6
-        })
-
-        Items.Hit = MakeButton({
-            Parent = Items.Box.Instance,
-            Z = 7
-        })
-
-        Dropdown.Items = Items
-
-        local Popup = MakeOptionPopup(function()
-            return Items.Box.Instance
-        end)
-
-        Popup.OnState = function(Open)
-            Items.Arrow:Tween({ Rotation = Open and 180 or 0 })
-        end
-
-        Dropdown.Popup = Popup
-
-        local function Report()
-            if Dropdown.Flag then
-                Library.Flags[Dropdown.Flag] = Dropdown.Value
-            end
-
-            if Dropdown.Multi then
-                Items.Selected.Instance.Text = #Dropdown.Value > 0
-                and table.concat(Dropdown.Value, ", ")
-                or "None"
-            else
-                Items.Selected.Instance.Text = Dropdown.Value ~= nil
-                and tostring(Dropdown.Value)
-                or "None"
-            end
-
-            Library:SafeCall(Dropdown.Callback, Dropdown.Value)
-        end
-
-        Popup.OnPick = function(Data)
-            if Dropdown.Multi then
-                local Index = table.find(Dropdown.Value, Data.Name)
-
-                if Index then
-                    table.remove(Dropdown.Value, Index)
-                    Data:Set(false)
-                else
-                    table.insert(Dropdown.Value, Data.Name)
-                    Data:Set(true)
-                end
-            else
-                Dropdown.Value = Data.Name
-
-                for _, Other in Popup.Order do
-                    Other:Set(Other == Data)
-                end
-            end
-
-            Report()
-        end
-
-        function Dropdown:Refresh(List)
-            Popup:Clear()
-            Dropdown.Options = List
-
-            for _, Option in List do
-                Popup:AddRow(tostring(Option))
-            end
-        end
-
-        function Dropdown:Set(Value)
-            if Dropdown.Multi then
-                if type(Value) ~= "table" then return end
-
-                Dropdown.Value = Value
-
-                for _, Data in Popup.Order do
-                    Data:Set(table.find(Value, Data.Name) ~= nil, true)
-                end
-            else
-                local Found = false
-
-                for _, Data in Popup.Order do
-                    if Data.Name == Value then Found = true end
-                end
-
-                if not Found then return end
-
-                Dropdown.Value = Value
-
-                for _, Data in Popup.Order do
-                    Data:Set(Data.Name == Value, true)
-                end
-            end
-
-            Report()
-        end
-
-        function Dropdown:Get()
-            return Dropdown.Value
-        end
-
-        Items.Hit:Connect("MouseButton1Down", function()
-            Popup:SetOpen(not Popup.IsOpen)
-        end)
-
-        HoverSwap(Items.Box)
-
-        for _, Option in Dropdown.Options do
-            Popup:AddRow(tostring(Option))
-        end
-
-        if Dropdown.Default ~= nil then
-            Dropdown:Set(Dropdown.Default)
-        end
-
-        if Dropdown.Flag then
-            Library.SetFlags[Dropdown.Flag] = function(Value)
-                Dropdown:Set(Value)
-            end
-        end
-
-        return setmetatable(Dropdown, Library)
-    end
-
-    Library.Button = function(Self, Params)
-        Params = Params or { }
-
-        local Section = Self
-
-        local Button = {
-            Name = Params.Name or "Button",
-            Callback = Params.Callback or function() end,
-            Items = { }
-        }
-
-        local Row = Section:AddRow(36, Button.Name)
-        local Items = { Row = Row }
-
-        Items.Frame = MakeFrame({
-            Parent = Row.Instance,
-            Pos = UDim2.fromOffset(15, 3),
-            Size = UDim2.fromOffset(Section.Width - 30, 30),
-            Color = "Element",
-            Round = 6,
-            Clip = true,
-            Z = 5
-        })
-
-        Items.Sweep = MakeSweep(Items.Frame.Instance, 6)
-
-        Items.Label = MakeText({
-            Parent = Items.Frame.Instance,
-            Text = Button.Name,
-            TextSize = 15,
-            Size = UDim2.new(1, 0, 1, 0),
-            Color = "Text",
-            Align = Enum.TextXAlignment.Center,
-            Truncate = true,
-            Z = 7
-        })
-
-        Items.Hit = MakeButton({
-            Parent = Items.Frame.Instance,
-            Z = 8
-        })
-
-        Button.Items = Items
-        Button.StatusIcons = { }
-        local StatusWidth = 0
-        function Button:StatusIcon(Config)
-            Config = NormalizeStatus(Config, false)
-            local Badge = BuildStatusIcon(Items.Frame.Instance, -10 - StatusWidth, Config, self, false)
-            StatusWidth += 28
-            Items.Label.Instance.Size = UDim2.new(1, -StatusWidth - 10, 1, 0)
-            table.insert(self.StatusIcons, Badge)
-            return Badge
-        end
-        if Params.StatusIcon ~= nil then Button:StatusIcon(Params.StatusIcon) end
-        HoverSwap(Items.Frame)
-
-        function Button:Press()
-            PlaySweep(Items.Sweep.Instance)
-            Library:SafeCall(Button.Callback)
-        end
-
-        function Button:SetText(Text)
-            Items.Label.Instance.Text = tostring(Text)
-        end
-
-        Items.Hit:Connect("MouseButton1Down", function()
-            Button:Press()
-        end)
-
-        return setmetatable(Button, Library)
-    end
-
-    Library.Textbox = function(Self, Params)
-        Params = Params or { }
-
-        local Section = Self
-
-        local Textbox = {
-            Name = Params.Name or "Textbox",
-            Default = Params.Default or "",
-            Placeholder = Params.Placeholder or "...",
-            Finished = Params.Finished or false,
-            Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
-            Value = "",
-            Items = { }
-        }
-
-        local Items = MakeFieldRow(Section, Textbox.Name)
-
-        Items.Input = MakeInput({
-            Parent = Items.Box.Instance,
-            Placeholder = Textbox.Placeholder,
-            Pos = UDim2.fromOffset(11, 0),
-            Size = UDim2.new(1, -22, 1, 0),
-            TextSize = 15,
-            Z = 6
-        })
-
-        Textbox.Items = Items
-
-        function Textbox:Set(Value)
-            Textbox.Value = tostring(Value)
-            Items.Input.Instance.Text = Textbox.Value
-
-            if Textbox.Flag then
-                Library.Flags[Textbox.Flag] = Textbox.Value
-            end
-
-            Library:SafeCall(Textbox.Callback, Textbox.Value)
-        end
-
-        function Textbox:Get()
-            return Textbox.Value
-        end
-
-        if Textbox.Finished then
-            Items.Input:Connect("FocusLost", function(Enter)
-                if Enter then
-                    Textbox:Set(Items.Input.Instance.Text)
-                end
-            end)
-        else
-            Library:Connect(Items.Input.Instance:GetPropertyChangedSignal("Text"), function()
-                Textbox:Set(Items.Input.Instance.Text)
-            end)
-        end
-
-        if Textbox.Default ~= "" then
-            Textbox:Set(Textbox.Default)
-        end
-
-        if Textbox.Flag then
-            Library.SetFlags[Textbox.Flag] = function(Value)
-                Textbox:Set(Value)
-            end
-        end
-
-        return setmetatable(Textbox, Library)
-    end
-
-    Library.Keybind = function(Self, Params)
-        Params = Params or { }
-
-        local Section = Self
-
-        local Keybind = {
-            Name = Params.Name or "Keybind",
-            LinkedToggle = Params.Toggle,
-            Active = Params.Active == true,
-            ShowInList = Params.ShowInList ~= false,
-            Key = Params.Default,
-            RespectProcessed = Params.RespectProcessed == true,
-            Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
-            Picking = false,
-            IsOpen = false,
-            Debounce = false,
-            Items = { }
-        }
-
-        local Row = Section:AddRow(32, Keybind.Name)
-        local Items = { Row = Row }
-
-        Items.Label = MakeText({
-            Parent = Row.Instance,
-            Text = Keybind.Name,
-            TextSize = 15,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 14, 0.5, 0),
-            Size = UDim2.fromOffset(Section.Width - 60, 20),
-            Color = "Text",
-            Truncate = true,
-            Z = 5
-        })
-
-        Items.Icon = MakeImage({
-            Parent = Row.Instance,
-            Icon = "command",
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -16, 0.5, 0),
-            Size = UDim2.fromOffset(16, 16),
-            Color = "DimText",
-            Z = 6
-        })
-
-        Items.Hit = MakeButton({
-            Parent = Row.Instance,
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -8, 0.5, 0),
-            Size = UDim2.fromOffset(30, 26),
-            Z = 8
-        })
-
-        Items.Hit:OnHover(function()
-            Items.Icon:Tween({ ImageColor3 = Library.Theme.Text })
-        end, function()
-            Items.Icon:Tween({ ImageColor3 = Library.Theme.DimText })
-        end)
-
-        Keybind.Items = Items
-        Keybind.SourceInstance = Row.Instance
-
-        local PanelW = 170
-
-        local Panel = MakeFrame({
-            Parent = Library.UnusedHolder.Instance,
-            Size = UDim2.fromOffset(PanelW, 72),
-            Color = "Section",
-            Round = 8,
-            Z = 40
-        })
-
-        Panel.Instance.Visible = false
-
-        MakeText({
-            Parent = Panel.Instance,
-            Text = Keybind.Name,
-            TextSize = 12,
-            Pos = UDim2.fromOffset(11, 8),
-            Size = UDim2.fromOffset(PanelW - 22, 14),
-            Color = "DimText",
-            Truncate = true,
-            Z = 41
-        })
-
-        local KeyBox = MakeFrame({
-            Parent = Panel.Instance,
-            Pos = UDim2.fromOffset(9, 32),
-            Size = UDim2.fromOffset(PanelW - 18, 30),
-            Color = "Light",
-            Round = 5,
-            Clip = true,
-            Z = 41
-        })
-
-        local PanelKey = MakeText({
-            Parent = KeyBox.Instance,
-            Text = "None",
-            TextSize = 13,
-            Size = UDim2.new(1, 0, 1, 0),
-            Color = "Text",
-            Align = Enum.TextXAlignment.Center,
-            Truncate = true,
-            Z = 42
-        })
-
-        local KeyHit = MakeButton({
-            Parent = KeyBox.Instance,
-            Z = 43
-        })
-
-        function Keybind:Set(Key)
-            Keybind.Key = Key
-            PanelKey.Instance.Text = KeyName(Key)
-            Keybind.Picking = false
-
-            if Keybind.Flag then
-                Library.Flags[Keybind.Flag] = Key and tostring(Key) or "None"
-            end
-            Library:RefreshKeybinds()
-        end
-
-        -- For standalone callbacks whose enabled state is managed externally.
-        function Keybind:SetActive(Bool)
-            Keybind.Active = Bool == true
-            Library:RefreshKeybinds()
-        end
-
-        function Keybind:Get()
-            return Keybind.Key
-        end
-
-        AttachPopup({
-            Popup = Keybind,
-            Frame = Panel,
-            Level = 40,
-            GetAnchor = function()
-                return Items.Hit.Instance
-            end,
-            Place = function(Off)
-                local Anchor = Items.Icon.Instance
-                local PScale = Library:GetScreenScale()
-                local Right = Anchor.AbsolutePosition.X + Anchor.AbsoluteSize.X
-                local PX = Right / PScale + 8 + (Off or 0)
-                local PY = (Anchor.AbsolutePosition.Y + GuiInset) / PScale - 4
-
-                return UDim2.fromOffset(PX, PY)
-            end,
-            From = -6,
-            To = 2,
-            Retreat = RetreatLeft
-        })
-
-        Items.Hit:Connect("MouseButton1Down", function()
-            Keybind:SetOpen(not Keybind.IsOpen)
-        end)
-
-        KeyHit:Connect("MouseButton1Click", function()
-            CaptureKey(Keybind, PanelKey.Instance, function(Key)
-                Keybind:Set(Key)
-            end)
-        end)
-
-        Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-            if Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
-                if Processed and (Keybind.RespectProcessed or Input.UserInputType ~= Enum.UserInputType.Keyboard) then return end
-                if UserInputService:GetFocusedTextBox() then return end
-            if not KeyMatches(Input, Keybind.Key) then return end
-
-            Library:SafeCall(Keybind.Callback, Keybind.Key)
-        end)
-
-        table.insert(Library.KeybindSources, Keybind)
-        Keybind:Set(Keybind.Key)
-
-        if Keybind.Flag then
-            Library.SetFlags[Keybind.Flag] = function(Value)
-                Keybind:Set(ParseKey(Value))
-            end
-        end
-
-        return setmetatable(Keybind, Library)
-    end
-
-    Library.Colorpicker = function(Self, Params)
-        Params = Params or { }
-
-        local Section = Self
-
-        local Colorpicker = {
-            Name = Params.Name or "Color",
-            Default = Params.Default or Library.Theme.Accent,
-            Transparency = Params.Transparency or 0,
-            Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
-            Color = Params.Default or Library.Theme.Accent,
-            Items = { }
-        }
-
-        local Row = Section:AddRow(32, Colorpicker.Name)
-        local Items = { Row = Row }
-
-        Items.Label = MakeText({
-            Parent = Row.Instance,
-            Text = Colorpicker.Name,
-            TextSize = 15,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 14, 0.5, 0),
-            Size = UDim2.fromOffset(Section.Width - 60, 20),
-            Color = "Text",
-            Truncate = true,
-            Z = 5
-        })
-
-        Items.Swatch = MakeSwatch(Row.Instance, -13, Colorpicker.Default, 5)
-        Colorpicker.Items = Items
-
-        local Picker = MakeColorPopup(function()
-            return Items.Swatch.Halo.Instance
-        end, Colorpicker.Name, Colorpicker.Default, Colorpicker.Transparency, function(Color, Alpha)
-            Colorpicker.Color = Color
-            Colorpicker.Transparency = Alpha
-            Items.Swatch:SetColor(Color, Alpha)
-
-            if Colorpicker.Flag then
-                Library.Flags[Colorpicker.Flag] = {
-                    __color = Color:ToHex(),
-                    __alpha = Alpha
-                }
-            end
-
-            Library:SafeCall(Colorpicker.Callback, Color, Alpha)
-        end)
-
-        Colorpicker.Picker = Picker
-
-        function Colorpicker:Set(Color, Alpha)
-            Picker:Set(Color, Alpha)
-        end
-
-        function Colorpicker:Get()
-            return Colorpicker.Color, Colorpicker.Transparency
-        end
-
-        Items.Swatch.Hit:Connect("MouseButton1Down", function()
-            Picker:SetOpen(not Picker.IsOpen)
-        end)
-
-        if Colorpicker.Flag then
-            Library.SetFlags[Colorpicker.Flag] = function(Color, Alpha)
-                Picker:Set(Color, Alpha)
-            end
-        end
-
-        return setmetatable(Colorpicker, Library)
-    end
-
-    Library.Label = function(Self, Params)
-        Params = Params or { }
-
-        local Section = Self
-
-        local Label = {
-            Name = Params.Name or "Label",
-            Items = { }
-        }
-
-        local Row = Section:AddRow(24, Label.Name)
-
-        Label.Items.Text = MakeText({
-            Parent = Row.Instance,
-            Text = Label.Name,
-            TextSize = 15,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 14, 0.5, 0),
-            Size = UDim2.fromOffset(Section.Width - 28, 20),
-            Color = "DimText",
-            Truncate = true,
-            Z = 5
-        })
-
-        function Label:Set(Text)
-            Label.Items.Text.Instance.Text = tostring(Text)
-        end
-
-        return setmetatable(Label, Library)
-    end
-
-    Library.Paragraph = function(Self, Params)
-        Params = Params or { }
-
-        local Section = Self
-
-        local Paragraph = {
-            Title = Params.Title or Params.Name or "Paragraph",
-            Content = Params.Content or "",
-            Items = { }
-        }
-
-        local Width = Section.Width - 28
-        local TitleBounds = MeasureText(Paragraph.Title, 15, Width, UiFont)
-        local BodyBounds = MeasureText(Paragraph.Content, 14, Width, UiFont)
-        local Total = TitleBounds.Y + BodyBounds.Y + 16
-
-        local Row = Section:AddRow(Total, Paragraph.Title .. " " .. Paragraph.Content)
-
-        local function Block(Text, TextSize, Y, Height, Color)
-            local Item = MakeText({
-                Parent = Row.Instance,
-                Text = Text,
-                TextSize = TextSize,
-                Pos = UDim2.fromOffset(14, Y),
-                Size = UDim2.fromOffset(Width, Height),
-                Color = Color,
-                Wrap = true,
-                Z = 5
-            })
-
-            Item.Instance.TextYAlignment = Enum.TextYAlignment.Top
-            return Item
-        end
-
-        Paragraph.Items.Title = Block(Paragraph.Title, 15, 6, TitleBounds.Y, "Text")
-        Paragraph.Items.Body = Block(Paragraph.Content, 14, TitleBounds.Y + 8, BodyBounds.Y, "DimText")
-
-        function Paragraph:SetTitle(Text)
-            Paragraph.Items.Title.Instance.Text = tostring(Text)
-        end
-
-        function Paragraph:SetContent(Text)
-            Paragraph.Items.Body.Instance.Text = tostring(Text)
-        end
-
-        return setmetatable(Paragraph, Library)
-    end
-
-    Library.ThemeConfig = function(Self, Params)
-        Params = Params or { }
-
-        local SubTab = Self
-        local Window = SubTab.Window
-        local Page = SubTab.Items.Page
-        local ContentH = Window.ContentH
-        local ColW = Window.ColW
-        local Col2X = Window.Col2X
-
-        SubTab.CustomHeight = math.max(ContentH, 410)
-        SubTab.Tab:ReflowContent()
-        SubTab.Columns[1].Scroll.Instance.Visible = false
-        SubTab.Columns[2].Scroll.Instance.Visible = false
-
-        local Config = {
-            Rows = { },
-            Selected = nil,
-            IntroToken = 0,
-            Items = { }
-        }
-
-        local Items = Config.Items
-
-        local function ConfigPath(Name)
-            return Library.ConfigFolder .. "/" .. Name .. ".json"
-        end
-
-        Items.CreateBox = MakeFrame({
-            Parent = Page.Instance,
-            Pos = UDim2.fromOffset(0, 0),
-            Size = UDim2.fromOffset(ColW, 40),
-            Z = 3
-        })
-
-        Items.NameBox = MakeFrame({
-            Parent = Items.CreateBox.Instance,
-            Size = UDim2.fromOffset(ColW - 94, 40),
-            Color = "Element",
-            Round = 6,
-            Clip = true,
-            Z = 4
-        })
-
-        MakeImage({
-            Parent = Items.NameBox.Instance,
-            Icon = "pencil",
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 12, 0.5, 0),
-            Size = UDim2.fromOffset(14, 14),
-            Color = "DimText",
-            Z = 5
-        })
-
-        Items.NameInput = MakeInput({
-            Parent = Items.NameBox.Instance,
-            Placeholder = "config name",
-            Pos = UDim2.fromOffset(34, 0),
-            Size = UDim2.new(1, -44, 1, 0),
-            TextSize = 15,
-            Z = 5
-        })
-
-        Items.Create = MakeFrame({
-            Parent = Items.CreateBox.Instance,
-            Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, 0, 0, 0),
-            Size = UDim2.fromOffset(84, 40),
-            Color = "Element",
-            Round = 6,
-            Clip = true,
-            Z = 4
-        })
-
-        HoverSwap(Items.Create)
-        Items.CreateSweep = MakeSweep(Items.Create.Instance, 5)
-
-        MakeText({
-            Parent = Items.Create.Instance,
-            Text = "Create",
-            TextSize = 15,
-            Size = UDim2.new(1, 0, 1, 0),
-            Color = "Text",
-            Align = Enum.TextXAlignment.Center,
-            Z = 6
-        })
-
-        Items.CreateHit = MakeButton({
-            Parent = Items.Create.Instance,
-            Z = 7
-        })
-
-        Items.ListHolder = MakeFrame({
-            Parent = Page.Instance,
-            Pos = UDim2.fromOffset(0, 52),
-            Size = UDim2.fromOffset(ColW, ContentH - 52),
-            Z = 3
-        })
-
-        Items.List = Library:Create("ScrollingFrame", {
-            Parent = Items.ListHolder.Instance,
-            BackgroundTransparency = 1,
-            ScrollBarThickness = 0,
-            ScrollBarImageTransparency = 1,
-            Selectable = false,
-            Active = true,
-            Size = UDim2.new(1, 0, 1, 0),
-            CanvasSize = UDim2.fromOffset(0, 0),
-            ZIndex = 3,
-            BorderSizePixel = 0
-        })
-
-        Library:Create("UIListLayout", {
-            Parent = Items.List.Instance,
-            SortOrder = Enum.SortOrder.LayoutOrder,
-            Padding = UDim.new(0, 8)
-        })
-
-        Items.InfoPanel = MakeFrame({
-            Parent = Page.Instance,
-            Pos = UDim2.fromOffset(Col2X, 0),
-            Size = UDim2.fromOffset(ColW, 204),
-            Color = "Section",
-            Round = 10,
-            Z = 3
-        })
-
-        MakeText({
-            Parent = Items.InfoPanel.Instance,
-            Text = "Config info",
-            TextSize = 15,
-            Pos = UDim2.fromOffset(14, 12),
-            Size = UDim2.fromOffset(ColW - 28, 20),
-            Color = "Text",
-            Z = 4
-        })
-
-        local InfoRows = { }
-
-        local function InfoRow(Index, Icon, Label)
-            local Y = 44 + (Index - 1) * 32
-
-            MakeImage({
-                Parent = Items.InfoPanel.Instance,
-                Icon = Icon,
-                Pos = UDim2.fromOffset(14, Y + 3),
-                Size = UDim2.fromOffset(14, 14),
-                Color = "DimIcon",
-                Z = 4
-            })
-
-            MakeText({
-                Parent = Items.InfoPanel.Instance,
-                Text = Label,
-                TextSize = 15,
-                Pos = UDim2.fromOffset(36, Y),
-                Size = UDim2.fromOffset(ColW - 170, 20),
-                Color = "DimText",
-                Z = 4
-            })
-
-            local Value = MakeText({
-                Parent = Items.InfoPanel.Instance,
-                Text = "-",
-                TextSize = 15,
-                Anchor = Vector2.new(1, 0),
-                Pos = UDim2.new(1, -14, 0, Y),
-                Size = UDim2.fromOffset(150, 20),
-                Color = "Text",
-                Align = Enum.TextXAlignment.Right,
-                Truncate = true,
-                Z = 4
-            })
-
-            if Index < 5 then
-                MakeFrame({
-                    Parent = Items.InfoPanel.Instance,
-                    Pos = UDim2.fromOffset(14, Y + 27),
-                    Size = UDim2.fromOffset(ColW - 28, 1),
-                    Color = "Element",
-                    Z = 4
-                })
-            end
-
-            return Value
-        end
-
-        InfoRows.Version = InfoRow(1, "layers", "Config version")
-        InfoRows.Compatible = InfoRow(2, "link", "Compatibility")
-        InfoRows.Created = InfoRow(3, "clock", "Created")
-        InfoRows.Creator = InfoRow(4, "user", "Creator")
-        InfoRows.Elements = InfoRow(5, "box", "Saved flags")
-
-        local function ShowInfo(Name)
-            if not Name then
-                for _, Value in InfoRows do
-                    Value.Instance.Text = "-"
-                end
-
-                return
-            end
-
-            local Data = { }
-
-            pcall(function()
-                Data = HttpService:JSONDecode(readfile(ConfigPath(Name)))
-            end)
-
-            local Count = 0
-
-            for Key in Data do
-                if string.sub(Key, 1, 2) ~= "__" then
-                    Count += 1
-                end
-            end
-
-            local Same = Data.__version == Library.Version
-
-            InfoRows.Version.Instance.Text = Data.__version or "Unknown"
-            InfoRows.Compatible.Instance.Text = Same and "Compatible" or "Outdated"
-            InfoRows.Created.Instance.Text = Data.__created or "Unknown"
-            InfoRows.Creator.Instance.Text = Data.__creator or "Unknown"
-            InfoRows.Elements.Instance.Text = tostring(Count) .. " flags"
-        end
-
-        Items.ThemePanel = MakeFrame({
-            Parent = Page.Instance,
-            Pos = UDim2.fromOffset(Col2X, 216),
-            Size = UDim2.fromOffset(ColW, 194),
-            Color = "Section",
-            Round = 10,
-            Z = 3
-        })
-
-        MakeText({
-            Parent = Items.ThemePanel.Instance,
-            Text = "Theme",
-            TextSize = 15,
-            Pos = UDim2.fromOffset(14, 8),
-            Size = UDim2.fromOffset(ColW - 28, 20),
-            Color = "Text",
-            Z = 4
-        })
-
-        local RefreshThemeUI
-        local PresetDots = { }
-
-        local function SelectPreset(Target)
-            for _, Dot in PresetDots do
-                Library:Tween({ Thickness = Dot == Target and 2 or 0 }, nil, Dot.Ring.Instance)
-            end
-        end
-
-        MakeText({
-            Parent = Items.ThemePanel.Instance,
-            Text = "Presets",
-            TextSize = 15,
-            Pos = UDim2.fromOffset(14, 34),
-            Size = UDim2.fromOffset(100, 20),
-            Color = "DimText",
-            Z = 4
-        })
-
-        for Index, Preset in Library.ThemePresets do
-            local Dot = MakeFrame({
-                Parent = Items.ThemePanel.Instance,
-                Anchor = Vector2.new(1, 0),
-                Pos = UDim2.new(1, -14 - (#Library.ThemePresets - Index) * 28, 0, 35),
-                Size = UDim2.fromOffset(18, 18),
-                Raw = Preset.Swatch or Preset.Accent,
-                Round = 20,
-                Z = 4
-            })
-
-            Dot.Ring = Library:Create("UIStroke", {
-                Parent = Dot.Instance,
-                Color = Color3.new(1, 1, 1),
-                Thickness = 0
-            })
-
-            local Hit = MakeButton({
-                Parent = Dot.Instance,
-                Z = 5
-            })
-
-            Hit:Connect("MouseButton1Down", function()
-                Library:SetTheme(Preset)
-                SelectPreset(Dot)
-
-                if RefreshThemeUI then
-                    RefreshThemeUI()
-                end
-            end)
-
-            table.insert(PresetDots, Dot)
-        end
-
-        PresetDots[1].Ring.Instance.Thickness = 2
-
-        local ThemeCells = {
-            { "Background", "Background" },
-            { "Section", "Sections" },
-            { "Element", "Elements" },
-            { "Light", "Boxes" },
-            { "Text", "Text" },
-            { "DimText", "Dim text" }
-        }
-
-        local ThemeCellList = { }
-        local CellW = math.floor((ColW - 42) / 2)
-
-        for Index, Entry in ThemeCells do
-            local Key = Entry[1]
-            local CellX = 14 + ((Index - 1) % 2) * (CellW + 14)
-            local CellY = 66 + math.floor((Index - 1) / 2) * 30
-
-            MakeText({
-                Parent = Items.ThemePanel.Instance,
-                Text = Entry[2],
-                TextSize = 15,
-                Pos = UDim2.fromOffset(CellX, CellY),
-                Size = UDim2.fromOffset(CellW - 28, 20),
-                Color = "DimText",
-                Truncate = true,
-                Z = 4
-            })
-
-            local Swatch = MakeSwatch(Items.ThemePanel.Instance, 0, Library.Theme[Key], 4)
-
-            Swatch.Halo.Instance.AnchorPoint = Vector2.new(0, 0)
-            Swatch.Halo.Instance.Position = UDim2.fromOffset(CellX + CellW - 22, CellY - 1)
-
-            local CellPicker = MakeColorPopup(function()
-                return Swatch.Halo.Instance
-            end, Entry[2], Library.Theme[Key], 0, function(Color)
-                Swatch:SetColor(Color)
-                Library:SetThemeColor(Key, Color)
-            end)
-
-            Swatch.Hit:Connect("MouseButton1Down", function()
-                CellPicker:SetOpen(not CellPicker.IsOpen)
-            end)
-
-            table.insert(ThemeCellList, {
-                Key = Key,
-                Swatch = Swatch,
-                Picker = CellPicker
-            })
-        end
-
-        MakeText({
-            Parent = Items.ThemePanel.Instance,
-            Text = "Accent",
-            TextSize = 15,
-            Pos = UDim2.fromOffset(14, 160),
-            Size = UDim2.fromOffset(ColW - 60, 20),
-            Color = "DimText",
-            Truncate = true,
-            Z = 4
-        })
-
-        Items.Swatch = MakeSwatch(Items.ThemePanel.Instance, -14, Library.Theme.Accent, 4)
-        Items.Swatch.Halo.Instance.AnchorPoint = Vector2.new(1, 0.5)
-        Items.Swatch.Halo.Instance.Position = UDim2.new(1, -14, 0, 170)
-
-        local Picker = MakeColorPopup(function()
-            return Items.Swatch.Halo.Instance
-        end, "Accent", Library.Theme.Accent, 0, function(Color)
-            Items.Swatch:SetColor(Color)
-            Library:SetAccent(Color)
-        end)
-
-        Items.Swatch.Hit:Connect("MouseButton1Down", function()
-            Picker:SetOpen(not Picker.IsOpen)
-        end)
-
-        RefreshThemeUI = function()
-            Items.Swatch:SetColor(Library.Theme.Accent)
-            Picker:Set(Library.Theme.Accent, 0, true)
-
-            for _, Cell in ThemeCellList do
-                Cell.Swatch:SetColor(Library.Theme[Cell.Key])
-                Cell.Picker:Set(Library.Theme[Cell.Key], 0, true)
-            end
-        end
-
-        local RefreshList
-
-        local function AddRow(Index, Name)
-            local Slot = MakeFrame({
-                Parent = Items.List.Instance,
-                Size = UDim2.fromOffset(ColW, 44),
-                Clip = true,
-                Z = 4
-            })
-
-            Slot.Instance.LayoutOrder = Index
-
-            local Row = MakeFrame({
-                Parent = Slot.Instance,
-                Size = UDim2.fromOffset(ColW, 44),
-                Color = "Section",
-                Round = 8,
-                Z = 4
-            })
-
-            local Bar = MakeFrame({
-                Parent = Row.Instance,
-                Anchor = Vector2.new(0, 0.5),
-                Pos = UDim2.new(0, 0, 0.5, 0),
-                Size = UDim2.fromOffset(3, 0),
-                Color = "Accent",
-                Round = 4,
-                Z = 6
-            })
-
-            local BarShadow = MakeAccentShadow(
-                Bar.Instance,
-                UDim2.fromOffset(3, 15),
-                UDim.new(0, 10),
-                0
-            )
-
-            if BarShadow then
-                SetRest(BarShadow, "Transparency", 1)
-            end
-
-            local Label = MakeText({
-                Parent = Row.Instance,
-                Text = Name,
-                TextSize = 15,
-                Anchor = Vector2.new(0, 0.5),
-                Pos = UDim2.new(0, 15, 0.5, 0),
-                Size = UDim2.fromOffset(ColW - 130, 20),
-                Color = "DimText",
-                Truncate = true,
-                Z = 5
-            })
-
-            local Data = {
-                Name = Name,
-                Slot = Slot,
-                Row = Row
-            }
-
-            local function IconButton(Offset, Icon, Callback)
-                local Image = MakeImage({
-                    Parent = Row.Instance,
-                    Icon = Icon,
-                    Anchor = Vector2.new(1, 0.5),
-                    Pos = UDim2.new(1, Offset, 0.5, 0),
-                    Size = UDim2.fromOffset(15, 15),
-                    Color = "DimText",
-                    Z = 5
-                })
-
-                local Hit = MakeButton({
-                    Parent = Row.Instance,
-                    Anchor = Vector2.new(1, 0.5),
-                    Pos = UDim2.new(1, Offset + 7, 0.5, 0),
-                    Size = UDim2.fromOffset(28, 28),
-                    Z = 6
-                })
-
-                Hit:OnHover(function()
-                    Image:Tween({ ImageColor3 = Library.Theme.Text })
-                end, function()
-                    Image:Tween({ ImageColor3 = Library.Theme.DimText })
-                end)
-
-                Hit:Connect("MouseButton1Down", Callback)
-            end
-
-            IconButton(-66, "download", function()
-                if type(writefile) ~= "function" then return end
-
-                local Created
-
-                pcall(function()
-                    Created = HttpService:JSONDecode(readfile(ConfigPath(Name))).__created
-                end)
-
-                writefile(ConfigPath(Name), Library:GetConfig(Created))
-                ShowInfo(Name)
-
-                Library:Notification({
-                    Name = "Config saved",
-                    Description = "Current values were written into \"" .. Name .. "\".",
-                    Icon = "download"
-                })
-            end)
-
-            IconButton(-40, "share-2", function()
-                if SetClipboard then
-                    pcall(function()
-                        SetClipboard(readfile(ConfigPath(Name)))
-                    end)
-                end
-
-                Library:Notification({
-                    Name = "Config copied",
-                    Description = "\"" .. Name .. "\" was copied to your clipboard.",
-                    Icon = "share-2"
-                })
-            end)
-
-            IconButton(-14, "trash-2", function()
-                if Data.Removing then return end
-                Data.Removing = true
-
-                if delfile and isfile and isfile(ConfigPath(Name)) then
-                    delfile(ConfigPath(Name))
-                end
-
-                if Config.Selected == Name then
-                    Config.Selected = nil
-                    ShowInfo(nil)
-                end
-
-                local Index = table.find(Config.Rows, Data)
-                if Index then table.remove(Config.Rows, Index) end
-
-                local Sink = TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-
-                Library:Tween({ Size = UDim2.fromOffset(ColW, 0) }, Sink, Slot.Instance)
-                Row:FadeDescendants(false)
-
-                Library:Notification({
-                    Name = "Config deleted",
-                    Description = "\"" .. Name .. "\" was removed.",
-                    Icon = "trash-2"
-                })
-
-                task.delay(0.3, function()
-                    Slot.Instance:Destroy()
-
-                    local NewHeight = #Config.Rows * 52
-                    Items.List.Instance.CanvasSize = UDim2.fromOffset(0, math.max(NewHeight - 8, 0))
-                end)
-            end)
-
-            function Data:SetSelected(Active)
-                local Key = Active and "Text" or "DimText"
-
-                Label:ChangeItemTheme({ TextColor3 = Key })
-                Label:Tween({ TextColor3 = Library.Theme[Key] })
-                Library:Tween({ Size = UDim2.fromOffset(3, Active and 16 or 0) }, nil, Bar.Instance)
-
-                if BarShadow then
-                    Library:StampResting(BarShadow, "Transparency", Active and 0 or 1)
-                    BarShadow.Transparency = Active and 0 or 1
-                end
-            end
-
-            local Hit = MakeButton({
-                Parent = Row.Instance,
-                Size = UDim2.new(1, -96, 1, 0),
-                Z = 5
-            })
-
-            Hit:Connect("MouseButton1Down", function()
-                Config.Selected = Name
-
-                for _, Other in Config.Rows do
-                    Other:SetSelected(Other == Data)
-                end
-
-                ShowInfo(Name)
-                Library:LoadConfigFile(Name)
-
-                if RefreshThemeUI then
-                    RefreshThemeUI()
-                end
-
-                Library:Notification({
-                    Name = "Config loaded",
-                    Description = "All values were restored from \"" .. Name .. "\".",
-                    Icon = "check"
-                })
-            end)
-
-            table.insert(Config.Rows, Data)
-            return Data
-        end
-
-        RefreshList = function()
-            for _, Data in Config.Rows do
-                Data.Slot.Instance:Destroy()
-            end
-
-            Config.Rows = { }
-
-            for Index, Name in Library:ListConfigs() do
-                local Data = AddRow(Index, Name)
-                Data:SetSelected(Name == Config.Selected)
-            end
-
-            local Height = #Config.Rows * 52
-            Items.List.Instance.CanvasSize = UDim2.fromOffset(0, math.max(Height - 8, 0))
-        end
-
-        Items.CreateHit:Connect("MouseButton1Down", function()
-            if type(writefile) ~= "function" then return end
-
-            PlaySweep(Items.CreateSweep.Instance)
-
-            local Name = string.gsub(Items.NameInput.Instance.Text, "[^%w _%-]", "")
-
-            if Name == "" then
-                Library:Notification({
-                    Name = "Config name required",
-                    Description = "Type a name into the box before creating.",
-                    Icon = "triangle-alert"
-                })
-
-                return
-            end
-
-            if isfile and isfile(ConfigPath(Name)) then
-                Library:Notification({
-                    Name = "Name already used",
-                    Description = "A config called \"" .. Name .. "\" already exists.",
-                    Icon = "triangle-alert"
-                })
-
-                return
-            end
-
-            writefile(ConfigPath(Name), Library:GetConfig())
-            Items.NameInput.Instance.Text = ""
-            Config.Selected = Name
-            RefreshList()
-            ShowInfo(Name)
-
-            Library:Notification({
-                Name = "Config created",
-                Description = "\"" .. Name .. "\" now holds your current values.",
-                Icon = "plus"
-            })
-        end)
-
-        local Blocks = {
-            { Frame = Items.CreateBox, Home = UDim2.fromOffset(0, 0) },
-            { Frame = Items.ListHolder, Home = UDim2.fromOffset(0, 52) },
-            { Frame = Items.InfoPanel, Home = UDim2.fromOffset(Col2X, 0) },
-            { Frame = Items.ThemePanel, Home = UDim2.fromOffset(Col2X, 216) }
-        }
-
-        local BlockSlide = 30
-        local BlockStep = 0.06
-
-        SubTab.PageIntro = function()
-            Config.IntroToken += 1
-
-            local Token = Config.IntroToken
-            local Slide = TweenInfo.new(0.36, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-
-            for _, Block in Blocks do
-                Block.Frame:CancelFade()
-                Block.Frame.Instance.Visible = false
-                Block.Frame.Instance.Position = Block.Home + UDim2.fromOffset(BlockSlide, 0)
-            end
-
-            for Index, Block in Blocks do
-                task.delay((Index - 1) * BlockStep, function()
-                    Block.Frame.Instance.Visible = true
-
-                    if Config.IntroToken ~= Token then
-                        Block.Frame.Instance.Position = Block.Home
-                        return
-                    end
-
-                    Block.Frame:FadeDescendants(true)
-                    Library:Tween({ Position = Block.Home }, Slide, Block.Frame.Instance)
-                end)
-            end
-        end
-
-        if Window.Current == SubTab.Tab then
-            SubTab:Show(true)
-        end
-
-        SubTab.PageOutro = function()
-            Config.IntroToken += 1
-
-            local Token = Config.IntroToken
-            local Slide = TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-
-            for Index, Block in Blocks do
-                local Away = Block.Home + UDim2.fromOffset(-BlockSlide, 0)
-
-                task.delay((Index - 1) * BlockStep, function()
-                    if Config.IntroToken ~= Token then return end
-
-                    Block.Frame:FadeDescendants(false)
-                    Library:Tween({ Position = Away }, Slide, Block.Frame.Instance)
-                end)
-            end
-        end
-
-        function Config:Refresh()
-            RefreshList()
-        end
-
-        RefreshList()
-        ShowInfo(nil)
-
-        return Config
-    end
-
-    -- Assigned bindings remain visible; enabled functions receive an accent highlight.
-    Library.Keybinds = function(Self, Params)
-        Params = Params or { }
-        local Width = math.max(180, tonumber(Params.Width) or 250)
-        local HeaderHeight = 30
-        local RowHeight = 34
-        local Rows = { }
-        local RequestedVisible = Params.Visible ~= false
-        local Shown = false
-        local Panel = { }
-
-        local Root = MakeFrame({
-            Parent = Library.Holder.Instance,
-            Pos = Params.Position or UDim2.fromOffset(20, 480),
-            Size = UDim2.fromOffset(Width, HeaderHeight + 38),
-            Color = "Background", Round = 6, Clip = true, Z = 65
-        })
-        Root.Instance.Active = false
-        Root.Instance.Visible = false
-        SetRest(Root.Instance, "BackgroundTransparency", 0.3)
-        local Header = MakeFrame({
-            Parent = Root.Instance, Size = UDim2.new(1, 0, 0, HeaderHeight),
-            Color = "Section", Z = 66
-        })
-        local Title = MakeText({
-            Parent = Header.Instance, Text = tostring(Params.Name or Params.Title or "Keybinds"),
-            Pos = UDim2.fromOffset(11, 0), Size = UDim2.new(1, -48, 1, 0),
-            TextSize = 13, Truncate = true, Z = 67
-        })
-        local Counter = MakeText({
-            Parent = Header.Instance, Text = "0", Color = "DimText", TextSize = 12,
-            Pos = UDim2.new(1, -35, 0, 0), Size = UDim2.new(0, 24, 1, 0),
-            Align = Enum.TextXAlignment.Right, Z = 67
-        })
-        local Body = MakeFrame({
-            Parent = Root.Instance, Pos = UDim2.fromOffset(8, HeaderHeight + 4),
-            Size = UDim2.new(1, -16, 1, -HeaderHeight - 8), Z = 66
-        })
-        Body.Instance.Active = false
-        local Empty = MakeText({
-            Parent = Root.Instance, Text = "No binds assigned", Color = "DimText",
-            Pos = UDim2.fromOffset(10, HeaderHeight + 4),
-            Size = UDim2.new(1, -20, 0, 30), TextSize = 12,
-            Align = Enum.TextXAlignment.Center, Z = 67
-        })
-        for _, Text in { Title, Counter, Empty } do Text.Instance.Active = false end
-        local Layout = Library:Create("UIListLayout", {
-            Parent = Body.Instance, SortOrder = Enum.SortOrder.LayoutOrder,
-            FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 0)
-        })
-
-        local function Alive()
-            return Root.Instance.Parent ~= nil
-        end
-
-        local function Fit()
-            if not Alive() then return end
-            local HasRows = next(Rows) ~= nil
-            Empty.Instance.Visible = not HasRows
-            local Height = math.max(30, Layout.Instance.AbsoluteContentSize.Y / Library:GetScreenScale())
-            Root.Instance.Size = UDim2.fromOffset(Width, HeaderHeight + 8 + Height)
-        end
-
-        local function Visibility(Count)
-            local Want = RequestedVisible and (not Params.HideWhenEmpty or Count > 0)
-            if Want == Shown then return end
-            Shown = Want
-            for _, Row in Rows do Row.Slot:CancelFade() end
-            Root:FadeDescendants(Want)
-        end
-
-        local function Rest(Row, Transparency)
-            for _, Text in { Row.Name, Row.Key, Row.Mode } do
-                Library:StampResting(Text.Instance, "TextTransparency", Transparency)
-            end
-            Library:StampResting(Row.Badge.Instance, "BackgroundTransparency", Transparency)
-            local Visible = Transparency == 0
-            Library:StampResting(Row.Slot.Instance, "BackgroundTransparency", Visible and Row.Enabled and 0.65 or 1)
-            Library:StampResting(Row.Marker.Instance, "BackgroundTransparency", Visible and Row.Enabled and 0 or 1)
-            Library:StampResting(Row.Glow.Instance, "BackgroundTransparency", Visible and Row.Enabled and 0.88 or 1)
-        end
-
-        local function NewRow(Source, Order)
-            local Slot = MakeFrame({ Parent = Body.Instance, Size = UDim2.new(1, 0, 0, 0), Clip = true, Color = "Light", Z = 67 })
-            Slot.Instance.Active = false
-            Slot.Instance.LayoutOrder = Order
-            local Glow = MakeFrame({
-                Parent = Slot.Instance, Pos = UDim2.fromOffset(0, 5),
-                Size = UDim2.fromOffset(8, 24), Color = "Accent", Round = 4, Z = 68
-            })
-            local Marker = MakeFrame({
-                Parent = Slot.Instance, Pos = UDim2.fromOffset(2, 7),
-                Size = UDim2.fromOffset(2, 20), Color = "Accent", Round = 2, Z = 69
-            })
-            Glow.Instance.Active = false
-            Marker.Instance.Active = false
-            local Name = MakeText({
-                Parent = Slot.Instance, Pos = UDim2.fromOffset(13, 2),
-                Size = UDim2.new(1, -78, 0, 16), TextSize = 13, Truncate = true, Z = 68
-            })
-            local Mode = MakeText({
-                Parent = Slot.Instance, Pos = UDim2.fromOffset(13, 18),
-                Size = UDim2.new(1, -78, 0, 12), TextSize = 10, Color = "DimText", Z = 68
-            })
-            local Badge = MakeFrame({
-                Parent = Slot.Instance, Pos = UDim2.new(1, -59, 0, 5),
-                Size = UDim2.fromOffset(56, 23), Color = "Light", Round = 4, Z = 68
-            })
-            Badge.Instance.Active = false
-            local Key = MakeText({
-                Parent = Badge.Instance, Size = UDim2.new(1, -4, 1, 0),
-                Pos = UDim2.fromOffset(2, 0), TextSize = 11,
-                Align = Enum.TextXAlignment.Center, Truncate = true, Z = 69
-            })
-            for _, Text in { Name, Mode, Key } do Text.Instance.Active = false end
-            local Row = { Slot = Slot, Name = Name, Mode = Mode, Badge = Badge, Key = Key, Marker = Marker, Glow = Glow }
-            Rows[Source] = Row
-            return Row
-        end
-
-        local function SetRowState(Row, Enabled, Force)
-            Enabled = Enabled == true
-            if Row.Enabled == Enabled and not Force then return end
-            Row.Enabled = Enabled
-            local NameColor = Enabled and "Text" or "DimText"
-            local KeyColor = Enabled and "Accent" or "DimText"
-            local BadgeColor = Enabled and "Light" or "Element"
-            Row.Name:ChangeItemTheme({ TextColor3 = NameColor })
-            Row.Key:ChangeItemTheme({ TextColor3 = KeyColor })
-            Row.Badge:ChangeItemTheme({ BackgroundColor3 = BadgeColor })
-            local Instant = Force or not Shown
-            for _, Data in {
-                { Row.Name, "TextColor3", Library.Theme[NameColor] },
-                { Row.Key, "TextColor3", Library.Theme[KeyColor] },
-                { Row.Badge, "BackgroundColor3", Library.Theme[BadgeColor] }
-            } do
-                if Instant then Data[1].Instance[Data[2]] = Data[3]
-                else Data[1]:Tween({ [Data[2]] = Data[3] }) end
-            end
-            for _, Data in {
-                { Row.Slot, Enabled and 0.65 or 1 },
-                { Row.Marker, Enabled and 0 or 1 },
-                { Row.Glow, Enabled and 0.88 or 1 }
-            } do
-                Library:StampResting(Data[1].Instance, "BackgroundTransparency", Data[2])
-                if Instant then Data[1].Instance.BackgroundTransparency = Data[2]
-                else Data[1]:Tween({ BackgroundTransparency = Data[2] }) end
-            end
-        end
-
-        local function Remove(Row)
-            if Row.CollapseAt then return end
-            Row.Slot:CancelFade()
-            Rest(Row, 1)
-            local Info = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-            for _, Text in { Row.Name, Row.Key, Row.Mode } do Text:Tween({ TextTransparency = 1 }, Info) end
-            Row.Badge:Tween({ BackgroundTransparency = 1 }, Info)
-            Row.Slot:Tween({ BackgroundTransparency = 1 }, Info)
-            Row.Marker:Tween({ BackgroundTransparency = 1 }, Info)
-            Row.Glow:Tween({ BackgroundTransparency = 1 }, Info)
-            Row.CollapseAt = os.clock() + 0.2
-        end
-
-        function Panel:Refresh()
-            if not Alive() then return end
-            local Active = { }
-            local Count = 0
-            local EnabledCount = 0
-            for Order, Source in Library.KeybindSources do
-                -- Source may inherit Library.Toggle, which is a FUNCTION.
-                -- Read only instance-owned state, never library factory methods.
-                local Owner = rawget(Source, "LinkedToggle")
-                local Enabled = rawget(Source, "Active")
-                if Owner then Enabled = Owner.Value end
-                local Key = rawget(Source, "Key")
-                local Assigned = Key ~= nil and Key ~= Enum.KeyCode.Unknown and Key ~= "None" and Key ~= ""
-                if Source.ShowInList and Source.SourceInstance.Parent and Assigned then
-                    Count += 1
-                    if Enabled then EnabledCount += 1 end
-                    Active[Source] = true
-                    local Row = Rows[Source] or NewRow(Source, Order)
-                    local Enter = not Row.Present or Row.CollapseAt ~= nil
-                    Row.Present = true
-                    Row.CollapseAt = nil
-                    Row.DestroyAt = nil
-                    Row.Name.Instance.Text = tostring(Source.Name)
-                    local Mode = Source.Mode == "Hold" and "hold" or Owner and "toggle" or "bind"
-                    Row.Mode.Instance.Text = Mode .. (Enabled and " / on" or " / off")
-                    SetRowState(Row, Enabled, Enter)
-                    local KeyText = KeyName(Source.Key)
-                    local Short = { LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift",
-                        RightShift = "RShift", LeftAlt = "LAlt", RightAlt = "RAlt",
-                        MouseButton1 = "M1", MouseButton2 = "M2", MouseButton3 = "M3", None = "-" }
-                    Row.Key.Instance.Text = Short[KeyText] or KeyText
-                    if Enter then
-                        Row.Slot:CancelFade()
-                        Rest(Row, 0)
-                        if Shown then
-                            Row.Slot:FadeDescendants(true)
-                        else
-                            for _, Text in { Row.Name, Row.Key, Row.Mode } do Text.Instance.TextTransparency = 1 end
-                            Row.Badge.Instance.BackgroundTransparency = 1
-                        end
-                        Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, RowHeight) })
-                    end
-                end
-            end
-            for Source, Row in Rows do
-                if not Active[Source] then Remove(Row) end
-            end
-            Panel.Count = Count
-            Panel.ActiveCount = EnabledCount
-            Counter.Instance.Text = tostring(Count)
-            Visibility(Count)
-            Fit()
-        end
-
-        function Panel:SetVisible(Bool)
-            RequestedVisible = Bool == true
-            self:Refresh()
-        end
-
-        function Panel:SetTitle(Text)
-            if Alive() then Title.Instance.Text = tostring(Text) end
-        end
-
-        local function DestroyRow(Source, Row)
-            local Objects = Row.Slot.Instance:GetDescendants()
-            table.insert(Objects, Row.Slot.Instance)
-            for _, Object in Objects do
-                local Data = Library.ThemeMap[Object]
-                if Data then
-                    local Index = table.find(Library.ThemingStuff, Data)
-                    if Index then table.remove(Library.ThemingStuff, Index) end
-                    Library.ThemeMap[Object] = nil
-                end
-            end
-            Row.Slot.Instance:Destroy()
-            Rows[Source] = nil
-        end
-
-        Panel.Instance = Root.Instance
-        Root:MakeDraggable(Header.Instance)
-        Library:Connect(Layout.Instance:GetPropertyChangedSignal("AbsoluteContentSize"), Fit)
-        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Fit)
-        table.insert(Library.KeybindPanels, Panel)
-        Panel:Refresh()
-
-        -- One Unload-owned worker handles removals and rapid off/on transitions.
-        Library:Thread(function()
-            while Alive() do
-                local Now = os.clock()
-                for Source, Row in Rows do
-                    if Row.DestroyAt and Now >= Row.DestroyAt then
-                        DestroyRow(Source, Row)
-                        Fit()
-                    elseif Row.CollapseAt and not Row.DestroyAt and Now >= Row.CollapseAt then
-                        Row.DestroyAt = Now + 0.18
-                        Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, 0) },
-                            TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out))
-                    end
-                end
-                task.wait(0.05)
-            end
-        end)
-        return Panel
-    end
-
-
-    -- Independent HUD; Window inherits this method through Library.__index.
-    Library.ActionsList = function(Self, Params)
-        Params = Params or { }
-
-        local HeaderHeight = 27
-        local Width = math.max(40, tonumber(Params.Width) or 220)
-        local Height = math.max(0, tonumber(Params.Height) or 240)
-        local Size = Params.Size
-        if typeof(Size) == "Vector2" then
-            Size = UDim2.fromOffset(Size.X, Size.Y)
-        elseif typeof(Size) ~= "UDim2" then
-            Size = UDim2.fromOffset(Width, Height + HeaderHeight)
-        end
-
-        local MaxItems = math.max(1, math.floor(tonumber(Params.MaxItems) or 10))
-        local DefaultDuration = math.max(0, tonumber(Params.Duration) or 6)
-        local FadeDuration = math.max(0.1, tonumber(Params.FadeDuration) or 0.75)
-        local FadeInfo = TweenInfo.new(FadeDuration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
-        local CollapseDuration = 0.2
-        local CollapseInfo = TweenInfo.new(CollapseDuration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-        local Position = Params.Position or UDim2.fromOffset(20, 180)
-        local Visible = Params.Visible ~= false
-        local Rows = { }
-        local Order = 0
-        local RowHeight = 23
-        local Actions = { }
-
-        local Root = MakeFrame({
-            Parent = Library.Holder.Instance,
-            Pos = Position + UDim2.fromOffset(0, 6),
-            Size = Size,
-            Z = 65
-        })
-        Root.Instance.Active = false
-
-        local Header = MakeFrame({
-            Parent = Root.Instance,
-            Size = UDim2.new(1, 0, 0, HeaderHeight),
-            Color = "Section",
-            Z = 66
-        })
-        local Title = MakeText({
-            Parent = Header.Instance,
-            Text = tostring(Params.Name or Params.Title or "Actions list"),
-            TextSize = 13,
-            Size = UDim2.new(1, -12, 1, 0),
-            Pos = UDim2.fromOffset(6, 0),
-            Align = Enum.TextXAlignment.Center,
-            Truncate = true,
-            Z = 67
-        })
-        Title.Instance.Active = false
-
-        local Body = MakeFrame({
-            Parent = Root.Instance,
-            Pos = UDim2.fromOffset(0, HeaderHeight),
-            Size = UDim2.new(1, 0, 1, -HeaderHeight),
-            Color = "Background",
-            Clip = true,
-            Z = 66
-        })
-        Body.Instance.Active = false
-        SetRest(Body.Instance, "BackgroundTransparency", 0.4)
-
-        Library:Create("UIPadding", {
-            Parent = Body.Instance,
-            PaddingTop = UDim.new(0, 5),
-            PaddingBottom = UDim.new(0, 5),
-            PaddingLeft = UDim.new(0, 8),
-            PaddingRight = UDim.new(0, 8)
-        })
-        local Layout = Library:Create("UIListLayout", {
-            Parent = Body.Instance,
-            FillDirection = Enum.FillDirection.Vertical,
-            SortOrder = Enum.SortOrder.LayoutOrder,
-            Padding = UDim.new(0, 0)
-        })
-
-        local function Alive()
-            return Root.Instance.Parent ~= nil
-        end
-
-        local function FitBody()
-            if not Alive() then return end
-            local Scale = Library:GetScreenScale()
-            local ParentHeight = Library.Holder.Instance.AbsoluteSize.Y / Scale
-            local BaseHeight = Size.Y.Scale * ParentHeight + Size.Y.Offset
-            local ContentHeight = Layout.Instance.AbsoluteContentSize.Y / Scale + HeaderHeight + 10
-            local Extra = math.max(0, ContentHeight - BaseHeight)
-            Root.Instance.Size = UDim2.new(Size.X.Scale, Size.X.Offset, Size.Y.Scale, Size.Y.Offset + Extra)
-        end
-
-        local function FitRow(Row)
-            if Row.Removing or not Row.Slot.Instance.Parent then return end
-            local Label = Row.Label.Instance
-            local TextWidth = math.max(1, math.floor(Label.AbsoluteSize.X / Library:GetScreenScale()))
-            local Text = Label.Text
-            if Row.MeasuredWidth == TextWidth and Row.MeasuredText == Text then return end
-            local Bounds = MeasureText(Text, Label.TextSize, TextWidth, Label.FontFace)
-            -- Measurement can yield; a clear or fade may have started meanwhile.
-            if Row.Removing or not Row.Slot.Instance.Parent then return end
-            Row.MeasuredWidth = TextWidth
-            Row.MeasuredText = Text
-            local TextHeight = math.max(RowHeight - 2, math.ceil(Bounds.Y))
-            Label.Size = UDim2.new(1, -36, 0, TextHeight)
-            local TargetHeight = TextHeight + 2
-            if Row.Height ~= TargetHeight then
-                Row.Height = TargetHeight
-                Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, TargetHeight) })
-            end
-        end
-
-        Library:Connect(Layout.Instance:GetPropertyChangedSignal("AbsoluteContentSize"), FitBody)
-        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), FitBody)
-
-        local function Remove(Row)
-            if Row.Removing or not Row.Slot.Instance.Parent then return end
-            Row.Removing = true
-            Row.CollapseAt = os.clock() + FadeDuration
-            Row.Slot:CancelFade()
-
-            -- Keep the full slot height while the text dissolves in place.
-            -- Parent HUD fades must also keep outgoing text invisible.
-            for _, Text in { Row.Label, Row.Timer } do
-                Library:StampResting(Text.Instance, "TextTransparency", 1)
-                Text:Tween({ TextTransparency = 1 }, FadeInfo)
-            end
-        end
-
-        local function DestroyRow(Index, Row)
-            Row.Slot.Instance:Destroy()
-            for _, Text in { Row.Label, Row.Timer } do
-                local ThemeData = Library.ThemeMap[Text.Instance]
-                Library.ThemeMap[Text.Instance] = nil
-                local ThemeIndex = table.find(Library.ThemingStuff, ThemeData)
-                if ThemeIndex then table.remove(Library.ThemingStuff, ThemeIndex) end
-            end
-            table.remove(Rows, Index)
-        end
-
-        local function AddRow(Name, Status, Duration)
-            if not Alive() then return nil end
-            Order += 1
-            local Prefix = Status == "warn" and "[!] "
-                or Status == "error" and "[-] " or "[+] "
-            local TextColor = Status == "warn" and Color3.fromRGB(190, 119, 55)
-                or Status == "error" and Color3.fromRGB(180, 74, 74)
-                or Color3.fromRGB(215, 215, 220)
-
-            local Slot = MakeFrame({
-                Parent = Body.Instance,
-                Size = UDim2.new(1, 0, 0, 0),
-                Clip = true,
-                Z = 67
-            })
-            Slot.Instance.Active = false
-            Slot.Instance.LayoutOrder = Order
-
-            local Label = MakeText({
-                Parent = Slot.Instance,
-                Text = Prefix .. tostring(Name),
-                TextSize = 13,
-                Size = UDim2.new(1, -36, 0, RowHeight - 2),
-                Wrap = true,
-                Z = 68
-            })
-            Label.Instance.Active = false
-            Label.Instance.AutomaticSize = Enum.AutomaticSize.None
-            Label.Instance.TextYAlignment = Enum.TextYAlignment.Top
-            Label:ChangeItemTheme({
-                TextColor3 = function()
-                    -- Keep the log palette independent of the menu accent/theme.
-                    return TextColor
-                end
-            })
-            Label.Instance.TextColor3 = Library.ThemeMap[Label.Instance].Properties.TextColor3()
-            SetRest(Label.Instance, "TextTransparency", 0)
-
-            local Lifetime = math.max(0, tonumber(Duration) or DefaultDuration)
-            local Timer = MakeText({
-                Parent = Slot.Instance,
-                Text = tostring(math.ceil(Lifetime)) .. "s",
-                TextSize = 11,
-                Color = "DimText",
-                Pos = UDim2.new(1, -32, 0, 0),
-                Size = UDim2.fromOffset(32, RowHeight - 2),
-                Align = Enum.TextXAlignment.Right,
-                Z = 68
-            })
-            Timer.Instance.Active = false
-            SetRest(Timer.Instance, "TextTransparency", 0)
-
-            local Row = {
-                Slot = Slot,
-                Label = Label,
-                Timer = Timer,
-                Height = RowHeight,
-                Expires = os.clock() + Lifetime
-            }
-            table.insert(Rows, Row)
-
-            if Visible then
-                Slot:FadeDescendants(true)
-            else
-                Label.Instance.TextTransparency = 1
-                Timer.Instance.TextTransparency = 1
-            end
-            Slot:Tween({ Size = UDim2.new(1, 0, 0, RowHeight) })
-
-            local Count = 0
-            for _, Entry in Rows do
-                if not Entry.Removing then Count += 1 end
-            end
-            for _, Entry in Rows do
-                if Count <= MaxItems then break end
-                if not Entry.Removing then
-                    Remove(Entry)
-                    Count -= 1
-                end
-            end
-            return Row
-        end
-
-        function Actions:Step(Name, Success, Duration)
-            return AddRow(Name, Success == false and "error" or "info", Duration)
-        end
-
-        Actions.Add = Actions.Step
-
-        function Actions:Warn(Name, Duration)
-            return AddRow(Name, "warn", Duration)
-        end
-
-        function Actions:Success(Name, Duration)
-            return self:Step(Name, true, Duration)
-        end
-
-        function Actions:Fail(Name, Duration)
-            return self:Step(Name, false, Duration)
-        end
-
-        function Actions:Run(Name, Callback, Duration)
-            local Traceback
-            local Ok, Result = xpcall(function()
-                return Callback()
-            end, function(ErrorValue)
-                Traceback = tostring(ErrorValue)
-                if type(debug) == "table" and type(debug.traceback) == "function" then
-                    local Traced, Stack = pcall(debug.traceback, Traceback, 2)
-                    if Traced and type(Stack) == "string" then Traceback = Stack end
-                end
-                return ErrorValue
-            end)
-            if not Ok then
-                self.LastError = { Name = Name, Error = Result, Traceback = Traceback }
-                Library.LastActionError = self.LastError
-                warn("[Nemesis] action " .. tostring(Name) .. ": " .. tostring(Traceback))
-            else
-                self.LastError = nil
-            end
-            self:Step(Name, Ok, Duration)
-            return Ok, Result
-        end
-
-        local function FormatResponse(Value)
-            if Value == nil then return "nil", "warn" end
-            if type(Value) == "string" then
-                if not string.find(Value, "%S") then return '""', "warn" end
-                -- Make control characters visible instead of rendering blank text.
-                local Text = string.gsub(Value, "[%z\1-\8\11\12\14-\31\127]", function(Character)
-                    return string.format("\\x%02X", string.byte(Character))
-                end)
-                return Text, "info"
-            end
-            if type(Value) == "table" then
-                local Ok, Json = pcall(HttpService.JSONEncode, HttpService, Value)
-                if Ok then
-                    local Rejected = rawget(Value, "ok") == false or rawget(Value, "success") == false
-                        or rawget(Value, "Success") == false
-                    return Json, Rejected and "error" or "info"
-                end
-                return "encode.error: " .. tostring(Json), "error"
-            end
-            return tostring(Value), Value == false and "error" or "info"
-        end
-
-        -- Compact status markers; response data is preserved.
-        function Actions:Log(Value, Duration, Status)
-            local Text, DetectedStatus = FormatResponse(Value)
-            return AddRow(Text, Status or DetectedStatus, Duration)
-        end
-
-        function Actions:Response(Name, Value, Duration, CallOk)
-            local Text, Status = FormatResponse(Value)
-            if CallOk == false then Status = "error" end
-            local Label = tostring(Name or "rpc.result")
-            local Separator = CallOk == false and " ! " or " -> "
-            return AddRow(Label .. Separator .. Text, Status, Duration)
-        end
-
-        -- Execute an explicit request and automatically log its returned payload.
-        -- Ok describes pcall success; a payload with ok=false is still shown in red.
-        function Actions:Request(Name, Callback, Duration)
-            local Ok, Result = pcall(Callback)
-            self:Response(Name, Result, Duration, Ok)
-            return Ok, Result
-        end
-
-
-        function Actions:SetTitle(Text)
-            if Alive() then Title.Instance.Text = tostring(Text) end
-        end
-
-        function Actions:SetVisible(Bool)
-            if not Alive() then return end
-            Bool = Bool == true
-            if Visible == Bool then return end
-            Visible = Bool
-            for _, Row in Rows do
-                -- Retire a row's entrance callback before the parent owns its fade.
-                if not Row.Removing then Row.Slot:CancelFade() end
-            end
-            Root:FadeDescendants(Bool)
-        end
-
-        function Actions:Clear()
-            if not Alive() then return end
-            for _, Row in Rows do Remove(Row) end
-        end
-
-        Actions.Instance = Root.Instance
-        -- Only the header receives drag input; the body and rows pass clicks on.
-        Root:MakeDraggable(Header.Instance)
-
-        if Visible then
-            Root:FadeDescendants(true)
-            Root:Tween({ Position = Position })
-        else
-            Root.Instance.Position = Position
-            Root.Instance.Visible = false
-        end
-
-        -- Tracked by Unload; no unowned per-row expiration tasks.
-        Library:Thread(function()
-            while Alive() do
-                local Now = os.clock()
-                for Index = #Rows, 1, -1 do
-                    local Row = Rows[Index]
-                    if not Row.Slot.Instance.Parent then
-                        DestroyRow(Index, Row)
-                    elseif not Row.Removing then
-                        FitRow(Row)
-                        local Remaining = math.max(0, Row.Expires - Now)
-                        Row.Timer.Instance.Text = Remaining < 1 and string.format("%.1fs", Remaining)
-                            or tostring(math.ceil(Remaining)) .. "s"
-                        if Remaining <= 0 then Remove(Row) end
-                    elseif Row.DestroyAt and Now >= Row.DestroyAt then
-                        DestroyRow(Index, Row)
-                    elseif not Row.DestroyAt and Now >= Row.CollapseAt then
-                        -- Only invisible text moves when the empty slot closes.
-                        Row.DestroyAt = Now + CollapseDuration
-                        Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, 0) }, CollapseInfo)
-                    end
-                end
-                task.wait(0.05)
-            end
-        end)
-
-        return Actions
-    end
-
-
-    Library.Watermark = function(Self, Params)
-        Params = Params or { }
-
-        if Library.WatermarkBar then
-            return Library.WatermarkBar
-        end
-
-        local Icon = Params.Icon or (Self and Self.Icon) or "layers"
-        local Items = { }
-        local Order = 0
-
-        Items.Bar = MakeFrame({
-            Parent = Library.Holder.Instance,
-            Anchor = Vector2.new(0.5, 0),
-            Pos = UDim2.new(0.5, 0, 0, 14),
-            Size = UDim2.fromOffset(0, 32),
-            Color = "Section",
-            Round = 8,
-            Z = 60
-        })
-
-        -- Allow Roblox to localize the watermark for each user.
-        Items.Bar.Instance.AutoLocalize = true
-        Items.Bar.Instance.AutomaticSize = Enum.AutomaticSize.X
-
-        Library:Create("UIPadding", {
-            Parent = Items.Bar.Instance,
-            PaddingLeft = UDim.new(0, 12),
-            PaddingRight = UDim.new(0, 12)
-        })
-
-        Library:Create("UIListLayout", {
-            Parent = Items.Bar.Instance,
-            FillDirection = Enum.FillDirection.Horizontal,
-            VerticalAlignment = Enum.VerticalAlignment.Center,
-            SortOrder = Enum.SortOrder.LayoutOrder,
-            Padding = UDim.new(0, 10)
-        })
-
-        local function NextOrder()
-            Order += 1
-            return Order
-        end
-
-        Items.Icon = MakeImage({
-            Parent = Items.Bar.Instance,
-            Icon = Icon,
-            Size = UDim2.fromOffset(20, 20),
-            Raw = Color3.new(1, 1, 1),
-            Fit = true,
-            Z = 61
-        })
-
-        Items.Icon.Instance.LayoutOrder = NextOrder()
-
-        local function Separator()
-            local Sep = MakeFrame({
-                Parent = Items.Bar.Instance,
-                Size = UDim2.fromOffset(1, 14),
-                Color = "Light",
-                Z = 61
-            })
-
-            Sep.Instance.LayoutOrder = NextOrder()
-        end
-
-        local function Stat(Text)
-            local Label = MakeText({
-                Parent = Items.Bar.Instance,
-                Text = Text,
-                TextSize = 14,
-                Size = UDim2.fromOffset(0, 16),
-                Color = "DimText",
-                Z = 61
-            })
-
-            Label.Instance.AutomaticSize = Enum.AutomaticSize.X
-            Label.Instance.LayoutOrder = NextOrder()
-
-            return Label
-        end
-
-        Separator()
-        local GameStat = Stat("...")
-        GameStat.Instance.AutoLocalize = true
-        Separator()
-        local FpsStat = Stat("0 fps")
-        Separator()
-        local PingStat = Stat("0 ms")
-        Separator()
-        local TimeStat = Stat(os.date("%I:%M %p"))
-
-        Library:Thread(function()
-            local Ok, Info = pcall(function()
-                return MarketplaceService:GetProductInfo(game.PlaceId)
-            end)
-
-            GameStat.Instance.Text = (Ok and Info and Info.Name) or "Unknown"
-        end)
-
-        local Frames = 0
-
-        Library:Connect(RunService.RenderStepped, function()
-            Frames += 1
-        end)
-
-        Library:Thread(function()
-            while task.wait(0.5) do
-                if not Items.Bar.Instance.Parent then break end
-
-                FpsStat.Instance.Text = tostring(Frames * 2) .. " fps"
-                Frames = 0
-
-                local Ping = 0
-
-                pcall(function()
-                    local Stat = StatsService.Network.ServerStatsItem["Data Ping"]
-                    Ping = math.floor(Stat:GetValue())
-                end)
-
-                PingStat.Instance.Text = tostring(Ping) .. " ms"
-                TimeStat.Instance.Text = os.date("%I:%M %p")
-            end
-        end)
-
-        Items.Bar:MakeDraggable()
-        Library.WatermarkBar = Items.Bar
-
-        local Watermark = { Instance = Items.Bar.Instance }
-
-        function Watermark:SetIcon(NewIcon)
-            ApplyIcon(Items.Icon.Instance, NewIcon)
-        end
-
-        function Watermark:SetName()
-        end
-
-        function Watermark:SetVisible(Bool)
-            Items.Bar:FadeDescendants(Bool)
-        end
-
-        return Watermark
-    end
-
-    Library.GetConfig = function(Self, Created)
-        local Config = { }
-
-        for Index, Value in Library.Flags do
-            if typeof(Value) == "Color3" then
-                Config[Index] = { __color = Value:ToHex() }
-            else
-                Config[Index] = Value
-            end
-        end
-
-        local ThemeColors = { }
-
-        for _, Key in Library.ThemeKeys do
-            ThemeColors[Key] = Library.Theme[Key]:ToHex()
-        end
-
-        Config.__accent = Library.Theme.Accent:ToHex()
-        Config.__theme = ThemeColors
-        Config.__created = Created or os.date("%d.%m.%Y %H:%M")
-        Config.__version = Library.Version
-        Config.__creator = LocalPlayer.DisplayName
-
-        return HttpService:JSONEncode(Config)
-    end
-
-    Library.LoadConfig = function(Self, Config)
-        local Ok, Decoded = pcall(function()
-            return HttpService:JSONDecode(Config)
-        end)
-
-        if not Ok or type(Decoded) ~= "table" then return false end
-
-        Library.Silent = true
-
-        for Index, Value in Decoded do
-            local SetFunction = Library.SetFlags[Index]
-            if not SetFunction then continue end
-
-            if type(Value) == "table" and Value.__color then
-                SetFunction(Color3.fromHex(Value.__color), Value.__alpha)
-            else
-                SetFunction(Value)
-            end
-        end
-
-        if type(Decoded.__theme) == "table" then
-            for Key, Hex in Decoded.__theme do
-                local OkColor, Color = pcall(Color3.fromHex, Hex)
-                if OkColor then Library.Theme[Key] = Color end
-            end
-
-            DeriveTheme()
-            Library.ThemeDirty = true
-        end
-
-        if type(Decoded.__accent) == "string" then
-            local OkColor, Color = pcall(Color3.fromHex, Decoded.__accent)
-            if OkColor then Library:SetAccent(Color) end
-        end
-
-        Library.Silent = false
-        return true
-    end
-
-    Library.SaveConfigFile = function(Self, Name)
-        if type(writefile) ~= "function" then return false end
-
-        writefile(Library.ConfigFolder .. "/" .. Name .. ".json", Library:GetConfig())
-        return true
-    end
-
-    Library.LoadConfigFile = function(Self, Name)
-        if not isfile then return false end
-
-        local Path = Library.ConfigFolder .. "/" .. Name .. ".json"
-        if not isfile(Path) then return false end
-
-        return Library:LoadConfig(readfile(Path))
-    end
-
-    Library.ListConfigs = function(Self)
-        local Result = { }
-
-        if not listfiles then return Result end
-
-        for _, File in listfiles(Library.ConfigFolder) do
-            if string.sub(File, -5) ~= ".json" then continue end
-
-            local Name = string.match(File, "([^/\\]+)%.json$")
-            if Name then table.insert(Result, Name) end
-        end
-
-        return Result
-    end
-
-    Library:Connect(RunService.Heartbeat, function(Delta)
-        if Library.ThemeDirty then
-            Library.ThemeDirty = false
-            Library:ApplyThemeInstant()
-        end
-
-        if not Library.PreloadDirty then return end
-
-        Library.PreloadClock += Delta or 0
-
-        if Library.PreloadClock >= 0.35 then
-            Library.PreloadDirty = false
-            Library.PreloadClock = 0
-            Library:PreloadAll()
-        end
-    end)
-
-    Env.Nemesis = Library
+    env.NemesisClientReported = record
+    return true
 end
 
+local function SaveReportedClient(context, config, player)
+    local clientTag, hwid = GetClientIdentity(player)
+    context.DeviceHwid = hwid
+    local record = {
+        ReportVersion = 1,
+        UserId = player.UserId,
+        DeviceTag = clientTag,
+        KeyTag = DeviceTag("key:" .. config.Key),
+        ReportedAt = os.time()
+    }
+    local env = type(getgenv) == "function" and getgenv() or _G
+    env.NemesisClientReported = record
+    if type(writefile) == "function" then
+        if type(makefolder) == "function" then pcall(makefolder, "Nemesis") end
+        local ok = pcall(function()
+            writefile(config.SessionFile, game:GetService("HttpService"):JSONEncode(record))
+        end)
+        context.ReportPersisted = ok
+    else
+        context.ReportPersisted = false
+    end
+    return true
+end
+
+-- Authorization is persisted independently of login reporting.
+local function HasSavedAuthorization(config, env, player)
+    local clientTag = GetClientIdentity(player)
+    local keyTag = DeviceTag("key:" .. config.Key)
+    local function Matches(record)
+        return type(record) == "table"
+            and record.Version == 1 and record.Authorized == true
+            and record.UserId == player.UserId
+            and record.DeviceTag == clientTag and record.KeyTag == keyTag
+    end
+    if Matches(env.NemesisAuthSession) then return true end
+    if type(readfile) == "function" then
+        local ok, data = pcall(readfile, config.AuthSessionFile)
+        if ok and type(data) == "string" then
+            local decoded, record = pcall(function()
+                return game:GetService("HttpService"):JSONDecode(data)
+            end)
+            if decoded and Matches(record) then
+                env.NemesisAuthSession = record
+                return true
+            end
+        end
+    end
+    -- Migrate a successful login saved by the previous script version.
+    if HasReportedClient(config, env, player) then
+        return env.NemesisClientReported.UserId == player.UserId
+    end
+    return false
+end
+
+local function SaveAuthorization(config, env, player)
+    local record = {
+        Version = 1, Authorized = true, UserId = player.UserId,
+        DeviceTag = GetClientIdentity(player),
+        KeyTag = DeviceTag("key:" .. config.Key),
+        AuthorizedAt = os.time()
+    }
+    env.NemesisAuthSession = record
+    if type(writefile) ~= "function" then return false end
+    if type(makefolder) == "function" then pcall(makefolder, "Nemesis") end
+    return pcall(function()
+        writefile(config.AuthSessionFile, game:GetService("HttpService"):JSONEncode(record))
+    end)
+end
+
+local function CreateAuthPolicy(config, store, clock)
+    local policy = { Store = store }
+    local maxAttempts = math.max(1, math.floor(tonumber(config.MaxAttempts) or 3))
+    local lockSeconds = math.max(1, tonumber(config.LockSeconds) or 60)
+    local function Trim(value) return (string.gsub(tostring(value or ""), "^%s*(.-)%s*$", "%1")) end
+    function policy:Remaining()
+        local remaining = math.max(0, math.ceil((tonumber(store.LockedUntil) or 0) - clock()))
+        if remaining == 0 and (tonumber(store.LockedUntil) or 0) > 0 then
+            store.Attempts, store.LockedUntil = 0, 0
+        end
+        return remaining
+    end
+    function policy:Submit(value)
+        local remaining = self:Remaining()
+        if remaining > 0 then return false, "locked", remaining end
+        local expected, entered = Trim(config.Key), Trim(value)
+        if expected == "" then return false, "not_configured" end
+        if entered == "" then return false, "key_required" end
+        if entered == expected then
+            store.Attempts, store.LockedUntil = 0, 0
+            return true, "accepted"
+        end
+        store.Attempts = (tonumber(store.Attempts) or 0) + 1
+        if store.Attempts >= maxAttempts then
+            store.LockedUntil = clock() + lockSeconds
+            return false, "locked", self:Remaining()
+        end
+        return false, "invalid_key", store.Attempts
+    end
+    return policy
+end
+
+local function MountHiddenGui(gui)
+    local function TryMount(getter)
+        if type(getter) ~= "function" then return false end
+        return pcall(function()
+            local container = assert(getter(), "gui.container_missing")
+            gui.Parent = container
+            assert(gui.Parent == container, "gui.mount_failed")
+        end)
+    end
+    if TryMount(gethui) then return true end
+    return TryMount(getgui)
+end
+
+local function Authenticate(config)
+    local players = game:GetService("Players")
+    local player = assert(players.LocalPlayer, "auth.localplayer_missing")
+    local env = type(getgenv) == "function" and getgenv() or _G
+    if type(env.NemesisAuthGate) == "table" and type(env.NemesisAuthGate.Destroy) == "function" then
+        pcall(function() env.NemesisAuthGate:Destroy() end)
+    end
+    if type(env.Nemesis) == "table" and type(env.Nemesis.Unload) == "function" then
+        pcall(function() env.Nemesis:Unload() end)
+    end
+    if type(env.NemesisAuthState) ~= "table" then env.NemesisAuthState = {} end
+    local userKey = tostring(player.UserId)
+    if type(env.NemesisAuthState[userKey]) ~= "table" then env.NemesisAuthState[userKey] = {} end
+    local policy = CreateAuthPolicy(config, env.NemesisAuthState[userKey], os.time)
+    local context = { Connections = {}, Authorized = false, Closed = false, Policy = policy }
+    local function Connect(signal, fn)
+        context.Connections[#context.Connections + 1] = signal:Connect(fn)
+    end
+    local function Make(class, properties, parent)
+        local object = Instance.new(class)
+        for name, value in pairs(properties) do object[name] = value end
+        object.Parent = parent
+        return object
+    end
+    local function Round(object, radius)
+        Make("UICorner", { CornerRadius = UDim.new(0, radius) }, object)
+    end
+    local gui = Make("ScreenGui", {
+        Name = "NemesisKeySystem", ResetOnSpawn = false, IgnoreGuiInset = true,
+        DisplayOrder = -1, ZIndexBehavior = Enum.ZIndexBehavior.Global
+    })
+    context.Gui = gui
+    function context:Destroy()
+        if self.Closed then return end
+        self.Closed = true
+        for _, connection in ipairs(self.Connections) do connection:Disconnect() end
+        table.clear(self.Connections)
+        gui:Destroy()
+        if env.NemesisAuthGate == self then env.NemesisAuthGate = nil end
+    end
+    function context:Finish()
+        if self.Closed or not self.Authorized then return end
+        local hold = math.max(0, tonumber(config.SuccessHold) or 0.7)
+        local remaining = math.max(0, hold - (os.clock() - self.AcceptedAt))
+        if remaining > 0 then task.wait(remaining) end
+        self:Destroy()
+    end
+    if not MountHiddenGui(gui) then
+        context:Destroy()
+        error("auth.gethui_and_getgui_unavailable", 0)
+    end
+    env.NemesisAuthGate = context
+    local backdrop = Make("TextButton", {
+        Name = "Backdrop", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0),
+        BorderSizePixel = 0, Text = "", Active = true, Modal = true, AutoButtonColor = false, ZIndex = 1
+    }, gui)
+    local palette = {
+        Surface = Color3.fromRGB(10, 11, 13),
+        Header = Color3.fromRGB(14, 15, 18),
+        Field = Color3.fromRGB(13, 14, 17),
+        Border = Color3.fromRGB(42, 45, 51),
+        Text = Color3.fromRGB(218, 222, 228),
+        Muted = Color3.fromRGB(126, 133, 144),
+        Dim = Color3.fromRGB(103, 110, 122),
+        Link = Color3.fromRGB(142, 172, 222),
+        Info = Color3.fromRGB(147, 166, 190),
+        Button = Color3.fromRGB(23, 25, 29),
+        Hover = Color3.fromRGB(32, 35, 40),
+        Green = Color3.fromRGB(120, 220, 165),
+        Success = Color3.fromRGB(15, 30, 23),
+        Amber = Color3.fromRGB(225, 173, 97)
+    }
+    local card = Make("Frame", {
+        Name = "KeySystem", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(448, 242), BackgroundColor3 = palette.Surface,
+        BorderSizePixel = 0, ClipsDescendants = false, ZIndex = 2
+    }, backdrop)
+    Round(card, 4)
+    Make("UIStroke", { Color = palette.Border, Thickness = 1, Transparency = 0 }, card)
+    local textService = game:GetService("TextService")
+    local header = Make("Frame", {
+        Name = "Titlebar", BackgroundColor3 = palette.Header, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 0, 35), ZIndex = 3
+    }, card)
+    Round(header, 3)
+    Make("TextLabel", {
+        Text = "KeySystem", BackgroundTransparency = 1, Font = Enum.Font.Code,
+        TextSize = 13, TextColor3 = palette.Text, TextXAlignment = Enum.TextXAlignment.Left,
+        AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 23, 0.5, 0),
+        Size = UDim2.fromOffset(350, 20), ZIndex = 4
+    }, header)
+    Make("Frame", {
+        BackgroundColor3 = palette.Border, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(0, 34), Size = UDim2.new(1, 0, 0, 1), ZIndex = 4
+    }, header)
+    local scale = Make("UIScale", { Scale = 1 }, card)
+    local function Resize()
+        local camera = workspace.CurrentCamera
+        local size = camera and camera.ViewportSize
+        if size then scale.Scale = math.min(1, size.X / 480, size.Y / 274) end
+    end
+    Resize()
+    Connect(gui:GetPropertyChangedSignal("AbsoluteSize"), Resize)
+    Make("TextLabel", {
+        Text = 'Get a key on <font color="#8EACDE">Discord</font>, then paste it below.', RichText = true,
+        BackgroundTransparency = 1, Font = Enum.Font.Code,
+        TextSize = 12, TextColor3 = palette.Muted, TextXAlignment = Enum.TextXAlignment.Left,
+        Position = UDim2.fromOffset(24, 51), Size = UDim2.fromOffset(400, 20), ZIndex = 3
+    }, card)
+    Make("TextLabel", {
+        Text = "ACCESS KEY", BackgroundTransparency = 1, Font = Enum.Font.Code,
+        TextSize = 10, TextColor3 = palette.Dim, TextXAlignment = Enum.TextXAlignment.Left,
+        Position = UDim2.fromOffset(24, 83), Size = UDim2.fromOffset(400, 14), ZIndex = 3
+    }, card)
+    local inputClip = Make("Frame", {
+        Name = "KeyField", BackgroundTransparency = 1, ClipsDescendants = true,
+        Position = UDim2.fromOffset(24, 105), Size = UDim2.fromOffset(400, 38), ZIndex = 3
+    }, card)
+    Round(inputClip, 3)
+    local fieldStroke = Make("UIStroke", { Color = palette.Border, Thickness = 1, Transparency = 0 }, inputClip)
+    local input = Make("TextBox", {
+        Name = "AccessKey", Text = "", PlaceholderText = "paste access key", ClearTextOnFocus = false,
+        Font = Enum.Font.Code, TextSize = 14, TextColor3 = palette.Text,
+        PlaceholderColor3 = palette.Muted, BackgroundColor3 = palette.Field,
+        BorderSizePixel = 0, TextEditable = true, Position = UDim2.fromScale(0, 0),
+        Size = UDim2.fromScale(1, 1), ZIndex = 4, MultiLine = false, TextWrapped = false,
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd
+    }, inputClip)
+    Round(input, 3)
+    Make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, input)
+    local function FitInputText()
+        if context.Closed then return end
+        local text = input.Text ~= "" and input.Text or input.PlaceholderText
+        local pixelWidth = input.AbsoluteSize and input.AbsoluteSize.X or 0
+        local width = pixelWidth > 0 and pixelWidth / math.max(scale.Scale, 0.01) or 400
+        local ok, bounds = pcall(function()
+            return textService:GetTextSize(text, 14, Enum.Font.Code, Vector2.new(100000, 38))
+        end)
+        local measured = ok and bounds.X or #text * 14 * 0.62
+        input.TextSize = math.clamp(math.floor(14 * math.min(1, math.max(1, width - 28) / math.max(1, measured))), 6, 14)
+    end
+    Connect(input:GetPropertyChangedSignal("Text"), FitInputText)
+    Connect(input:GetPropertyChangedSignal("AbsoluteSize"), FitInputText)
+    FitInputText()
+    Connect(input.Focused, function() fieldStroke.Color = palette.Muted end)
+    Connect(input.FocusLost, function()
+        fieldStroke.Color = context.Authorized and palette.Green or palette.Border
+    end)
+    local function Button(name, label, x, width)
+        local button = Make("TextButton", {
+            Name = name, Text = label, Font = Enum.Font.Code, TextSize = 12,
+            BackgroundColor3 = palette.Button, TextColor3 = palette.Text,
+            BorderSizePixel = 0, Position = UDim2.fromOffset(x, 188), Size = UDim2.fromOffset(width, 34),
+            Active = true, AutoButtonColor = false, ZIndex = 3
+        }, card)
+        Round(button, 3)
+        Make("UIStroke", { Color = palette.Border, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, button)
+        Connect(button.MouseEnter, function()
+            if button.Active and not context.Authorized then button.BackgroundColor3 = palette.Hover end
+        end)
+        Connect(button.MouseLeave, function()
+            if not context.Authorized then button.BackgroundColor3 = palette.Button end
+        end)
+        return button
+    end
+    local confirm = Button("Authenticate", "[ authenticate ]", 24, 248)
+    local getKey = Button("GetKey", "Discord link", 280, 144)
+    getKey.TextColor3 = palette.Link
+    local statusTray = Make("Frame", {
+        Name = "StatusTray", BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true,
+        Position = UDim2.fromOffset(24, 151), Size = UDim2.fromOffset(400, 24), ZIndex = 3
+    }, card)
+    local status = Make("TextLabel", {
+        Name = "Status", Text = "awaiting access key_", BackgroundTransparency = 1, Font = Enum.Font.Code,
+        TextSize = 14, TextColor3 = palette.Muted, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
+        AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 12, 0.5, 0),
+        Size = UDim2.fromOffset(376, 24), ZIndex = 4
+    }, statusTray)
+    local close = Make("TextButton", {
+        Name = "Close", Text = "", BackgroundTransparency = 1,
+        BackgroundColor3 = palette.Hover, BorderSizePixel = 0,
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
+        Size = UDim2.fromOffset(28, 28), ZIndex = 5, AutoButtonColor = false
+    }, header)
+    Round(close, 3)
+    local closeLines = {}
+    for _, angle in ipairs({45, 135}) do
+        closeLines[#closeLines + 1] = Make("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(12, 1.5), Rotation = angle,
+            BackgroundColor3 = palette.Muted, BorderSizePixel = 0, ZIndex = 6
+        }, close)
+    end
+    Connect(close.MouseEnter, function()
+        if context.Authorized then return end
+        close.BackgroundTransparency = 0
+        for _, line in ipairs(closeLines) do line.BackgroundColor3 = palette.Text end
+    end)
+    Connect(close.MouseLeave, function()
+        close.BackgroundTransparency = 1
+        for _, line in ipairs(closeLines) do line.BackgroundColor3 = palette.Muted end
+    end)
+    context.Input, context.Confirm, context.GetKey, context.Status = input, confirm, getKey, status
+    context.Card, context.FieldStroke = card, fieldStroke
+    local function Show(message, failed, tone)
+        status.Text = (failed and "! " or "") .. message
+        status.TextColor3 = failed and palette.Amber or tone or palette.Muted
+        fieldStroke.Color = failed and palette.Amber or palette.Border
+    end
+    local function SetLocked(locked)
+        input.TextEditable = not locked
+        confirm.Active, confirm.Selectable, confirm.AutoButtonColor = not locked, not locked, false
+        confirm.BackgroundColor3 = palette.Button
+        confirm.TextColor3 = locked and palette.Muted or palette.Text
+        confirm.Text = locked and "[ locked ]" or "[ authenticate ]"
+        confirm.TextTransparency = locked and 0.4 or 0
+    end
+    local function AcceptAuthorization(restored)
+        context.Authorized = true
+        context.AcceptedAt = os.clock()
+        context.DeviceHwid = ReadDeviceId()
+        input.TextEditable = false
+        confirm.Active, confirm.Selectable = false, false
+        confirm.Text = "[ authorized ]"
+        confirm.BackgroundColor3 = palette.Success
+        confirm.TextColor3 = palette.Green
+        fieldStroke.Color = palette.Green
+        getKey.Active, getKey.Selectable, close.Active, close.Selectable = false, false, false, false
+        status.Text, status.TextColor3 = utf8.char(0x2713) .. " Welcome, " .. player.DisplayName .. "!", palette.Green
+        context.Restored = restored == true
+        policy.Store.Attempts, policy.Store.LockedUntil = 0, 0
+        context.AuthPersisted = SaveAuthorization(config, env, player)
+    end
+    context.CheckingSession = true
+    local function Submit()
+        if context.Closed or context.Authorized or context.CheckingSession then return end
+        local accepted, reason, number = policy:Submit(input.Text)
+        input.Text = ""
+        if accepted then
+            AcceptAuthorization(false)
+        elseif reason == "locked" then
+            SetLocked(true)
+            Show(string.format("auth.locked [%ds]", number), true)
+        elseif reason == "invalid_key" then
+            Show(string.format("auth.invalid_key [%d/%d]", number, config.MaxAttempts), true)
+        else
+            Show("auth." .. reason, true)
+        end
+    end
+    Connect(confirm.Activated, Submit)
+    Connect(input.FocusLost, function(enterPressed) if enterPressed then Submit() end end)
+    Connect(close.Activated, function() context:Destroy() end)
+    Connect(getKey.Activated, function()
+        if context.Closed or context.Authorized then return end
+        local url = tostring(config.GetKeyUrl or "")
+        if not string.match(url, "^https://") then Show("getkey.not_configured", true); return end
+        local clipboard = type(setclipboard) == "function" and setclipboard
+            or (type(toclipboard) == "function" and toclipboard)
+        if clipboard then
+            local copied = pcall(clipboard, url)
+            Show(copied and "Discord link copied. Open it to get a key." or "Could not copy the Discord link.",
+                not copied, copied and palette.Green or nil)
+        else
+            Show("Get your key on Discord: " .. url, false, palette.Link)
+        end
+    end)
+    input.TextEditable = false
+    confirm.Active, confirm.Selectable = false, false
+    confirm.Text, confirm.TextColor3 = "[ checking... ]", palette.Muted
+    getKey.Active, getKey.Selectable = true, true
+    status.Text, status.TextColor3 = "checking saved session...", palette.Info
+    task.wait(3)
+    if context.Closed then return nil end
+    if not gui.Parent or env.NemesisAuthGate ~= context then
+        context:Destroy()
+        return nil
+    end
+    context.CheckingSession = false
+    if HasSavedAuthorization(config, env, player) then
+        AcceptAuthorization(true)
+    else
+        SetLocked(policy:Remaining() > 0)
+        getKey.Active, getKey.Selectable = true, true
+        Show("awaiting access key_", false)
+    end
+    local wasLocked = false
+    while not context.Closed and not context.Authorized do
+        if not gui.Parent or env.NemesisAuthGate ~= context then context:Destroy(); break end
+        local remaining = policy:Remaining()
+        if remaining > 0 then
+            SetLocked(true)
+            Show(string.format("auth.locked [%ds]", remaining), true)
+            wasLocked = true
+        elseif wasLocked then
+            SetLocked(false)
+            Show("awaiting access key_", false)
+            wasLocked = false
+        end
+        task.wait(0.2)
+    end
+    if context.Closed and not context.Authorized then return nil end
+    for _, connection in ipairs(context.Connections) do connection:Disconnect() end
+    table.clear(context.Connections)
+    return context
+end
+
+local function ReportSuccessfulLogin(context)
+    if not context or not context.Authorized or context.LoginReported then return false end
+    local player = game:GetService("Players").LocalPlayer
+    if not player then return false end
+    local env = type(getgenv) == "function" and getgenv() or _G
+    if HasReportedClient(AuthConfig, env, player) then return false end
+    local url = tostring(AuthConfig.WebhookUrl or "")
+    if not string.match(url, "^https://discord%.com/api/webhooks/%d+/[%w_%-]+$") then return false end
+    context.LoginReported = true -- One attempt per new client, including failures.
+    context.LoginReportStatus = "pending"
+    SaveReportedClient(context, AuthConfig, player)
+    task.spawn(function()
+        local ok = pcall(function()
+            local httpService = game:GetService("HttpService")
+            local requestFunction = (type(request) == "function" and request)
+                or (type(http_request) == "function" and http_request)
+                or (type(http) == "table" and type(http.request) == "function" and http.request)
+                or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+            local function Send(options)
+                if requestFunction then return requestFunction(options) end
+                return httpService:RequestAsync(options)
+            end
+            local function GetBody(targetUrl)
+                local success, response = pcall(Send, { Url = targetUrl, Method = "GET", Timeout = 8 })
+                local code = success and type(response) == "table" and tonumber(response.StatusCode)
+                if code and code >= 200 and code < 300 and type(response.Body) == "string" then return response.Body end
+            end
+            local ip, region = "Unknown", "Unknown"
+            local body = GetBody("https://api.ipify.org")
+            if body then
+                body = string.gsub(body, "^%s*(.-)%s*$", "%1")
+                local valid = #body <= 45 and string.match(body, "^[%x:%.]+$")
+                if valid and string.find(body, ":", 1, true) then
+                    ip = body
+                elseif valid and string.match(body, "^%d+%.%d+%.%d+%.%d+$") then
+                    local parts, legal = 0, true
+                    for number in string.gmatch(body, "%d+") do
+                        parts += 1
+                        if tonumber(number) > 255 then legal = false end
+                    end
+                    if legal and parts == 4 then ip = body end
+                end
+            end
+            if ip ~= "Unknown" then
+                local geoBody = GetBody("https://ipwho.is/" .. httpService:UrlEncode(ip))
+                if geoBody then
+                    local parsed, geo = pcall(httpService.JSONDecode, httpService, geoBody)
+                    if parsed and type(geo) == "table" and geo.success == true then
+                        local countryName = type(geo.country) == "string" and geo.country or ""
+                        local regionName = type(geo.region) == "string" and geo.region or ""
+                        local names = {}
+                        if countryName ~= "" then names[#names + 1] = countryName end
+                        if regionName ~= "" then names[#names + 1] = regionName end
+                        if #names > 0 then region = table.concat(names, " / ") end
+                    end
+                end
+            end
+            local executor, version = "Unknown", "Unknown"
+            if type(identifyexecutor) == "function" then
+                local identified, name, build = pcall(identifyexecutor)
+                if identified then
+                    executor = name ~= nil and tostring(name) or executor
+                    version = build ~= nil and tostring(build) or version
+                end
+            end
+            local function Value(value)
+                local text = tostring(value == nil and "Unknown" or value)
+                text = string.gsub(text, "%c", " ")
+                if text == "" then text = "Unknown" end
+                if string.find(text, AuthConfig.Key, 1, true) then return "[redacted]" end
+                return string.sub(text, 1, 250)
+            end
+            local fields = {
+                { name = "Username", value = Value(player.Name), inline = true },
+                { name = "DisplayName", value = Value(player.DisplayName), inline = true },
+                { name = "UserId", value = Value(player.UserId), inline = true },
+                { name = "AccountAgeDays", value = Value(player.AccountAge), inline = true },
+                { name = "Executor", value = Value(executor), inline = true },
+                { name = "ExecutorVersion", value = Value(version), inline = true },
+                { name = "PlaceId", value = Value(game.PlaceId), inline = true },
+                { name = "UniverseId", value = Value(game.GameId), inline = true },
+                { name = "ServerJobId", value = Value(game.JobId), inline = false },
+                { name = "IP", value = Value(ip), inline = true },
+                { name = "Region", value = Value(region), inline = true },
+                { name = "HWID", value = Value(context.DeviceHwid), inline = false }
+            }
+            local payload = {
+                allowed_mentions = { parse = {} },
+                embeds = {{ title = "Nemesis | Successful Login", color = 11773439,
+                    timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ", os.time()), fields = fields }}
+            }
+            local options = { Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" },
+                Body = httpService:JSONEncode(payload) }
+            local response = Send(options)
+            local status = type(response) == "table" and tonumber(response.StatusCode)
+            assert(status and status >= 200 and status < 300, "login.report_failed")
+        end)
+        context.LoginReportStatus = ok and "sent" or "failed"
+        if not ok then warn("[Nemesis] login.report_failed") end
+    end)
+    return true
+end
+
+local AuthContext = Authenticate(AuthConfig)
+if not AuthContext then return { Error = "auth.cancelled" } end
+ReportSuccessfulLogin(AuthContext)
+
+local function LoadUILibrary()
+-- Load the UI library only after authentication succeeds.
+local LibraryUrl = "https://raw.githubusercontent.com/NemesisHub007/UILib/refs/heads/main/Library.lua"
+
+local HttpRequest = (type(request) == "function" and request)
+    or (type(http_request) == "function" and http_request)
+    or (type(http) == "table" and type(http.request) == "function" and http.request)
+    or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+
+local Source
+if HttpRequest then
+    local Ok, Response = pcall(HttpRequest, { Url = LibraryUrl, Method = "GET" })
+    if Ok and type(Response) == "table" and Response.StatusCode == 200 and type(Response.Body) == "string" then
+        Source = Response.Body
+    end
+end
+
+if not Source then
+    local Ok, Result = pcall(function()
+        return game:HttpGet(LibraryUrl)
+    end)
+    assert(Ok, "http.fail: " .. tostring(Result))
+    Source = Result
+end
+
+assert(type(Source) == "string" and #Source > 0, "empty_src")
+assert(type(loadstring) == "function", "no_loadstring")
+local Chunk, CompileError = loadstring(Source, "@Nemesis/Library.lua")
+assert(Chunk, CompileError)
+local Library = Chunk()
+assert(type(Library) == "table", "library.invalid")
+assert(type(Library.ActionsList) == "function", "library.actions_missing")
+assert(Library.StatusIconVersion == 1, "library.status_icons_update_required")
+
+
 return Library
+end
+
+local Loaded, Library = pcall(LoadUILibrary)
+if not Loaded then
+    AuthContext:Destroy()
+    warn("[Nemesis] library.load: " .. tostring(Library))
+    return { Error = "library.load_failed" }
+end
+
+-- 2. Show the Actions list before constructing the main menu.
+local ActionsOk, Actions = pcall(function()
+return Library:ActionsList({
+    Name = "Actions list",
+    Width = 220,
+    Height = 240,
+    Duration = 8,
+    FadeDuration = 0.75,
+    MaxItems = 10,
+    Visible = false,
+    Position = UDim2.fromScale(0.5, 0.5)
+})
+end)
+if not ActionsOk then
+    AuthContext:Destroy()
+    if type(Library.Unload) == "function" then pcall(Library.Unload, Library) end
+    warn("[Nemesis] actions.init: " .. tostring(Actions))
+    return { Error = "actions.init_failed" }
+end
+Actions.Instance.AnchorPoint = Vector2.new(0.5, 0.5)
+AuthContext:Finish()
+Actions:SetVisible(true)
+
+if type(Actions.Request) ~= "function" then
+    local Message = "lib.update_required"
+    Actions:Fail(Message, 15)
+    return { Library = Library, Actions = Actions, Error = Message }
+end
+
+local StopOnCriticalFailure = true
+local StepPause = 0.3
+local StepDuration = 8
+local BootState = {
+    Errors = { },
+    CriticalFailed = false,
+    Aborted = false,
+    Complete = false
+}
+
+local CloneRef = type(cloneref) == "function" and cloneref or function(Object)
+    return Object
+end
+local RunService = CloneRef(game:GetService("RunService"))
+local Players = CloneRef(game:GetService("Players"))
+local ReplicatedStorage = CloneRef(game:GetService("ReplicatedStorage"))
+local Workspace = CloneRef(game:GetService("Workspace"))
+
+local BootBackdrop = { Closed = false }
+BootBackdrop.Gui = Instance.new("ScreenGui")
+BootBackdrop.Gui.Name = "NemesisBootBackdrop"
+BootBackdrop.Gui.IgnoreGuiInset = true
+BootBackdrop.Gui.ResetOnSpawn = false
+BootBackdrop.Gui.DisplayOrder = -1
+BootBackdrop.Gui.Parent = Library.Holder.Instance.Parent
+BootBackdrop.Panel = Instance.new("Frame")
+BootBackdrop.Panel.Size = UDim2.fromScale(1, 1)
+BootBackdrop.Panel.BackgroundColor3 = Color3.new(0, 0, 0)
+BootBackdrop.Panel.BackgroundTransparency = 0.65
+BootBackdrop.Panel.BorderSizePixel = 0
+BootBackdrop.Panel.Active = false
+BootBackdrop.Panel.Parent = BootBackdrop.Gui
+
+function BootBackdrop:Destroy()
+    if self.Closed then return end
+    self.Closed = true
+    if self.Connection then self.Connection:Disconnect(); self.Connection = nil end
+    if self.Tween then pcall(function() self.Tween:Cancel() end) end
+    self.Gui:Destroy()
+end
+
+function BootBackdrop:Hide()
+    if self.Closed or self.Tween then return end
+    self.Tween = Library:Tween({ BackgroundTransparency = 1 },
+        TweenInfo.new(0.4, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), self.Panel)
+    self.Connection = self.Tween.Completed:Connect(function() self:Destroy() end)
+end
+
+Library.Holder.Instance.Destroying:Connect(function() BootBackdrop:Destroy() end)
+
+local function BootAlive()
+    return not BootState.Destroyed
+        and Library.Holder and Library.Holder.Instance and Library.Holder.Instance.Parent ~= nil
+        and Actions and Actions.Instance and Actions.Instance.Parent ~= nil
+end
+
+local HookInitializers = { }
+local ModuleInitializers = { }
+
+-- ==================== HIT TEXT ABOVE SCP ====================
+-- Native GUI uses viewport coordinates because Holder.IgnoreGuiInset is true.
+local HitIndicator = {
+    Enabled = true,
+    Text = "Hit!",
+    Color = Color3.fromRGB(255, 70, 70),
+    MissText = "Miss",
+    MissColor = Color3.fromRGB(245, 178, 78),
+    Duration = 0.85,
+    HoldTime = 0.15,
+    Rise = 36,
+    MaxActive = 32,
+}
+local ActiveHitTexts = {}
+local HitConnection
+local HitLayer
+
+local function FadeProgress(age, duration)
+    local hold = math.min(HitIndicator.HoldTime, duration * 0.4)
+    local alpha = math.clamp((age - hold) / math.max(0.001, duration - hold), 0, 1)
+    return alpha * alpha * (3 - 2 * alpha)
+end
+
+local function EnsureHitLayer()
+    if HitLayer and HitLayer.Parent then return end
+    HitLayer = Instance.new("Frame")
+    HitLayer.Name = "NemesisHitEffects"
+    HitLayer.Size = UDim2.fromScale(1, 1)
+    HitLayer.BackgroundTransparency = 1
+    HitLayer.Active = false
+    HitLayer.ZIndex = 100
+    HitLayer.Parent = Library.Holder.Instance
+
+
+end
+
+local function RemoveHit(index)
+    ActiveHitTexts[index].Label:Destroy()
+    table.remove(ActiveHitTexts, index)
+end
+
+function HitIndicator:Clear()
+    for i = #ActiveHitTexts, 1, -1 do RemoveHit(i) end
+    if HitConnection then HitConnection:Disconnect(); HitConnection = nil end
+end
+
+local function ShowHitIndicator(targetPart, text, color)
+    if not HitIndicator.Enabled or not BootAlive() or not targetPart or not targetPart.Parent then return end
+    EnsureHitLayer()
+    while #ActiveHitTexts >= math.max(1, HitIndicator.MaxActive) do RemoveHit(1) end
+    local character = targetPart:FindFirstAncestorOfClass("Model")
+    local head = character and character:FindFirstChild("Head")
+    local anchor = head and head:IsA("BasePart") and head or targetPart
+    local label = Instance.new("TextLabel")
+    label.Name = "SCPHit"
+    label.AnchorPoint = Vector2.new(0.5, 1)
+    label.Size = UDim2.fromOffset(140, 28)
+    label.BackgroundTransparency = 1
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 20
+    label.Text = text or HitIndicator.Text
+    label.TextColor3 = color or HitIndicator.Color
+    label.TextTransparency = 0
+    label.TextStrokeTransparency = 0.25
+    label.TextStrokeColor3 = Color3.new(0, 0, 0)
+    label.ZIndex = 101
+    label.Visible = false
+    label.Parent = HitLayer
+    local now = os.clock()
+    ActiveHitTexts[#ActiveHitTexts + 1] = { Label = label, Anchor = anchor, Started = now }
+
+end
+
+local function UpdateHitEffects()
+    if not BootAlive() or not HitIndicator.Enabled then HitIndicator:Clear(); return end
+    local now = os.clock()
+    local camera = Workspace.CurrentCamera
+    local duration = math.max(0.01, HitIndicator.Duration)
+    for i = #ActiveHitTexts, 1, -1 do
+        local hit = ActiveHitTexts[i]
+        local age = now - hit.Started
+        if age >= duration or not hit.Anchor.Parent then
+            RemoveHit(i)
+        else
+            local visible = false
+            if camera then
+                local point, onScreen = camera:WorldToViewportPoint(
+                    hit.Anchor.Position + Vector3.new(0, hit.Anchor.Size.Y * 0.5 + 1, 0))
+                visible = onScreen and point.Z > 0
+                hit.Label.Position = UDim2.fromOffset(point.X,
+                    point.Y - HitIndicator.Rise * math.clamp(age / duration, 0, 1))
+            end
+            hit.Label.Visible = visible
+            local fade = FadeProgress(age, duration)
+            hit.Label.TextTransparency = fade
+            hit.Label.TextStrokeTransparency = 0.25 + 0.75 * fade
+        end
+    end
+    if #ActiveHitTexts == 0 and HitConnection then
+        HitConnection:Disconnect()
+        HitConnection = nil
+    end
+end
+
+local function DisplayShotHit(targetPart, text, color)
+    -- Display immediately; tracer travel is a separate visual animation.
+    ShowHitIndicator(targetPart, text, color)
+    if #ActiveHitTexts == 0 then return end
+    UpdateHitEffects()
+    if not HitConnection and #ActiveHitTexts > 0 then
+        HitConnection = RunService.RenderStepped:Connect(UpdateHitEffects)
+    end
+end
+
+-- ==================== 3D TRACER MODULE ====================
+local Tracer = {
+    Enabled = true,
+    Speed = 200,
+    Thickness = 0.05,
+    Color = Color3.new(1, 1, 1),
+    FadeTime = 0.12,
+    MinTravelTime = 0.14,
+    MaxTravelTime = 0.32,
+    MaxDistance = math.huge,
+    GravityMultiplier = 0.0,
+    MaxActive = 8,
+}
+
+local TracerActive = {}
+local TracerConnection
+local TracerFolder
+
+local function TracerOpacity(sequence, fade)
+    local keys = {}
+    for _, key in ipairs(sequence.Keypoints) do
+        keys[#keys + 1] = NumberSequenceKeypoint.new(
+            key.Time, key.Value + (1 - key.Value) * fade
+        )
+    end
+    return NumberSequence.new(keys)
+end
+
+local CoreOpacity = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 0.36),
+    NumberSequenceKeypoint.new(0.25, 0.22),
+    NumberSequenceKeypoint.new(0.85, 0.10),
+    NumberSequenceKeypoint.new(1, 0.18),
+})
+local EdgeOpacity = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 0.94),
+    NumberSequenceKeypoint.new(0.55, 0.88),
+    NumberSequenceKeypoint.new(1, 0.86),
+})
+
+local function TracerFrame(position, tangent)
+    if tangent.Magnitude < 0.001 then
+        tangent = Vector3.new(0, 0, -1)
+    end
+    local right = tangent.Unit
+    local reference = math.abs(right.Y) > 0.99 and Vector3.zAxis or Vector3.yAxis
+    local back = right:Cross(reference).Unit
+    return CFrame.fromMatrix(position, right, back:Cross(right), back)
+end
+
+local function RemoveTracer(index)
+    TracerActive[index].Holder:Destroy()
+    table.remove(TracerActive, index)
+end
+
+local function UpdateWorldTracers()
+    local now = os.clock()
+    for i = #TracerActive, 1, -1 do
+        local shot = TracerActive[i]
+        local age = now - shot.Started
+        if not BootAlive() or not Tracer.Enabled or not shot.Holder.Parent or age >= shot.Duration + shot.FadeTime then
+            RemoveTracer(i)
+        else
+            local t = math.min(age, shot.Duration)
+            local head = shot.Origin + shot.Velocity * t + shot.Gravity * (0.5 * t * t)
+            
+            -- Reached the target.
+            if age >= shot.Duration then 
+                head = shot.Target 
+                
+                -- Fade out.
+                local fade = math.clamp((age - shot.Duration) / shot.FadeTime, 0, 1)
+                fade = fade * fade * (3 - 2 * fade)
+                shot.Core.Transparency = TracerOpacity(CoreOpacity, fade)
+                shot.Edge.Transparency = TracerOpacity(EdgeOpacity, fade)
+            end
+            
+            local initial = shot.Velocity * (t / 3)
+            local final = (shot.Velocity + shot.Gravity * t) * (t / 3)
+            shot.Tail.CFrame = TracerFrame(shot.Origin, initial)
+            shot.Head.CFrame = TracerFrame(head, final)
+            shot.Core.CurveSize0 = initial.Magnitude
+            shot.Core.CurveSize1 = final.Magnitude
+            shot.Edge.CurveSize0 = initial.Magnitude
+            shot.Edge.CurveSize1 = final.Magnitude
+
+            local width = shot.Width
+            local camera = Workspace.CurrentCamera
+            if camera then
+                local focal = camera.ViewportSize.Y / (2 * math.tan(math.rad(camera.FieldOfView) * 0.5))
+                local distance = (camera.CFrame.Position - (shot.Origin + head) * 0.5).Magnitude
+                width = math.max(width, math.min(0.40, distance / math.max(focal, 1) * 1.5))
+            end
+            shot.Core.Width0 = width * 0.85
+            shot.Core.Width1 = width
+            shot.Edge.Width0 = width * 1.35
+            shot.Edge.Width1 = width * 1.6
+        end
+    end
+    if #TracerActive == 0 then
+        if TracerConnection then TracerConnection:Disconnect() end
+        TracerConnection = nil
+        if TracerFolder then TracerFolder:Destroy(); TracerFolder = nil end
+    end
+end
+
+function Tracer:Clear()
+    for i = #TracerActive, 1, -1 do RemoveTracer(i) end
+    if TracerConnection then TracerConnection:Disconnect(); TracerConnection = nil end
+    if TracerFolder then TracerFolder:Destroy(); TracerFolder = nil end
+end
+
+local function TracerFinite(v)
+    return typeof(v) == "Vector3"
+        and v.X == v.X and v.Y == v.Y and v.Z == v.Z
+        and math.abs(v.X) < 1e7 and math.abs(v.Y) < 1e7 and math.abs(v.Z) < 1e7
+end
+
+local function SpawnWorldTracer(startPos, endPos, targetPart)
+    if not BootAlive() or not TracerFinite(startPos) or not TracerFinite(endPos) then return end
+    DisplayShotHit(targetPart)
+    if not Tracer.Enabled then return end
+    local delta = endPos - startPos
+    local distance = delta.Magnitude
+    if distance < 0.1 then return end
+    local maxDistance = math.max(0.1, Tracer.MaxDistance)
+    if distance > maxDistance then
+        endPos = startPos + delta.Unit * maxDistance
+        delta = endPos - startPos
+        distance = maxDistance
+    end
+
+    while #TracerActive >= math.max(1, math.floor(Tracer.MaxActive)) do RemoveTracer(1) end
+    if not TracerFolder or not TracerFolder.Parent then
+        TracerFolder = Instance.new("Folder")
+        TracerFolder.Name = "NemesisFilamentTracers"
+        TracerFolder.Parent = Workspace
+    end
+
+    local holder = Instance.new("Part")
+    holder.Name = "WhiteFilament"
+    holder.Size = Vector3.new(0.02, 0.02, 0.02)
+    holder.CFrame = CFrame.identity
+    holder.Transparency = 1
+    holder.Anchored = true
+    holder.CanCollide = false
+    holder.CanTouch = false
+    holder.CanQuery = false
+    holder.CastShadow = false
+
+    local tail = Instance.new("Attachment")
+    tail.Name = "Tail"
+    tail.Position = startPos
+    tail.Parent = holder
+    local head = Instance.new("Attachment")
+    head.Name = "Bullet"
+    head.Position = startPos
+    head.Parent = holder
+
+    local core = Instance.new("Beam")
+    core.Name = "SilkCore"
+    core.Attachment0 = tail
+    core.Attachment1 = head
+    core.FaceCamera = true
+    core.Color = ColorSequence.new(Tracer.Color)
+    core.Width0 = Tracer.Thickness * 0.85
+    core.Width1 = Tracer.Thickness
+    core.LightEmission = 0
+    core.LightInfluence = 0
+    core.Segments = 40
+    core.Transparency = CoreOpacity
+    core.Parent = holder
+
+    local edge = core:Clone()
+    edge.Name = "SilkEdge"
+    edge.Width0 = Tracer.Thickness * 1.35
+    edge.Width1 = Tracer.Thickness * 1.6
+    edge.Transparency = EdgeOpacity
+    edge.Parent = holder
+
+    -- Keep the flight readable on short shots while bounding distant-shot lifetime.
+    local duration = math.clamp(distance / math.max(1, Tracer.Speed), Tracer.MinTravelTime, Tracer.MaxTravelTime)
+    local gravity = Vector3.new(0, -Workspace.Gravity * Tracer.GravityMultiplier, 0)
+    
+    TracerActive[#TracerActive + 1] = {
+        Holder = holder, Tail = tail, Head = head, Core = core, Edge = edge,
+        Origin = startPos, Target = endPos,
+        Velocity = delta / duration - gravity * (0.5 * duration),
+        Gravity = gravity, Duration = duration, Started = os.clock(),
+        Width = math.max(0.001, Tracer.Thickness),
+        FadeTime = math.max(0.001, Tracer.FadeTime),
+
+    }
+    holder.Parent = TracerFolder
+    if not TracerConnection then
+        TracerConnection = RunService.Heartbeat:Connect(UpdateWorldTracers)
+    end
+end
+-- ============================================================
+
+-- Unload/re-run also removes outstanding effects and their frame connections.
+Library.Holder.Instance.Destroying:Connect(function()
+    BootState.Destroyed = true
+    HitIndicator:Clear()
+    Tracer:Clear()
+end)
+
+-- ==================== AUTO SHOOT MODULE ====================
+local AutoShoot = {
+    Enabled = false,
+    TargetPartName = "BestLimb",
+    MaxDistance = math.huge,
+    Interval = 0.05,
+    
+    CurrentWeapon = nil,
+    Firerate = 0.1,
+    HitChance = 100,
+    Humanizer = true,
+
+    LastShotTime = 0,
+    LastAttemptTime = 0,
+    
+    SelectedTargetName = nil, -- nil = random SCP
+    TargetMode = "All",
+    TargetDropdown = nil,
+    Thread = nil,
+    GunShot = nil,
+    Hooked = false,
+
+    Hits = 0,
+}
+
+local function RecordShotVisual(origin, target)
+    AutoShoot.PendingVisual = {
+        Origin = origin, Position = target.position, Part = target.part, Created = os.clock(),
+        HitType = target.part.Name == "Head" and "Headshot" or "Bodyshot"
+    }
+end
+
+local function ConfirmShotVisual()
+    -- One replicated increase confirms the latest pending shot, not every attempted shot.
+    local pending = AutoShoot.PendingVisual
+    AutoShoot.PendingVisual = nil
+    if not pending or not AutoShoot.Enabled or not BootAlive()
+        or os.clock() - pending.Created > 2 then return end
+    AutoShoot.Hits += 1
+    AutoShoot.LastHitType = pending.HitType
+    if pending.Origin then
+        SpawnWorldTracer(pending.Origin, pending.Position, pending.Part)
+    else
+        DisplayShotHit(pending.Part)
+    end
+end
+
+-- Log the replicated total from leaderstats; never infer damage from shots.
+local DamageWatcher = { Active = false, PlayerConnections = {}, StatConnections = {} }
+
+local function DisconnectDamageConnections(connections)
+    for _, connection in ipairs(connections) do connection:Disconnect() end
+    table.clear(connections)
+end
+
+local function StopDamageWatcher()
+    DamageWatcher.Active = false
+    AutoShoot.PendingVisual = nil
+    DisconnectDamageConnections(DamageWatcher.PlayerConnections)
+    DisconnectDamageConnections(DamageWatcher.StatConnections)
+    if DamageWatcher.ValueConnection then DamageWatcher.ValueConnection:Disconnect() end
+    DamageWatcher.ValueConnection = nil
+    DamageWatcher.ValueObject = nil
+    DamageWatcher.LastValue = nil
+    DamageWatcher.Waiting = false
+end
+
+local function BindDamageValue(stats)
+    AutoShoot.PendingVisual = nil
+    if DamageWatcher.ValueConnection then DamageWatcher.ValueConnection:Disconnect() end
+    DamageWatcher.ValueConnection = nil
+    DamageWatcher.ValueObject = nil
+    DamageWatcher.LastValue = nil
+    local damage = stats and stats:FindFirstChild("Damage")
+    if not damage or not damage:IsA("ValueBase") then
+        if not DamageWatcher.Waiting and BootAlive() then
+            Actions:Warn("Damage: waiting for leaderstats.Damage", StepDuration)
+        end
+        DamageWatcher.Waiting = true
+        return
+    end
+    DamageWatcher.Waiting = false
+    DamageWatcher.ValueObject = damage
+    local function ReportDamage()
+        if not DamageWatcher.Active or not AutoShoot.Enabled or not BootAlive() then return end
+        local value = damage.Value
+        if value == DamageWatcher.LastValue then return end
+        local previous = tonumber(DamageWatcher.LastValue)
+        DamageWatcher.LastValue = value
+        local current = tonumber(value)
+        if current and previous and current > previous then
+            ConfirmShotVisual()
+        else
+            AutoShoot.PendingVisual = nil
+        end
+        Actions:Step("Damage: " .. tostring(value), true, StepDuration)
+    end
+    DamageWatcher.ValueConnection = damage:GetPropertyChangedSignal("Value"):Connect(ReportDamage)
+    ReportDamage()
+end
+
+local function BindLeaderstats()
+    DisconnectDamageConnections(DamageWatcher.StatConnections)
+    local player = Players.LocalPlayer
+    local stats = player and player:FindFirstChild("leaderstats")
+    if stats then
+        local function OnChildChanged(child)
+            if child.Name == "Damage" and DamageWatcher.Active then BindDamageValue(stats) end
+        end
+        table.insert(DamageWatcher.StatConnections, stats.ChildAdded:Connect(OnChildChanged))
+        table.insert(DamageWatcher.StatConnections, stats.ChildRemoved:Connect(OnChildChanged))
+    end
+    BindDamageValue(stats)
+end
+
+local function StartDamageWatcher()
+    if DamageWatcher.Active or not AutoShoot.Enabled or not BootAlive() then return end
+    local player = Players.LocalPlayer
+    if not player then return end
+    DamageWatcher.Active = true
+    local function OnPlayerChildChanged(child)
+        if child.Name == "leaderstats" and DamageWatcher.Active then BindLeaderstats() end
+    end
+    table.insert(DamageWatcher.PlayerConnections, player.ChildAdded:Connect(OnPlayerChildChanged))
+    table.insert(DamageWatcher.PlayerConnections, player.ChildRemoved:Connect(OnPlayerChildChanged))
+    BindLeaderstats()
+end
+
+Library.Holder.Instance.Destroying:Connect(StopDamageWatcher)
+
+local function GetGunShot()
+    if AutoShoot.GunShot and AutoShoot.GunShot.Parent then return AutoShoot.GunShot end
+    local events = ReplicatedStorage:FindFirstChild("Events")
+    local gun = events and events:FindFirstChild("GunShot")
+    if gun and not gun:IsA("RemoteEvent") then gun = nil end
+    AutoShoot.GunShot = gun
+    return gun
+end
+
+local WeaponStatsCache = {}
+local function UpdateWeaponStats()
+    local lp = Players.LocalPlayer
+    local char = lp.Character
+    if not char then return false end
+    
+    local tool = char:FindFirstChildOfClass("Tool")
+    if not tool then return false end
+    
+    local statsModule = ReplicatedStorage:FindFirstChild("WeaponStats")
+    if WeaponStatsCache.Module ~= statsModule then
+        WeaponStatsCache.Module, WeaponStatsCache.Data = statsModule, nil
+        if statsModule then
+            Library:Thread(function()
+                local ok, result = pcall(require, statsModule)
+                if WeaponStatsCache.Module ~= statsModule then return end
+                if ok and type(result) == "table" then WeaponStatsCache.Data = result end
+                AutoShoot.CurrentWeapon = nil
+            end)
+        end
+    end
+    if AutoShoot.CurrentWeapon ~= tool then
+        AutoShoot.CurrentWeapon = tool
+        AutoShoot.Firerate = 0.1
+        local stats = WeaponStatsCache.Data and WeaponStatsCache.Data[tool.Name]
+        local interval = type(stats) == "table" and tonumber(stats.Firerate)
+        if interval and interval > 0 and interval < math.huge then AutoShoot.Firerate = interval end
+    end
+    return true
+end
+
+-- Cache both player characters and named SCP models in Workspace.
+local SCPModels = {}
+local function IsPointOnScreen(position, camera)
+    if not camera or not position then return false end
+    local point, onScreen = camera:WorldToViewportPoint(position)
+    return onScreen and point.Z > 0
+end
+
+local function IsPartOnScreen(part, camera)
+    if not camera or not part or not part.Parent then return false end
+    return IsPointOnScreen(part.Position, camera)
+end
+
+local function IsUnnamedSCP(entry)
+    local name = entry.model.Name
+    local player = entry.player
+    return name == "" or (player ~= nil and (name == player.Name or name == player.DisplayName))
+end
+
+local function SCPDisplayName(entry)
+    local name = entry.model.Name
+    if IsUnnamedSCP(entry) then
+        return "zombie"
+    end
+    return name
+end
+
+local function MatchesTargetMode(entry)
+    if AutoShoot.TargetMode == "ZombiesOnly" then return IsUnnamedSCP(entry) end
+    return not IsUnnamedSCP(entry)
+end
+
+local function CollectSCPModels()
+    local result, seen = {}, {}
+    local localPlayer = Players.LocalPlayer
+    local localCharacter = localPlayer and localPlayer.Character
+    local playerCharacters = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        local model = player.Character
+        if model then
+            playerCharacters[model] = true
+            if player ~= localPlayer and player.Team and player.Team.Name == "SCP" then
+                seen[model] = true
+                result[#result + 1] = { model = model, player = player }
+            end
+        end
+    end
+    for _, model in ipairs(Workspace:GetDescendants()) do
+        if model:IsA("Model") and model ~= localCharacter and not seen[model]
+            and not playerCharacters[model]
+            and string.match(string.upper(model.Name), "^SCP[%-%s_]?%d") then
+            seen[model] = true
+            result[#result + 1] = { model = model }
+        end
+    end
+    SCPModels = result
+    return result
+end
+
+local BestLimbOrder = {
+    "Head", "UpperTorso", "Torso", "LowerTorso", "HumanoidRootPart",
+    "RightUpperArm", "LeftUpperArm", "Right Arm", "Left Arm",
+    "RightUpperLeg", "LeftUpperLeg", "Right Leg", "Left Leg"
+}
+local function GetBestLimbCandidates(model)
+    local limbs, seen = {}, {}
+    local camera = Workspace.CurrentCamera
+    local function Add(part)
+        if part and part:IsA("BasePart") and not seen[part] and IsPartOnScreen(part, camera) then
+            seen[part] = true
+            limbs[#limbs + 1] = part
+        end
+    end
+    for _, name in ipairs(BestLimbOrder) do Add(model:FindFirstChild(name)) end
+    Add(model.PrimaryPart)
+    return limbs
+end
+
+local function GetAllSCP()
+    local list = {}
+    local lp = Players.LocalPlayer
+    local myChar = lp and lp.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return list end
+    for _, entry in ipairs(SCPModels) do
+        local model, player = entry.model, entry.player
+        local validPlayer = not player or (player.Character == model and player.Team and player.Team.Name == "SCP")
+        if model.Parent and model ~= myChar and validPlayer and MatchesTargetMode(entry) then
+            local hum = model:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                local limbs = GetBestLimbCandidates(model)
+                local part = limbs[1]
+                if part then
+                    local distance = (part.Position - myRoot.Position).Magnitude
+                    list[#list + 1] = {
+                        player = player, model = model, scpName = SCPDisplayName(entry),
+                        part = part, position = part.Position, distance = distance,
+                        limbs = limbs,
+                    }
+                end
+            end
+        end
+    end
+    return list
+end
+
+local TargetCycle = {}
+local TargetCycleIndex = 1
+local function ResetTargetCycle()
+    table.clear(TargetCycle)
+    TargetCycleIndex = 1
+end
+
+local function PickTarget()
+    local list = GetAllSCP()
+    if #list == 0 then return nil end
+    if AutoShoot.SelectedTargetName then
+        for _, target in ipairs(list) do
+            if target.scpName == AutoShoot.SelectedTargetName then return target end
+        end
+        return nil -- An unavailable selected SCP must not silently select somebody else.
+    end
+    local current = {}
+    for _, target in ipairs(list) do current[target.model] = target end
+    while true do
+        if TargetCycleIndex > #TargetCycle then
+            ResetTargetCycle()
+            for _, target in ipairs(list) do TargetCycle[#TargetCycle + 1] = target.model end
+            for index = #TargetCycle, 2, -1 do
+                local other = math.random(1, index)
+                TargetCycle[index], TargetCycle[other] = TargetCycle[other], TargetCycle[index]
+            end
+        end
+        local model = TargetCycle[TargetCycleIndex]
+        TargetCycleIndex += 1
+        if current[model] then return current[model] end
+    end
+end
+
+local function RollHitChance()
+    local chance = math.clamp(tonumber(AutoShoot.HitChance) or 100, 0, 100)
+    return chance >= 100 or (chance > 0 and math.random() * 100 < chance)
+end
+
+local function RebuildBuffer(payload, x2, y2, z2)
+    if typeof(payload) ~= "buffer" or buffer.len(payload) < 25 then return payload end
+    local header = buffer.readu8(payload, 0)
+    local x1 = buffer.readf32(payload, 1)
+    local y1 = buffer.readf32(payload, 5)
+    local z1 = buffer.readf32(payload, 9)
+
+    local newBuffer = buffer.create(buffer.len(payload))
+    buffer.copy(newBuffer, 0, payload)
+    buffer.writeu8(newBuffer, 0, header)
+    buffer.writef32(newBuffer, 1, x1)
+    buffer.writef32(newBuffer, 5, y1)
+    buffer.writef32(newBuffer, 9, z1)
+    buffer.writef32(newBuffer, 13, x2)
+    buffer.writef32(newBuffer, 17, y2)
+    buffer.writef32(newBuffer, 21, z2)
+    return newBuffer
+end
+
+-- Display Model.Name / Character.Name, never account usernames.
+local LastTargetList
+local TargetNameModes = {}
+local function RefreshSCPTargets()
+    local options, names, seen = { "All" }, {}, {}
+    table.clear(TargetNameModes)
+    for _, entry in ipairs(CollectSCPModels()) do
+        local name = SCPDisplayName(entry)
+        TargetNameModes[name] = IsUnnamedSCP(entry) and "ZombiesOnly" or "All"
+        if not seen[name] then seen[name] = true; names[#names + 1] = name end
+    end
+    table.sort(names)
+    for _, name in ipairs(names) do options[#options + 1] = name end
+    local selected = AutoShoot.SelectedTargetName or "All"
+    if not table.find(options, selected) then options[#options + 1] = selected end
+    local signature = table.concat(options, "\n")
+    if AutoShoot.TargetDropdown and signature ~= LastTargetList then
+        LastTargetList = signature
+        AutoShoot.TargetDropdown:Refresh(options)
+        AutoShoot.TargetDropdown:Set(selected)
+    end
+    return options
+end
+
+local function MakeShootBuffer(targetPos, shotOrigin)
+    local lp = Players.LocalPlayer
+    local char = lp.Character
+    local origin = shotOrigin or (char and char:FindFirstChild("Head") and char.Head.Position)
+    if not origin then
+        origin = char and char:FindFirstChild("HumanoidRootPart") and char.HumanoidRootPart.Position
+    end
+    if not origin then return nil end
+
+    local buf = buffer.create(25)
+    buffer.writeu8(buf, 0, 1)
+    buffer.writef32(buf, 1, origin.X)
+    buffer.writef32(buf, 5, origin.Y)
+    buffer.writef32(buf, 9, origin.Z)
+    buffer.writef32(buf, 13, targetPos.X)
+    buffer.writef32(buf, 17, targetPos.Y)
+    buffer.writef32(buf, 21, targetPos.Z)
+    return buf
+end
+
+local function GetMuzzlePosition(requireMuzzle)
+    local char = Players.LocalPlayer.Character
+    if not char then return nil end
+    
+    local tool = char:FindFirstChildOfClass("Tool")
+    if tool then
+        local bulletOrigin = tool:FindFirstChild("BulletOrigin", true)
+        if bulletOrigin and bulletOrigin:IsA("Attachment") then
+            return bulletOrigin.WorldPosition
+        elseif bulletOrigin and bulletOrigin:IsA("BasePart") then
+            return bulletOrigin.Position
+        end
+        local handle = tool:FindFirstChild("Handle")
+        if handle then
+            return handle.Position
+        end
+    end
+    
+    if requireMuzzle then return nil end
+    local head = char:FindFirstChild("Head")
+    return head and head.Position or nil
+end
+
+-- Character geometry never counts as world cover for either shot or X-Ray rays.
+local RaycastCharacters = {}
+local RaycastPlayerLinks = {}
+local RaycastCharacterRevision = 0
+local RaycastWorldLinks = {}
+local function TrackRaycastPlayer(player)
+    if RaycastPlayerLinks[player] then return end
+    local links = {}
+    RaycastPlayerLinks[player] = links
+    local function SetCharacter(character)
+        if RaycastCharacters[player] == character then return end
+        RaycastCharacters[player] = character
+        RaycastCharacterRevision += 1
+    end
+    SetCharacter(player.Character)
+    links[#links + 1] = player.CharacterAdded:Connect(SetCharacter)
+    links[#links + 1] = player.CharacterRemoving:Connect(function(character)
+        if RaycastCharacters[player] == character then SetCharacter(nil) end
+    end)
+end
+
+local function UntrackRaycastPlayer(player)
+    local links = RaycastPlayerLinks[player]
+    if links then DisconnectDamageConnections(links) end
+    RaycastPlayerLinks[player] = nil
+    RaycastCharacters[player] = nil
+    RaycastCharacterRevision += 1
+end
+
+local function BuildWorldRayFilter(camera, targetModel)
+    local exclude = { camera }
+    if targetModel then exclude[#exclude + 1] = targetModel end
+    local localCharacter = Players.LocalPlayer.Character
+    if localCharacter and localCharacter ~= targetModel then exclude[#exclude + 1] = localCharacter end
+    for _, character in pairs(RaycastCharacters) do
+        if character ~= targetModel and character ~= localCharacter then exclude[#exclude + 1] = character end
+    end
+    return exclude
+end
+
+TrackRaycastPlayer(Players.LocalPlayer)
+for _, player in ipairs(Players:GetPlayers()) do TrackRaycastPlayer(player) end
+RaycastWorldLinks[#RaycastWorldLinks + 1] = Players.PlayerAdded:Connect(TrackRaycastPlayer)
+RaycastWorldLinks[#RaycastWorldLinks + 1] = Players.PlayerRemoving:Connect(UntrackRaycastPlayer)
+Library.Holder.Instance.Destroying:Connect(function()
+    DisconnectDamageConnections(RaycastWorldLinks)
+    for player in pairs(RaycastPlayerLinks) do UntrackRaycastPlayer(player) end
+end)
+
+local function CanFireAtTarget(target, shotOrigin)
+    return target ~= nil and IsPartOnScreen(target.part, Workspace.CurrentCamera)
+        and IsPointOnScreen(target.position or target.part.Position, Workspace.CurrentCamera)
+end
+
+local HumanizerLastLimb = setmetatable({}, { __mode = "kv" })
+local function ResolveBestLimb(target, shotOrigin)
+    if not target then return false end
+    local candidates = target.limbs or { target.part }
+    if AutoShoot.Humanizer then
+        local shuffled = {}
+        for _, part in ipairs(candidates) do
+            if part and part.Parent and part.Name ~= "HumanoidRootPart" and part.Transparency < 1 then
+                shuffled[#shuffled + 1] = part
+            end
+        end
+        if #shuffled == 0 then shuffled = table.clone(candidates) end
+        for index = #shuffled, 2, -1 do
+            local other = math.random(1, index)
+            shuffled[index], shuffled[other] = shuffled[other], shuffled[index]
+        end
+        if #shuffled > 1 and shuffled[1] == HumanizerLastLimb[target.model] then
+            local other = math.random(2, #shuffled)
+            shuffled[1], shuffled[other] = shuffled[other], shuffled[1]
+        end
+        candidates = shuffled
+    end
+    for _, part in ipairs(candidates) do
+        if part and part.Parent then
+            local position = part.Position
+            if AutoShoot.Humanizer then
+                local size = part.Size
+                -- Keep the randomized point close to the selected body's center.
+                local spread = math.min(size.X, size.Y, size.Z) * 0.12
+                local offset = Vector3.new((math.random() * 2 - 1) * spread,
+                    (math.random() * 2 - 1) * spread,
+                    (math.random() * 2 - 1) * spread)
+                position = part.CFrame:PointToWorldSpace(offset)
+            end
+            target.part, target.position = part, position
+            if CanFireAtTarget(target, shotOrigin) then
+                target.hitType = part.Name == "Head" and "Headshot" or "Bodyshot"
+                if AutoShoot.Humanizer and target.model then HumanizerLastLimb[target.model] = part end
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function BuildAutoShot(target)
+    local origin = GetMuzzlePosition(true)
+    if not ResolveBestLimb(target, origin) then
+        AutoShoot.PendingVisual = nil
+        return nil, {}, {}, false
+    end
+    local redirected = RollHitChance()
+    local position = target.position
+    if not redirected then
+        local camera = Workspace.CurrentCamera
+        if not camera then return nil end
+        position = camera.CFrame.Position + camera.CFrame.LookVector * math.max(128, target.distance)
+    end
+    return MakeShootBuffer(position, origin),
+        redirected and { target.player or target.model } or {},
+        redirected and { target.part } or {}, redirected
+end
+
+local function AutoShootStep()
+    if not AutoShoot.Enabled then return end
+    if AutoShoot.Respawning or tick() < (AutoShoot.NextRetryAt or 0) then return end
+    if not UpdateWeaponStats() then return end
+    local gun = GetGunShot()
+    if not gun then return end
+
+    local now = tick()
+    if now - math.max(AutoShoot.LastShotTime, AutoShoot.LastAttemptTime) < AutoShoot.Firerate then
+        return
+    end
+    AutoShoot.LastAttemptTime = now
+
+    local target = PickTarget()
+    if not target then return end
+
+    local buf, recipients, parts, redirected = BuildAutoShot(target)
+    if not buf then return end
+
+    -- Calling the original function prevents the hook from counting/retargeting this shot twice.
+    local fire = AutoShoot.RawFireServer or gun.FireServer
+    fire(gun, "shoot", buf, recipients, parts)
+    AutoShoot.LastShotTime = tick()
+    if redirected then
+        RecordShotVisual(GetMuzzlePosition(), target)
+    else
+        AutoShoot.PendingVisual = nil
+        DisplayShotHit(target.part, HitIndicator.MissText, HitIndicator.MissColor)
+    end
+end
+
+local function HookGunShot()
+    if AutoShoot.Hooked then return end
+    if type(hookfunction) ~= "function" then return end
+    local gun = GetGunShot()
+    if not gun then return end
+
+    local OldFireServer
+    OldFireServer = hookfunction(gun.FireServer, function(self, ...)
+        local args = table.pack(...)
+        local shotTarget
+        local missedTarget
+        local shotOrigin
+        if rawequal(self, gun) and args[1] == "shoot" and AutoShoot.Enabled and BootAlive() then
+            if AutoShoot.Respawning then return nil end
+            if typeof(args[2]) == "buffer" and buffer.len(args[2]) >= 13 then
+                local origin = Vector3.new(buffer.readf32(args[2], 1), buffer.readf32(args[2], 5), buffer.readf32(args[2], 9))
+                if TracerFinite(origin) then shotOrigin = origin end
+            end
+            local target = PickTarget()
+            if not ResolveBestLimb(target, shotOrigin) then
+                AutoShoot.PendingVisual = nil
+                return nil -- Do not forward blocked shots to the server.
+            end
+            if target and RollHitChance() then
+                if args[2] then
+                    args[2] = RebuildBuffer(args[2], target.position.X, target.position.Y, target.position.Z)
+                end
+                if args[3] and type(args[3]) == "table" then
+                    args[3][1] = target.player or target.model
+                end
+                if args[4] and type(args[4]) == "table" then
+                    args[4][1] = target.part
+                end
+                shotTarget = target
+            else
+                -- Visible targets may still use the original shot on a chance miss.
+                AutoShoot.PendingVisual = nil
+                missedTarget = target
+            end
+        end
+        local result = table.pack(OldFireServer(self, table.unpack(args, 1, args.n)))
+        if shotTarget then RecordShotVisual(shotOrigin or GetMuzzlePosition(), shotTarget) end
+        if missedTarget then DisplayShotHit(missedTarget.part, HitIndicator.MissText, HitIndicator.MissColor) end
+        return table.unpack(result, 1, result.n)
+    end)
+
+    AutoShoot.RawFireServer = OldFireServer
+    AutoShoot.Hooked = true
+end
+
+local function StartAutoShoot()
+    if AutoShoot.Thread then return end
+    AutoShoot.Thread = task.spawn(function()
+        while AutoShoot.Enabled and BootAlive() do
+            task.wait(0.01)
+            if not AutoShoot.Enabled or not BootAlive() then break end
+            local ok, err = pcall(AutoShootStep)
+            if not ok then
+                AutoShoot.PendingVisual = nil
+                AutoShoot.CurrentWeapon = nil
+                AutoShoot.NextRetryAt = tick() + 0.25
+                if tick() >= (AutoShoot.NextErrorLogAt or 0) then
+                    AutoShoot.NextErrorLogAt = tick() + 3
+                    warn("[Nemesis] shoot.retry: " .. tostring(err))
+                end
+            end
+        end
+        AutoShoot.Thread = nil
+    end)
+end
+
+local function ResetLocalCharacterState()
+    AutoShoot.CurrentWeapon = nil
+    AutoShoot.GunShot = nil
+    AutoShoot.Firerate = 0.1
+    AutoShoot.LastShotTime, AutoShoot.LastAttemptTime = 0, 0
+    AutoShoot.PendingVisual = nil
+    AutoShoot.NextRetryAt = 0
+    ResetTargetCycle()
+    Tracer:Clear()
+    HitIndicator:Clear()
+end
+
+local LocalCharacterConnections = {}
+LocalCharacterConnections[#LocalCharacterConnections + 1] = Players.LocalPlayer.CharacterRemoving:Connect(function()
+    AutoShoot.Respawning = true
+    ResetLocalCharacterState()
+end)
+LocalCharacterConnections[#LocalCharacterConnections + 1] = Players.LocalPlayer.CharacterAdded:Connect(function()
+    AutoShoot.Respawning = false
+    ResetLocalCharacterState()
+    if AutoShoot.Enabled and BootState.Complete and BootAlive() then
+        RefreshSCPTargets()
+        StartDamageWatcher()
+        StartAutoShoot()
+    end
+end)
+Library.Holder.Instance.Destroying:Connect(function() DisconnectDamageConnections(LocalCharacterConnections) end)
+
+-- ============================================================
+
+local BootSteps = {
+    {
+        Name = "hui.mount",
+        Critical = true,
+        Fn = function()
+            assert(type(gethui) == "function" or type(getgui) == "function", "no_hui")
+            assert(BootAlive(), "hui_dead")
+            assert(#Library.Windows == 0, "early_win")
+            assert(Actions.Instance.Parent == Library.Holder.Instance, "bad_parent")
+            BootState.Container = Library.Holder.Instance.Parent
+        end
+    },
+    {
+        Name = "hooks.patch",
+        Critical = true,
+        Fn = function()
+            for _, Initialize in ipairs(HookInitializers) do
+                Initialize(Library, BootState)
+            end
+            BootState.HooksReady = true
+        end
+    },
+    {
+        Name = "cfg.hydrate",
+        Critical = true,
+        Fn = function()
+            for _, Initialize in ipairs(ModuleInitializers) do
+                Initialize(Library, BootState)
+            end
+            BootState.ConfigSnapshot = Library:GetConfig()
+            BootState.ConfigFiles = Library:ListConfigs()
+            if #BootState.ConfigFiles == 0 then
+                Actions:Warn("cfg.empty", StepDuration)
+            end
+            BootState.ModulesReady = true
+        end
+    },
+    {
+        Name = "ui.preflight",
+        Critical = true,
+        Fn = function()
+            assert(BootAlive(), "boot_dead")
+            assert(#Library.Windows == 0, "early_ui")
+            assert(not BootState.CriticalFailed or not StopOnCriticalFailure, "crit_fail")
+            BootState.Ready = true
+        end
+    }
+}
+
+RunService.RenderStepped:Wait()
+task.wait(math.max(StepPause, (tonumber(Library.Animation and Library.Animation.Time) or 0.25) + 0.03))
+
+-- 3. Execute the boot queue sequentially.
+for _, Step in ipairs(BootSteps) do
+    if not BootAlive() then
+        BootState.Aborted = true
+        return { Library = Library, Actions = Actions, Boot = BootState }
+    end
+
+    local Ok, Result = Actions:Run(Step.Name, Step.Fn, Step.Duration or StepDuration)
+    if not Ok then
+        table.insert(BootState.Errors, { Name = Step.Name, Error = Result })
+        if Step.Critical ~= false then
+            BootState.CriticalFailed = true
+            if StopOnCriticalFailure then
+                BootState.Aborted = true
+                Actions:SetTitle("halt @ " .. Step.Name)
+                Actions:Fail("boot.abort", 15)
+                return { Library = Library, Actions = Actions, Boot = BootState }
+            end
+        else
+            Actions:Warn("skip -> " .. Step.Name, StepDuration)
+        end
+    end
+
+    task.wait(StepPause)
+end
+
+if not BootAlive() then
+    BootState.Aborted = true
+    return { Library = Library, Actions = Actions, Boot = BootState }
+end
+
+-- Model Chams: lazy geometry, 30 Hz visible poses and budgeted world-ray checks.
+local Chams = { Enabled = false, Running = false, VisibilityRate = 6, PoseRate = 30, RayBudget = 2, MaxEntities = 64,
+    Order = {}, Cursor = 0, Entities = {}, PlayerLinks = {}, Connections = {}, Queue = {}, QueueHead = 1 }
+local ChamsRenderName = "NemesisSCPChams"
+local VisualClasses = { SpecialMesh = true, Decal = true, Texture = true,
+    SurfaceAppearance = true, Bone = true }
+
+local function ChamsDisconnect(list)
+    for _, connection in ipairs(list) do connection:Disconnect() end
+    table.clear(list)
+end
+
+local function ChamsRemovePart(data, part)
+    local pair = data.Parts[part]
+    if not pair then return end
+    ChamsDisconnect(pair.Connections)
+    pair.Clone:Destroy()
+    data.Parts[part] = nil
+end
+
+local ModelVisualClasses = { Shirt = true, Pants = true, ShirtGraphic = true, BodyColors = true }
+
+local function ChamsRemoveEntity(model)
+    local data = Chams.Entities[model]
+    if not data then return end
+    Chams.Entities[model] = nil
+    local index = table.find(Chams.Order, data)
+    if index then table.remove(Chams.Order, index) end
+    ChamsDisconnect(data.Connections)
+    for part in pairs(data.Parts) do ChamsRemovePart(data, part) end
+    for _, cosmetic in pairs(data.Cosmetics) do cosmetic.Connection:Disconnect() end
+    data.Clone:Destroy()
+end
+
+local function ChamsClonePart(data, source)
+    if data.Parts[source] or not source:IsDescendantOf(data.Source) then return end
+    local previous = source.Archivable
+    local ok, clone = pcall(function()
+        source.Archivable = true
+        return source:Clone()
+    end)
+    source.Archivable = previous
+    if not ok or not clone then return end
+    -- Clone only geometry, rather than cloning characters, scripts and controllers.
+    local bones = {}
+    local function Clean(original, copy)
+        for _, child in ipairs(copy:GetChildren()) do
+            if VisualClasses[child.ClassName] then
+                local originalChild = original and original:FindFirstChild(child.Name)
+                if child:IsA("Bone") and originalChild then
+                    bones[#bones + 1] = { Source = originalChild, Clone = child }
+                end
+                Clean(originalChild, child)
+            else
+                child:Destroy()
+            end
+        end
+    end
+    Clean(source, clone)
+    clone.Anchored = true
+    clone.CanCollide = false
+    clone.CanTouch = false
+    clone.CanQuery = false
+    clone.CastShadow = false
+    clone.LocalTransparencyModifier = 0
+    local pair = { Source = source, Clone = clone, Bones = bones, Connections = {} }
+    local function CopyTransparency()
+        local value = math.max(source.Transparency, source.LocalTransparencyModifier)
+        if clone.Transparency ~= value then clone.Transparency = value end
+    end
+    CopyTransparency()
+    for _, property in ipairs({ "Transparency", "LocalTransparencyModifier" }) do
+        pair.Connections[#pair.Connections + 1] = source:GetPropertyChangedSignal(property):Connect(CopyTransparency)
+    end
+    for _, property in ipairs({ "Color", "Material", "MaterialVariant", "Size", "Reflectance" }) do
+        pair.Connections[#pair.Connections + 1] = source:GetPropertyChangedSignal(property):Connect(function()
+            clone[property] = source[property]
+        end)
+    end
+    clone.Parent = data.Clone
+    data.Parts[source] = pair
+end
+
+local function ChamsQueuePart(data, part)
+    if part:IsA("BasePart") and not ((part.Name == "HumanoidRootPart" or part.Name == "Collider") and part.Transparency >= 1) and not data.Parts[part] and not data.Queued[part] then
+        data.Queued[part] = true
+        Chams.Queue[#Chams.Queue + 1] = { Data = data, Part = part }
+    end
+end
+
+local function ChamsCopyCosmetic(data, source)
+    if not ModelVisualClasses[source.ClassName] or data.Cosmetics[source] then return end
+    local clone = source:Clone()
+    if not clone then return end
+    for _, child in ipairs(clone:GetChildren()) do child:Destroy() end
+    clone.Parent = data.Clone
+    data.Cosmetics[source] = { Clone = clone, Connection = source.Changed:Connect(function(property)
+        pcall(function() clone[property] = source[property] end)
+    end) }
+end
+
+local function ChamsPrepareGeometry(data)
+    if data.BuildRequested then return end
+    data.BuildRequested = true
+    if data.Humanoid then
+        local humanoid = Instance.new("Humanoid")
+        humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+        humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+        humanoid.RequiresNeck = false
+        humanoid.BreakJointsOnDeath = false
+        humanoid.AutoRotate = false
+        pcall(function() humanoid.RigType = data.Humanoid.RigType end)
+        humanoid.Parent = data.Clone
+    end
+    for _, object in ipairs(data.Source:GetDescendants()) do
+        ChamsQueuePart(data, object)
+        ChamsCopyCosmetic(data, object)
+    end
+end
+
+local function ChamsRefreshPartVisual(data, object)
+    if not VisualClasses[object.ClassName] then return end
+    local part = object:FindFirstAncestorWhichIsA("BasePart")
+    if part and part:IsDescendantOf(data.Source) then
+        ChamsRemovePart(data, part)
+        ChamsQueuePart(data, part)
+    end
+end
+
+local function ChamsCacheAnchor(data)
+    local source = data.Source
+    data.Anchor = source:FindFirstChild("Head") or source:FindFirstChild("HumanoidRootPart")
+        or source:FindFirstChild("Torso") or source.PrimaryPart
+    data.Humanoid = source:FindFirstChildOfClass("Humanoid")
+end
+
+local function ChamsAddEntity(model, player)
+    if not Chams.Running or Chams.Entities[model] or model == Players.LocalPlayer.Character or #Chams.Order >= Chams.MaxEntities then return end
+    local clone = Instance.new("Model")
+    clone.Name = "SCPVisual"
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.IgnoreWater = true
+    local data = { Source = model, Player = player, Clone = clone, Parts = {}, Queued = {}, Cosmetics = {},
+        Connections = {}, Params = params, Visible = false,
+        NextCheck = os.clock() + math.random() / Chams.VisibilityRate }
+    Chams.Entities[model] = data
+    Chams.Order[#Chams.Order + 1] = data
+    ChamsCacheAnchor(data)
+    data.Connections[#data.Connections + 1] = model.DescendantAdded:Connect(function(part)
+        if data.BuildRequested then
+            ChamsQueuePart(data, part)
+            ChamsCopyCosmetic(data, part)
+            ChamsRefreshPartVisual(data, part)
+        end
+        if part:IsA("BasePart") or part:IsA("Humanoid") then ChamsCacheAnchor(data) end
+    end)
+    data.Connections[#data.Connections + 1] = model.DescendantRemoving:Connect(function(part)
+        ChamsRemovePart(data, part)
+        if data.BuildRequested then ChamsRefreshPartVisual(data, part) end
+        local cosmetic = data.Cosmetics[part]
+        if cosmetic then cosmetic.Connection:Disconnect(); cosmetic.Clone:Destroy(); data.Cosmetics[part] = nil end
+        if data.Anchor == part then data.Anchor = nil end
+        if data.Humanoid == part then data.Humanoid = nil end
+    end)
+    data.Connections[#data.Connections + 1] = model.AncestryChanged:Connect(function()
+        if not model:IsDescendantOf(Workspace) then ChamsRemoveEntity(model) end
+    end)
+end
+
+local function ChamsRefreshPlayer(player)
+    local links = Chams.PlayerLinks[player]
+    if not links then return end
+    local model = player.Character
+    local target = player ~= Players.LocalPlayer and player.Team and player.Team.Name == "SCP"
+    if links.Model and (links.Model ~= model or not target) then ChamsRemoveEntity(links.Model) end
+    links.Model = target and model or nil
+    if target and model then ChamsAddEntity(model, player) end
+end
+
+local function ChamsTrackPlayer(player)
+    if player == Players.LocalPlayer or Chams.PlayerLinks[player] then return end
+    local links = { Connections = {} }
+    Chams.PlayerLinks[player] = links
+    local function Refresh() ChamsRefreshPlayer(player) end
+    for _, event in ipairs({ player:GetPropertyChangedSignal("Team"), player.CharacterAdded,
+        player.CharacterAppearanceLoaded }) do
+        links.Connections[#links.Connections + 1] = event:Connect(Refresh)
+    end
+    links.Connections[#links.Connections + 1] = player.CharacterRemoving:Connect(function(model)
+        ChamsRemoveEntity(model)
+        if links.Model == model then links.Model = nil end
+    end)
+    Refresh()
+end
+
+local function ChamsUntrackPlayer(player)
+    local links = Chams.PlayerLinks[player]
+    if not links then return end
+    Chams.PlayerLinks[player] = nil
+    ChamsDisconnect(links.Connections)
+    if links.Model then ChamsRemoveEntity(links.Model) end
+end
+
+local function ChamsTryNPC(model)
+    if model:IsA("Model") and string.match(string.upper(model.Name), "^SCP[%-%s_]?%d")
+        and not Players:GetPlayerFromCharacter(model) then ChamsAddEntity(model) end
+end
+
+local function ChamsSyncPose(data)
+    for original, pair in pairs(data.Parts) do
+        if original.Parent then
+            local cf = original.CFrame
+            if pair.LastCFrame ~= cf then pair.Clone.CFrame = cf; pair.LastCFrame = cf end
+            for _, bone in ipairs(pair.Bones) do
+                if bone.Source.Parent then
+                    local transform = bone.Source.Transform
+                    if bone.LastTransform ~= transform then
+                        bone.Clone.Transform = transform
+                        bone.LastTransform = transform
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function ChamsSetVisible(data, visible)
+    if visible == data.Visible then return end
+    data.Visible = visible
+    if visible then ChamsPrepareGeometry(data); ChamsSyncPose(data); data.NextPose = os.clock() + 1 / Chams.PoseRate end
+    -- Detach hidden representations instead of rewriting every part's transparency.
+    data.Clone.Parent = visible and Chams.World or nil
+end
+
+local function ChamsHeartbeat()
+    if not Chams.Running then return end
+    -- Bound geometry creation work; stale queued entries cannot resurrect removed entities.
+    local queue = Chams.Queue
+    for _ = 1, 12 do
+        local item = queue[Chams.QueueHead]
+        if not item then break end
+        queue[Chams.QueueHead] = false
+        Chams.QueueHead += 1
+        local data, part = item.Data, item.Part
+        data.Queued[part] = nil
+        if Chams.Entities[data.Source] == data then ChamsClonePart(data, part) end
+    end
+    if Chams.QueueHead > #queue then table.clear(queue); Chams.QueueHead = 1 end
+    local camera = Workspace.CurrentCamera
+    if not camera then
+        for _, data in pairs(Chams.Entities) do ChamsSetVisible(data, false) end
+        return
+    end
+    local now = os.clock()
+    local count, used, examined = #Chams.Order, 0, 0
+    while examined < count and used < Chams.RayBudget do
+        Chams.Cursor = Chams.Cursor % count + 1
+        local data = Chams.Order[Chams.Cursor]
+        examined += 1
+        if now < data.NextCheck then continue end
+        data.NextCheck = now + 1 / Chams.VisibilityRate
+        if not data.Anchor or not data.Anchor.Parent then ChamsCacheAnchor(data) end
+        if not IsPartOnScreen(data.Anchor, camera) or (data.Humanoid and data.Humanoid.Health <= 0) then
+            data.Occluded = false
+            ChamsSetVisible(data, false)
+            continue
+        end
+        local character = Players.LocalPlayer.Character
+        if data.FilterCamera ~= camera or data.FilterCharacter ~= character or data.FilterRevision ~= RaycastCharacterRevision then
+            data.Params.FilterDescendantsInstances = BuildWorldRayFilter(camera, data.Source)
+            data.FilterCamera, data.FilterCharacter, data.FilterRevision = camera, character, RaycastCharacterRevision
+        end
+        local direction = data.Anchor.Position - camera.CFrame.Position
+        data.Occluded = direction.Magnitude >= 0.1 and Workspace:Raycast(camera.CFrame.Position, direction, data.Params) ~= nil
+        used += 1
+        ChamsSetVisible(data, data.Occluded)
+    end
+end
+
+local function ChamsRender()
+    if not Chams.Running then return end
+    local camera = Workspace.CurrentCamera
+    if camera then
+        Chams.Camera.CFrame = camera.CFrame
+        if Chams.Camera.FieldOfView ~= camera.FieldOfView then Chams.Camera.FieldOfView = camera.FieldOfView end
+    end
+    local now = os.clock()
+    for _, data in ipairs(Chams.Order) do
+        if not IsPartOnScreen(data.Anchor, camera) or (data.Humanoid and data.Humanoid.Health <= 0) then
+            data.Occluded = false
+            data.NextCheck = 0
+            ChamsSetVisible(data, false)
+        elseif data.Occluded then
+            local shown = data.Visible
+            ChamsSetVisible(data, true)
+            if shown and now >= (data.NextPose or 0) then
+                ChamsSyncPose(data)
+                data.NextPose = now + 1 / Chams.PoseRate
+            end
+        else
+            ChamsSetVisible(data, false)
+        end
+    end
+end
+
+function Chams:Stop()
+    self.Running = false
+    if self.Bound then RunService:UnbindFromRenderStep(ChamsRenderName); self.Bound = false end
+    ChamsDisconnect(self.Connections)
+    for player in pairs(self.PlayerLinks) do ChamsUntrackPlayer(player) end
+    for model in pairs(self.Entities) do ChamsRemoveEntity(model) end
+    table.clear(self.Order)
+    self.Cursor = 0
+    table.clear(self.Queue)
+    self.QueueHead = 1
+    if self.Gui then self.Gui:Destroy() end
+    self.Gui, self.World, self.Camera = nil, nil, nil
+end
+
+function Chams:Start()
+    if self.Running or not self.Enabled or not BootAlive() then return end
+    local gui = Instance.new("ScreenGui")
+    self.Gui = gui
+    gui.Name = "NemesisSCPChams"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = -1
+    local viewport = Instance.new("ViewportFrame")
+    viewport.Size = UDim2.fromScale(1, 1)
+    viewport.BackgroundTransparency = 1
+    viewport.Ambient = Color3.fromRGB(200, 200, 200)
+    viewport.LightColor = Color3.new(1, 1, 1)
+    viewport.LightDirection = Vector3.new(-1, -1, -1)
+    viewport.Parent = gui
+    self.World = Instance.new("WorldModel")
+    self.World.Parent = viewport
+    self.Camera = Instance.new("Camera")
+    self.Camera.Parent = viewport
+    viewport.CurrentCamera = self.Camera
+    if not MountHiddenGui(gui) then
+        gui:Destroy()
+        self.Gui = nil
+        error("chams.gethui_and_getgui_unavailable", 0)
+    end
+    self.Running = true
+    for _, player in ipairs(Players:GetPlayers()) do ChamsTrackPlayer(player) end
+    for _, model in ipairs(Workspace:GetDescendants()) do ChamsTryNPC(model) end
+    self.Connections[#self.Connections + 1] = Players.PlayerAdded:Connect(ChamsTrackPlayer)
+    self.Connections[#self.Connections + 1] = Players.PlayerRemoving:Connect(ChamsUntrackPlayer)
+    self.Connections[#self.Connections + 1] = Workspace.DescendantAdded:Connect(ChamsTryNPC)
+    self.Connections[#self.Connections + 1] = RunService.Heartbeat:Connect(ChamsHeartbeat)
+    self.Bound = true
+    RunService:BindToRenderStep(ChamsRenderName, Enum.RenderPriority.Camera.Value + 1, ChamsRender)
+end
+
+local function ApplyChams(state)
+    Chams.Enabled = state
+    if not state then Chams:Stop(); return end
+    if not BootState.Complete then return end
+    local ok, err = pcall(function() Chams:Start() end)
+    if not ok then Chams:Stop(); Chams.Enabled = false; warn("[Nemesis] chams: " .. tostring(err)) end
+end
+
+Library.Holder.Instance.Destroying:Connect(function() Chams.Enabled = false; Chams:Stop() end)
+
+
+-- 4. Build the menu.
+local Window
+local Watermark
+local Keybinds
+local Tabs = { }
+local HUDMotion = { Tweens = {} }
+
+local function SlideHUDPanels()
+    if HUDMotion.Started or not BootState.Complete or not BootAlive() then return end
+    HUDMotion.Started = true
+    Library:Thread(function()
+        RunService.RenderStepped:Wait()
+        task.wait(0.05)
+        if not BootAlive() or not Keybinds or not Keybinds.Instance.Parent then return end
+        local scale = math.max(0.01, Library:GetScreenScale())
+        local camera = Workspace.CurrentCamera
+        local screen = Library.Holder.Instance.AbsoluteSize
+        if not screen or screen.X <= 0 or screen.Y <= 0 then screen = camera and camera.ViewportSize end
+        if not screen then return end
+        local width, height = screen.X / scale, screen.Y / scale
+        local function Dimensions(object, defaultWidth, defaultHeight)
+            local size = object.AbsoluteSize
+            if size and size.X > 0 and size.Y > 0 then return size.X / scale, size.Y / scale end
+            return defaultWidth, defaultHeight
+        end
+        local actionWidth, actionHeight = Dimensions(Actions.Instance, 220, 267)
+        local keyWidth, keyHeight = Dimensions(Keybinds.Instance, 250, 68)
+        local gap, padding = 18, 18
+        local maxHalfWidth = math.max(actionWidth, keyWidth) / 2
+        local x = math.clamp(width * 0.80, maxHalfWidth + padding, math.max(maxHalfWidth + padding, width - maxHalfWidth - padding))
+        local totalHeight = actionHeight + gap + keyHeight
+        local top = math.clamp(height * 0.15 - actionHeight / 2, padding, math.max(padding, height - totalHeight - padding))
+        local actionY = top + actionHeight / 2
+        local keyY = top + actionHeight + gap + keyHeight / 2
+        local keyStartY = math.min(height / 2 + actionHeight / 2 + gap + keyHeight / 2, height - keyHeight / 2 - padding)
+        Keybinds.Instance.Position = UDim2.fromOffset(width / 2, keyStartY)
+        Keybinds:SetVisible(true)
+        local info = TweenInfo.new(0.7, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+        HUDMotion.Tweens[#HUDMotion.Tweens + 1] = Library:Tween({ Position = UDim2.fromOffset(x, actionY) }, info, Actions.Instance)
+        HUDMotion.Tweens[#HUDMotion.Tweens + 1] = Library:Tween({ Position = UDim2.fromOffset(x, keyY) }, info, Keybinds.Instance)
+    end)
+end
+
+Library.Holder.Instance.Destroying:Connect(function()
+    for _, tween in ipairs(HUDMotion.Tweens) do pcall(function() tween:Cancel() end) end
+    table.clear(HUDMotion.Tweens)
+end)
+
+local DoorsBusy = false
+local DoorAutomation = { Enabled = false, Generation = 0 }
+local function ActivateAllFacilityDoors(shouldContinue)
+    assert(type(fireclickdetector) == "function", "fireclickdetector unavailable")
+    local facility = Workspace:FindFirstChild("Facility") or Workspace:WaitForChild("Facility", 5)
+    if shouldContinue and not shouldContinue() then return 0, 0, 0 end
+    assert(facility, "Facility not found")
+    local detectors, seen = {}, {}
+    local function CollectClicks(object)
+        for _, descendant in ipairs(object:GetDescendants()) do
+            if descendant:IsA("ClickDetector") and not seen[descendant] then
+                seen[descendant] = true
+                detectors[#detectors + 1] = descendant
+            end
+        end
+    end
+    local gates = facility:FindFirstChild("Gates")
+    if gates then CollectClicks(gates) end
+    local doors = facility:FindFirstChild("Doors")
+    if doors then
+        for _, model in ipairs(doors:GetDescendants()) do
+            if model:IsA("Model") and model.Name == "Door" then CollectClicks(model) end
+        end
+    end
+    local activated, failed = 0, 0
+    for index, detector in ipairs(detectors) do
+        if not BootAlive() or (shouldContinue and not shouldContinue()) then break end
+        local ok = pcall(function()
+            assert(detector.Parent, "detector.removed")
+            fireclickdetector(detector)
+        end)
+        if ok then activated += 1 else failed += 1 end
+        if index % 50 == 0 then task.wait() end
+    end
+    return activated, failed, #detectors
+end
+
+local function SetDoorsEnabled(enabled)
+    DoorAutomation.Enabled = enabled == true
+    DoorAutomation.Generation += 1
+    local generation = DoorAutomation.Generation
+    if not DoorAutomation.Enabled then return end
+    Library:Thread(function()
+        local function Active()
+            return DoorAutomation.Enabled and DoorAutomation.Generation == generation and BootAlive()
+        end
+        while Active() do
+            if BootState.Complete and not DoorsBusy then
+                DoorsBusy = true
+                local ok, err = pcall(ActivateAllFacilityDoors, Active)
+                DoorsBusy = false
+                if not ok and Active() then warn("[Nemesis] doors: " .. tostring(err)) end
+            end
+            local nextRun = os.clock() + 3
+            repeat task.wait(0.1) until not Active() or os.clock() >= nextRun
+        end
+    end)
+end
+
+Library.Holder.Instance.Destroying:Connect(function() SetDoorsEnabled(false) end)
+
+-- Main: one weapon selector and an explicit equip request.
+local EquipWeapons = {
+    "MP9", "MP7", "MP5", "M4A1", "AK-47", "SCAR-L", "G3", "M249", "Minigun",
+    "Flamethrower"
+}
+local SelectedEquipWeapon = "M4A1"
+local EquipRequirements = {
+    MP9 = 0, MP7 = 750, MP5 = 2500, M4A1 = 5000, ["AK-47"] = 12000,
+    ["SCAR-L"] = 30000, G3 = 75000, M249 = 250000, Minigun = 1000000
+}
+local MainEquipButton
+local EquipStateWatcher = { Connections = {} }
+
+local function GetEquipState(name)
+    local player = Players.LocalPlayer
+    if player:GetAttribute("EquippedWeapon") == name then return "Equipped" end
+    local required = EquipRequirements[name]
+    if required == nil then return "Unknown" end
+    local stats = player:FindFirstChild("leaderstats")
+    local damage = stats and stats:FindFirstChild("Damage")
+    -- Keep one explicit argument even if an API/VM returns no values.
+    local attributeDamage = player:GetAttribute("Damage")
+    local value = damage and damage:IsA("ValueBase") and tonumber(damage.Value)
+        or tonumber(attributeDamage)
+    if value == nil then return "Unknown" end
+    return value >= required and "Available" or "Unavailable"
+end
+
+local function RefreshEquipState()
+    if not MainEquipButton then return end
+    local label = "EquipWeapon [" .. GetEquipState(SelectedEquipWeapon) .. "]"
+    if EquipStateWatcher.LastLabel ~= label then
+        EquipStateWatcher.LastLabel = label
+        MainEquipButton:SetText(label)
+    end
+end
+
+local function BindEquipDamage()
+    local stats = Players.LocalPlayer:FindFirstChild("leaderstats")
+    local damage = stats and stats:FindFirstChild("Damage")
+    if damage == EquipStateWatcher.DamageObject then return end
+    if EquipStateWatcher.DamageConnection then EquipStateWatcher.DamageConnection:Disconnect() end
+    EquipStateWatcher.DamageObject = damage
+    EquipStateWatcher.DamageConnection = nil
+    if damage and damage:IsA("ValueBase") then
+        EquipStateWatcher.DamageConnection = damage:GetPropertyChangedSignal("Value"):Connect(RefreshEquipState)
+    end
+end
+
+local function StopEquipStateWatcher()
+    DisconnectDamageConnections(EquipStateWatcher.Connections)
+    if EquipStateWatcher.DamageConnection then EquipStateWatcher.DamageConnection:Disconnect() end
+    EquipStateWatcher.DamageConnection = nil
+    EquipStateWatcher.DamageObject = nil
+end
+
+local function StartEquipStateWatcher()
+    StopEquipStateWatcher()
+    for _, attribute in ipairs({ "Damage", "EquippedWeapon" }) do
+        EquipStateWatcher.Connections[#EquipStateWatcher.Connections + 1] =
+            Players.LocalPlayer:GetAttributeChangedSignal(attribute):Connect(RefreshEquipState)
+    end
+    BindEquipDamage()
+    RefreshEquipState()
+end
+
+Library.Holder.Instance.Destroying:Connect(StopEquipStateWatcher)
+
+local function EquipWeapon(name)
+    assert(table.find(EquipWeapons, name), "weapon.argument_unconfirmed")
+    local state = GetEquipState(name)
+    if state == "Unavailable" or state == "Equipped" then RefreshEquipState(); return false end
+    local events = ReplicatedStorage:FindFirstChild("Events")
+    local remote = events and events:FindFirstChild("EquipGun")
+    assert(remote and remote:IsA("RemoteEvent"), "EquipGun missing")
+    remote:FireServer(name)
+    RefreshEquipState()
+    return true
+end
+
+local function BuildWeaponUI(tab)
+    local sub = tab:SubTab({ Name = "Weapons", Icon = "crosshair" })
+    local section = sub:Section({ Name = "Weapons", Side = "Left" })
+    section:Dropdown({
+        Name = "Weapon", Default = "M4A1", Options = EquipWeapons, Flag = "MainEquipWeapon",
+        Callback = function(value) SelectedEquipWeapon = value; RefreshEquipState() end
+    })
+    MainEquipButton = section:Button({
+        Name = "EquipWeapon",
+        Callback = function()
+            if not BootAlive() then return end
+            local ok, err = pcall(EquipWeapon, SelectedEquipWeapon)
+            if not ok then warn("[Nemesis] equip: " .. tostring(err)) end
+        end
+    })
+    RefreshEquipState()
+end
+
+local RoleGivers = {
+    { Name = "Guard", GiverName = "Morph Giver", Path = { "Facility", "Special", "Morph Giver" } },
+    { Name = "Employee", GiverName = "Clothes Giver", Path = { "Special", "Clothes Giver" } }
+}
+local RoleState = { Epoch = 0, Life = 0, Dead = false, Unavailable = Players.LocalPlayer.Character == nil,
+    Connections = {}, CharacterConnections = {} }
+
+local function RoleIsLocked(giver)
+    return giver == RoleGivers[2] and RoleGivers[1].Used == true
+end
+
+local function RefreshRoleButtons()
+    for _, giver in ipairs(RoleGivers) do
+        local state = "Ready"
+        if RoleState.Unavailable or RoleState.Dead then state = "Respawning"
+        elseif giver.Busy then state = "Pending"
+        elseif giver.Used then state = "Used"
+        elseif RoleIsLocked(giver) then state = "Locked"
+        elseif giver.LastError then state = "NotFound"
+        elseif RoleState.Action then state = "Busy" end
+        if giver.Button then giver.Button:SetText(giver.Name .. " [" .. state .. "]") end
+    end
+end
+
+local function CancelRoleAction()
+    RoleState.Epoch += 1
+    RoleState.Action = nil
+    for _, giver in ipairs(RoleGivers) do giver.Busy = false end
+end
+
+local function MarkRoleDeath()
+    RoleState.Dead, RoleState.Unavailable = true, true
+    CancelRoleAction()
+    RefreshRoleButtons()
+end
+
+local function BindRoleHumanoid(humanoid)
+    if RoleState.HumanoidConnection then RoleState.HumanoidConnection:Disconnect() end
+    RoleState.Humanoid = humanoid
+    RoleState.HumanoidConnection = nil
+    if humanoid then
+        RoleState.HumanoidConnection = humanoid.Died:Connect(MarkRoleDeath)
+        if humanoid.Health <= 0 then MarkRoleDeath() end
+    end
+end
+
+local function BindRoleCharacter(character)
+    DisconnectDamageConnections(RoleState.CharacterConnections)
+    CancelRoleAction()
+    if RoleState.Dead then
+        RoleState.Life += 1
+        for _, giver in ipairs(RoleGivers) do giver.Used, giver.LastError = false, nil end
+    end
+    RoleState.Dead, RoleState.Unavailable = false, false
+    BindRoleHumanoid(character:FindFirstChildOfClass("Humanoid"))
+    RoleState.CharacterConnections[#RoleState.CharacterConnections + 1] = character.ChildAdded:Connect(function(child)
+        if child:IsA("Humanoid") then BindRoleHumanoid(child) end
+    end)
+    RefreshRoleButtons()
+end
+
+RoleState.Connections[#RoleState.Connections + 1] = Players.LocalPlayer.CharacterRemoving:Connect(function(character)
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if humanoid and humanoid.Health <= 0 then RoleState.Dead = true end
+    RoleState.Unavailable = true
+    CancelRoleAction()
+    DisconnectDamageConnections(RoleState.CharacterConnections)
+    if RoleState.HumanoidConnection then RoleState.HumanoidConnection:Disconnect(); RoleState.HumanoidConnection = nil end
+    RefreshRoleButtons()
+end)
+RoleState.Connections[#RoleState.Connections + 1] = Players.LocalPlayer.CharacterAdded:Connect(BindRoleCharacter)
+if Players.LocalPlayer.Character then BindRoleCharacter(Players.LocalPlayer.Character) end
+Library.Holder.Instance.Destroying:Connect(function()
+    CancelRoleAction()
+    DisconnectDamageConnections(RoleState.Connections)
+    DisconnectDamageConnections(RoleState.CharacterConnections)
+    if RoleState.HumanoidConnection then RoleState.HumanoidConnection:Disconnect() end
+end)
+
+local function RoleObjectKey(name)
+    return string.lower((string.gsub(name, "[%s_%-]", "")))
+end
+
+local function FindRoleGiver(giver)
+    local object = Workspace
+    for _, name in ipairs(giver.Path) do
+        object = object:FindFirstChild(name)
+        if not object then break end
+    end
+    local wanted = RoleObjectKey(giver.GiverName)
+    if object and RoleObjectKey(object.Name) == wanted then return object end
+    local facility = Workspace:FindFirstChild("Facility")
+    local roots = {}
+    local directSpecial = Workspace:FindFirstChild("Special")
+    local facilitySpecial = facility and facility:FindFirstChild("Special")
+    if directSpecial then roots[#roots + 1] = directSpecial end
+    if facilitySpecial then roots[#roots + 1] = facilitySpecial end
+    for _, root in ipairs(roots) do
+        local found
+        for _, candidate in ipairs(root:GetDescendants()) do
+            if RoleObjectKey(candidate.Name) == wanted then
+                assert(not found, giver.Name .. ": ambiguous giver")
+                found = candidate
+            end
+        end
+        if found then return found end
+    end
+    error(giver.Name .. ": " .. giver.GiverName .. " missing", 0)
+end
+
+local function ActivateRoleGiver(giver)
+    assert(type(fireclickdetector) == "function", "fireclickdetector unavailable")
+    local object = FindRoleGiver(giver)
+    local function OwnedByGiver(detector)
+        local parent = detector.Parent
+        while parent do
+            if parent == object then return true end
+            local name = RoleObjectKey(parent.Name)
+            for _, other in ipairs(RoleGivers) do
+                if other ~= giver and name == RoleObjectKey(other.GiverName) then return false end
+            end
+            parent = parent.Parent
+        end
+        return false
+    end
+    local descendants = object:GetDescendants()
+    local detector
+    -- Prefer the intended ClickPart, never another giver nested inside the model.
+    for _, part in ipairs(descendants) do
+        if RoleObjectKey(part.Name) == "clickpart" then
+            for _, candidate in ipairs(part:GetDescendants()) do
+                if candidate:IsA("ClickDetector") and OwnedByGiver(candidate) then detector = candidate; break end
+            end
+            if detector then break end
+        end
+    end
+    if not detector then
+        for _, candidate in ipairs(descendants) do
+            if candidate:IsA("ClickDetector") and OwnedByGiver(candidate) then detector = candidate; break end
+        end
+    end
+    assert(detector, giver.Name .. ": ClickDetector missing")
+    fireclickdetector(detector)
+end
+
+local function MakeRoleCallback(giver)
+    return function()
+        if RoleState.Action or giver.Used or RoleIsLocked(giver) or RoleState.Dead
+            or RoleState.Unavailable or not BootAlive() then return end
+        local token = { Epoch = RoleState.Epoch, Life = RoleState.Life, Character = Players.LocalPlayer.Character }
+        RoleState.Action = token
+        giver.Busy, giver.LastError = true, nil
+        RefreshRoleButtons()
+        Library:Thread(function()
+            if RoleState.Action ~= token or token.Epoch ~= RoleState.Epoch
+                or token.Character ~= Players.LocalPlayer.Character or not BootAlive() then return end
+            giver.Used = true
+            local ok, err = pcall(ActivateRoleGiver, giver)
+            if not ok and token.Life == RoleState.Life then
+                giver.Used = false
+                giver.LastError = tostring(err)
+            end
+            if RoleState.Action == token then RoleState.Action = nil; giver.Busy = false end
+            RefreshRoleButtons()
+            if not ok then warn("[Nemesis] role: " .. tostring(err)) end
+        end)
+    end
+end
+
+local function BuildRoleUI(tab)
+    local sub = tab:SubTab({ Name = "Roles", Icon = "users" })
+    local section = sub:Section({ Name = "Roles", Side = "Left" })
+    for _, giver in ipairs(RoleGivers) do
+        giver.Button = section:Button({
+            Name = giver.Name,
+            Callback = MakeRoleCallback(giver)
+        })
+    end
+    RefreshRoleButtons()
+end
+
+local function BuildMainUI()
+    Window = Library:Window({
+        Name = "Nemesis",
+        Icon = "sparkles",
+        Accent = Color3.fromRGB(179, 165, 255)
+    })
+
+    Watermark = Window:Watermark({ Icon = "sparkles" })
+    Keybinds = Window:Keybinds({
+        Name = "Keybinds",
+        Width = 250,
+        HideWhenEmpty = false,
+        Visible = false,
+        Position = UDim2.new(0.5, 0, 0.5, 185)
+    })
+    Keybinds.Instance.AnchorPoint = Vector2.new(0.5, 0.5)
+
+    Tabs.Main = Window:Tab({ Name = "Main", StatusIcon = "Shield" })
+    BuildWeaponUI(Tabs.Main)
+    BuildRoleUI(Tabs.Main)
+    Tabs.Unsafe = Window:Tab({ Name = "Unsafe", StatusIcon = "Warning" })
+    Tabs.Visuals = Window:Tab({ Name = "Visuals", Icon = "eye" })
+
+    local VisualsSub = Tabs.Visuals:SubTab({ Name = "SCP", Icon = "target" })
+    local ChamsSection = VisualsSub:Section({ Name = "SCP", Side = "Left" })
+    ChamsSection:Toggle({
+        Name = "Chams",
+        Default = false,
+        Flag = "Chams",
+        Callback = ApplyChams
+    })
+
+    local UnsafeSub = Tabs.Unsafe:SubTab({ Name = "Features", Icon = "shield-alert" })
+    local Section = UnsafeSub:Section({ Name = "SilentAim", Side = "Left" })
+
+    local EnabledToggle = Section:Toggle({
+        Name = "Enabled",
+        Default = false,
+        Flag = "AutoShootEnable",
+        StatusIcon = "Warning",
+        Callback = function(State)
+            AutoShoot.Enabled = State
+            if State and BootState.Complete then
+                AutoShoot.LastShotTime, AutoShoot.LastAttemptTime = 0, 0
+                ResetTargetCycle()
+                RefreshSCPTargets()
+                StartDamageWatcher()
+                HookGunShot()
+                StartAutoShoot()
+            elseif not State then
+                StopDamageWatcher()
+                ResetTargetCycle()
+            end
+        end
+    })
+    EnabledToggle:Keybind({ Mode = "Toggle", Flag = "AutoShootKey" })
+
+    AutoShoot.TargetDropdown = Section:Dropdown({
+        Name = "TargetMode",
+        Default = "All",
+        Options = RefreshSCPTargets(),
+        Flag = "AutoShootTargetMode",
+        Callback = function(value)
+            if value == "ZombiesOnly" or value == "SCPOnly" then value = "All" end -- Old config migration.
+            local mode, selected
+            if value == "All" then
+                mode, selected = value, nil
+            else
+                mode = TargetNameModes[value] or AutoShoot.TargetMode
+                selected = value
+            end
+            if mode ~= AutoShoot.TargetMode or selected ~= AutoShoot.SelectedTargetName then
+                AutoShoot.PendingVisual = nil
+                ResetTargetCycle()
+            end
+            AutoShoot.TargetMode = mode
+            AutoShoot.SelectedTargetName = selected
+        end
+    })
+    RefreshSCPTargets()
+
+    Section:Dropdown({
+        Name = "AimPoint",
+        Default = "BestLimb",
+        Options = { "BestLimb" },
+        Flag = "AutoShootPart",
+        Callback = function() AutoShoot.TargetPartName = "BestLimb" end
+    })
+
+    Section:Toggle({
+        Name = "Humanizer",
+        Default = true,
+        Flag = "AutoShootHumanizer",
+        StatusIcon = { Enabled = "Shield", Disabled = "Warning" },
+        Callback = function(state)
+            AutoShoot.Humanizer = state
+            table.clear(HumanizerLastLimb)
+        end
+    })
+
+    Section:Slider({
+        Name = "HitChance",
+        Min = 0,
+        Max = 100,
+        Default = 100,
+        Decimals = 1,
+        Flag = "AutoShootHitChance",
+        Callback = function(value) AutoShoot.HitChance = math.clamp(tonumber(value) or 100, 0, 100) end
+    })
+
+    Section:Toggle({
+        Name = "Line to hit point",
+        Default = true,
+        Flag = "VisualsEnabled",
+        Callback = function(State) 
+            Tracer.Enabled = State 
+            HitIndicator.Enabled = State
+            if not State then Tracer:Clear(); HitIndicator:Clear() end
+        end
+    })
+
+    local DoorsSection = UnsafeSub:Section({ Name = "DoorControl", Side = "Left" })
+    DoorsSection:Toggle({
+        Name = "ActivateAllDoors",
+        Default = false,
+        Flag = "AutoActivateAllDoors",
+        StatusIcon = "Warning",
+        Callback = SetDoorsEnabled
+    })
+    local Notice = UnsafeSub:Section({ Name = "Notes", Side = "Right" })
+    Notice:Paragraph({
+        Title = "Feature Risks",
+        Content = [[Features in this tab may change client behavior, automate actions, trigger game interactions, or send network requests to the server.
+
+These actions may be detected by the game and can lead to a kick, account restrictions, or a ban. Risk varies by feature and by the game's checks.
+
+A green shield indicates that risk-reduction measures are active for the associated feature. These measures are intended to reduce detection risk, but do not guarantee protection from detection or account penalties.
+
+An amber warning indicates that the associated feature carries risk. It may remain visible while the feature is disabled, as a reminder before use. A warning can also appear alongside a shield: risk-reduction measures do not remove all risk.
+
+Only use automation where the game's rules allow it.]]
+    })
+
+    return Window
+end
+
+-- 5. Construct the menu after all boot steps have finished.
+local WasSilent = Library.Silent
+Library.Silent = true
+local Built, BuildResult = Actions:Run("ui.commit", BuildMainUI, StepDuration)
+Library.Silent = WasSilent
+
+if not Built then
+    BootState.Aborted = true
+    table.insert(BootState.Errors, { Name = "ui.commit", Error = BuildResult })
+    if Window then Window:SetOpen(false) end
+    if Watermark then Watermark:SetVisible(false) end
+    if Keybinds then Keybinds:SetVisible(false) end
+    HitIndicator:Clear()
+    Tracer:Clear()
+    warn("[Nemesis] ui.commit: " .. tostring(BuildResult))
+    Actions:Fail("ui.commit: " .. tostring(BuildResult), 15)
+    Actions:SetTitle("ui.panic")
+    return { Library = Library, Actions = Actions, Boot = BootState }
+end
+
+BootState.Complete = true
+ReportSuccessfulLogin(AuthContext)
+BootBackdrop:Hide()
+SlideHUDPanels()
+StartEquipStateWatcher()
+if Chams.Enabled then ApplyChams(true) end
+if AutoShoot.Enabled then StartDamageWatcher(); HookGunShot(); StartAutoShoot() end
+Actions:SetTitle("Actions list")
+Library:Thread(function()
+    while BootAlive() do
+        task.wait(1)
+        if not BootAlive() then break end
+        RefreshSCPTargets()
+        BindEquipDamage()
+        RefreshEquipState()
+    end
+end)
+Library:Notification({
+    Name = "Loaded",
+    Description = "The library initialized successfully.",
+    Icon = "sparkles",
+    Duration = 3
+})
+
+return {
+    Library = Library,
+    Window = Window,
+    Watermark = Watermark,
+    Keybinds = Keybinds,
+    Actions = Actions,
+    Tabs = Tabs,
+    Boot = BootState,
+    AutoShoot = AutoShoot,
+    Tracer = Tracer,
+    HitIndicator = HitIndicator,
+    Chams = Chams
+}
