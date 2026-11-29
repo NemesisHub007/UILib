@@ -2522,7 +2522,7 @@ local Library = { } do
         local Window = {
             Name = Params.Name or "Nemesis",
             Icon = Params.Icon or "layers",
-            IsOpen = true,
+            IsOpen = Params.Visible ~= false,
             Tabs = { },
             Current = nil,
             ContentW = SubW,
@@ -2549,6 +2549,8 @@ local Library = { } do
             Size = UDim2.fromOffset(RootW, RootH),
             Z = 1
         })
+
+        Items.Root.Instance.Visible = Window.IsOpen
 
         Items.Main = MakeFrame({
             Parent = Items.Root.Instance,
@@ -3335,7 +3337,7 @@ local Library = { } do
         end
 
         task.defer(function()
-            Window:PlayIntro()
+            if Params.Visible ~= false and Window.IsOpen then Window:PlayIntro() end
         end)
 
         return setmetatable(Window, Library)
@@ -7003,6 +7005,7 @@ local Library = { } do
 
         -- Allow Roblox to localize the watermark for each user.
         Items.Bar.Instance.AutoLocalize = true
+        Items.Bar.Instance.Visible = Params.Visible ~= false
         Items.Bar.Instance.AutomaticSize = Enum.AutomaticSize.X
 
         Library:Create("UIPadding", {
