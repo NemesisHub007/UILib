@@ -7001,6 +7001,8 @@ local Library = { } do
             Z = 60
         })
 
+        -- Keep original English UI text instead of the client locale translation.
+        Items.Bar.Instance.AutoLocalize = false
         Items.Bar.Instance.AutomaticSize = Enum.AutomaticSize.X
 
         Library:Create("UIPadding", {
@@ -7062,6 +7064,7 @@ local Library = { } do
 
         Separator()
         local GameStat = Stat("...")
+        GameStat.Instance.AutoLocalize = false
         Separator()
         local FpsStat = Stat("0 fps")
         Separator()
