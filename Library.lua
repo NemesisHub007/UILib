@@ -2697,39 +2697,13 @@ local Library = { } do
             Parent = Items.TopBar.Instance,
             Text = LocalPlayer.DisplayName,
             TextSize = 15,
-            Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, -52, 0, 6),
+            Anchor = Vector2.new(1, 0.5),
+            Pos = UDim2.new(1, -52, 0.5, 0),
             Size = UDim2.fromOffset(math.floor(BodyW * 0.29), 18),
             Color = "Text",
             Align = Enum.TextXAlignment.Right,
             Truncate = true,
             Z = 3
-        })
-
-        Items.Version = MakeFrame({
-            Parent = Items.TopBar.Instance,
-            Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, -52, 0, 26),
-            Size = UDim2.fromOffset(36, 14),
-            Color = "Background",
-            Round = 3,
-            Z = 3
-        })
-
-        Library:Create("UIStroke", {
-            Parent = Items.Version.Instance,
-            Color = Library.Theme.Element,
-            Thickness = 1
-        }):AddToTheme({ Color = "Element" })
-
-        MakeText({
-            Parent = Items.Version.Instance,
-            Text = "v" .. Library.Version,
-            TextSize = 12,
-            Size = UDim2.new(1, 0, 1, 0),
-            Color = "DimText",
-            Align = Enum.TextXAlignment.Center,
-            Z = 4
         })
 
         local function MakeAvatar(Parent, Props)
@@ -3367,6 +3341,85 @@ local Library = { } do
         return setmetatable(Window, Library)
     end
 
+    -- Status icons describe a feature; they do not enable protective behavior.
+    Library.StatusIconVersion = 1
+    local StatusPresets = {
+        Shield = { Icon = "shield", Color = Color3.fromRGB(120, 220, 165) },
+        Warning = { Icon = "triangle-alert", Color = Color3.fromRGB(245, 178, 78) }
+    }
+
+    local function ValidateStatus(Value)
+        assert(Value == false or StatusPresets[Value] ~= nil,
+            "StatusIcon: expected 'Shield', 'Warning', or false")
+    end
+
+    local function NormalizeStatus(Config, HasValue)
+        if Config == nil then Config = "Warning" end
+        if type(Config) ~= "table" then
+            ValidateStatus(Config)
+            return Config
+        end
+        assert(HasValue, "StatusIcon: Enabled/Disabled requires a toggle")
+        ValidateStatus(Config.Enabled)
+        ValidateStatus(Config.Disabled)
+        return { Enabled = Config.Enabled, Disabled = Config.Disabled }
+    end
+
+    local function BuildStatusIcon(Parent, X, Config, Owner, HasValue)
+        Config = NormalizeStatus(Config, HasValue)
+        local Badge = { Config = Config, Kind = false, Visible = true }
+        local Glyph = MakeImage({
+            Parent = Parent,
+            Icon = "triangle-alert",
+            Raw = StatusPresets.Warning.Color,
+            Anchor = Vector2.new(1, 0.5),
+            Pos = UDim2.new(1, X, 0.5, 0),
+            Size = UDim2.fromOffset(20, 20),
+            Z = 9
+        })
+        Badge.Instance = Glyph.Instance
+        Badge.Items = { Icon = Glyph }
+
+        function Badge:Refresh()
+            local Kind = self.Config
+            if type(Kind) == "table" then
+                if Owner.Value then Kind = Kind.Enabled else Kind = Kind.Disabled end
+            end
+            local Preset = StatusPresets[Kind]
+            if Preset then
+                ApplyIcon(Glyph.Instance, Preset.Icon)
+                Glyph.Instance.ImageColor3 = Preset.Color
+            end
+            self.Kind = Kind
+            Glyph.Instance.Visible = self.Visible and Preset ~= nil
+        end
+
+        function Badge:Set(NewConfig)
+            self.Config = NormalizeStatus(NewConfig, HasValue)
+            self:Refresh()
+            return self
+        end
+
+        function Badge:Get()
+            return self.Kind
+        end
+
+        function Badge:SetVisible(Visible)
+            self.Visible = Visible == true
+            self:Refresh()
+            return self
+        end
+
+        -- Keep the semantic color through theme changes; normal fade behavior
+        -- is supplied by MakeImage/Library.Create, including transparency baselines.
+        Glyph:AddToTheme({ ImageColor3 = function()
+            local Preset = StatusPresets[Badge.Kind]
+            return Preset and Preset.Color or StatusPresets.Warning.Color
+        end })
+        Badge:Refresh()
+        return Badge
+    end
+
     Library.Tab = function(Self, Params)
         Params = Params or { }
 
@@ -3381,6 +3434,12 @@ local Library = { } do
             Active = false,
             Items = { }
         }
+
+        if Params.StatusIcon ~= nil then
+            Tab.StatusKind = NormalizeStatus(Params.StatusIcon, false)
+            local Preset = StatusPresets[Tab.StatusKind]
+            if Preset then Tab.Icon = Preset.Icon end
+        end
 
         local Items = { }
         local Index = #Window.Tabs
@@ -3458,6 +3517,9 @@ local Library = { } do
             Z = 4
         })
 
+        local InitialPreset = StatusPresets[Tab.StatusKind]
+        if InitialPreset then Items.Icon.Instance.ImageColor3 = InitialPreset.Color end
+
         Items.Label = MakeText({
             Parent = Items.Row.Instance,
             Text = Tab.Name,
@@ -3517,6 +3579,41 @@ local Library = { } do
 
         Tab.Items = Items
 
+        local function RestingIconColor()
+            local Preset = StatusPresets[Tab.StatusKind]
+            if Preset then return Preset.Color end
+            return Tab.Active and Library.Theme.Accent or Library.Theme.DimIcon
+        end
+
+        function Tab:StatusIcon(Config)
+            Config = NormalizeStatus(Config, false)
+            if not self.StatusBadge then
+                local Badge = { Instance = Items.Icon.Instance, Items = { Icon = Items.Icon }, Visible = true }
+                function Badge:Set(Kind)
+                    Kind = NormalizeStatus(Kind, false)
+                    local Preset = StatusPresets[Kind]
+                    self.Kind = Kind
+                    Tab.StatusKind = Kind
+                    ApplyIcon(Items.Icon.Instance, Preset and Preset.Icon or Tab.Icon)
+                    Items.Icon:ChangeItemTheme({ ImageColor3 = RestingIconColor })
+                    local Color = RestingIconColor()
+                    -- Cancel any in-flight selection/hover color animation.
+                    Items.Icon:Tween({ ImageColor3 = Color }, TweenInfo.new(0))
+                    Items.Icon.Instance.ImageColor3 = Color
+                    Items.Icon.Instance.Visible = self.Visible and Kind ~= false
+                    return self
+                end
+                function Badge:Get() return self.Kind end
+                function Badge:SetVisible(Visible)
+                    self.Visible = Visible == true
+                    Items.Icon.Instance.Visible = self.Visible and self.Kind ~= false
+                    return self
+                end
+                self.StatusBadge = Badge
+            end
+            return self.StatusBadge:Set(Config)
+        end
+
         function Tab:SetVisual(Active)
             Tab.Active = Active
 
@@ -3527,10 +3624,8 @@ local Library = { } do
                 Items.BarShadow.Transparency = Active and 0 or 1
             end
 
-            Items.Icon:ChangeItemTheme({ ImageColor3 = Active and "Accent" or "DimIcon" })
-            Items.Icon:Tween({
-                ImageColor3 = Active and Library.Theme.Accent or Library.Theme.DimIcon
-            })
+            Items.Icon:ChangeItemTheme({ ImageColor3 = RestingIconColor })
+            Items.Icon:Tween({ ImageColor3 = RestingIconColor() })
 
             local LabelColor = Active and "Text" or "DimText"
             Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
@@ -3544,7 +3639,7 @@ local Library = { } do
             Items.Icon:Tween({ ImageColor3 = Library.Theme.Text })
         end, function()
             if Tab.Active then return end
-            Items.Icon:Tween({ ImageColor3 = Library.Theme.DimIcon })
+            Items.Icon:Tween({ ImageColor3 = RestingIconColor() })
         end)
 
         local function EnterFirstSub(Instant)
@@ -3591,6 +3686,7 @@ local Library = { } do
             Tab:Select()
         end)
 
+        if Params.StatusIcon ~= nil then Tab:StatusIcon(Params.StatusIcon) end
         table.insert(Window.Tabs, Tab)
         Window:LayoutRail()
 
@@ -4072,6 +4168,7 @@ local Library = { } do
             end
 
             Toggle.SetVisual(Toggle.Value, false)
+            for _, Badge in ipairs(Toggle.StatusIcons) do Badge:Refresh() end
             Library:RefreshKeybinds()
             Library:SafeCall(Toggle.Callback, Toggle.Value)
         end
@@ -4084,6 +4181,7 @@ local Library = { } do
             Toggle:Set(not Toggle.Value)
         end)
 
+        Toggle.StatusIcons = { }
         Toggle.SlotX = -58
 
         local function TakeSlot(Width)
@@ -4091,6 +4189,14 @@ local Library = { } do
             Toggle.SlotX -= Width + 8
             Items.Label.Instance.Size = UDim2.fromOffset(Section.Width + Toggle.SlotX - 15, 20)
             return X
+        end
+
+        function Toggle:StatusIcon(Config)
+            -- Validate before reserving space so bad input leaves the layout intact.
+            Config = NormalizeStatus(Config, true)
+            local Badge = BuildStatusIcon(Row.Instance, TakeSlot(20), Config, self, true)
+            table.insert(self.StatusIcons, Badge)
+            return Badge
         end
 
         local function SlotIcon(X, Icon)
@@ -4529,6 +4635,7 @@ local Library = { } do
             end
         end
 
+        if Params.StatusIcon ~= nil then Toggle:StatusIcon(Params.StatusIcon) end
         Toggle.SetVisual(Toggle.Value, true)
         Library:SafeCall(Toggle.Callback, Toggle.Value)
 
@@ -5088,6 +5195,17 @@ local Library = { } do
         })
 
         Button.Items = Items
+        Button.StatusIcons = { }
+        local StatusWidth = 0
+        function Button:StatusIcon(Config)
+            Config = NormalizeStatus(Config, false)
+            local Badge = BuildStatusIcon(Items.Frame.Instance, -10 - StatusWidth, Config, self, false)
+            StatusWidth += 28
+            Items.Label.Instance.Size = UDim2.new(1, -StatusWidth - 10, 1, 0)
+            table.insert(self.StatusIcons, Badge)
+            return Badge
+        end
+        if Params.StatusIcon ~= nil then Button:StatusIcon(Params.StatusIcon) end
         HoverSwap(Items.Frame)
 
         function Button:Press()
