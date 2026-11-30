@@ -4496,15 +4496,24 @@ local Library = { } do
         end
         local PageName = ParentSub and SubTab.Name or (Params.PageName or "Main")
         SubTab.PageName = PageName
-        local PageWidth = math.clamp(math.ceil(MeasureText(PageName, 14, 400, UiFont).X) + 32, 64, 220)
+        local PageIcon = ParentSub and Params.Icon or Params.PageIcon
+        local PageIconWidth = PageIcon and 22 or 0
+        local PageWidth = math.clamp(math.ceil(MeasureText(PageName, 14, 400, UiFont).X) + 32 + PageIconWidth, 64, 220)
         Items.PageButton = MakeFrame({
             Parent = RootSub.Items.PageTabs.Instance,
             Size = UDim2.fromOffset(PageWidth, 34), Z = 22
         })
         Items.PageButton.Instance.LayoutOrder = ParentSub and #RootSub.Pages or 0
+        if PageIcon then
+            Items.PageIcon = MakeImage({
+                Parent = Items.PageButton.Instance, Icon = PageIcon,
+                Size = UDim2.fromOffset(16, 16), Color = "DimText", Z = 23
+            })
+            FitControlIcon(Items.PageIcon, Items.PageButton.Instance, -(PageWidth - 28), 16)
+        end
         Items.PageLabel = MakeText({
             Parent = Items.PageButton.Instance, Text = PageName, TextSize = 14,
-            Pos = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0),
+            Pos = UDim2.fromOffset(12 + PageIconWidth, 0), Size = UDim2.new(1, -24 - PageIconWidth, 1, 0),
             Align = Enum.TextXAlignment.Center, Truncate = true, Color = "DimText", Z = 23
         })
         Items.PageHit = MakeButton({ Parent = Items.PageButton.Instance, Z = 24 })
@@ -4512,6 +4521,10 @@ local Library = { } do
             local Color = Active and SubTab.ActiveColor or "DimText"
             Items.PageLabel:ChangeItemTheme({ TextColor3 = Color })
             Items.PageLabel:Tween({ TextColor3 = Library.Theme[Color] })
+            if Items.PageIcon then
+                Items.PageIcon:ChangeItemTheme({ ImageColor3 = Color })
+                Items.PageIcon:Tween({ ImageColor3 = Library.Theme[Color] })
+            end
             SetRest(Items.PageButton.Instance, "BackgroundTransparency", 1)
         end
         Items.PageHit:Connect("Activated", function()
