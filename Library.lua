@@ -303,7 +303,8 @@ local Library = { } do
     end
 
     Library.__index = Library
-    Library.Version = "1.1"
+    Library.Version = "1.2"
+    Library.PageTabsVersion = 1
     Library.WindowWidth = 1000
     Library.WindowHeight = 620
 
@@ -1633,7 +1634,9 @@ local Library = { } do
     end
 
     Library.SetUIScale = function(Self, Multiplier)
-        Library.UserScale = Multiplier
+        Multiplier = tonumber(Multiplier)
+        if not Multiplier or Multiplier ~= Multiplier then return end
+        Library.UserScale = math.clamp(Multiplier, 0.5, 1.5)
         Library:CloseAllPopups()
         UpdateScale()
     end
@@ -2767,16 +2770,16 @@ local Library = { } do
         local H = Library.WindowHeight
         local TopH = 62
         local RailW = 224
-        local Inset = 18
-        local ColumnGap = 16
+        local Inset = 16
+        local ColumnGap = 14
         local BodyW = W - RailW
         local SearchW = math.clamp(math.floor(BodyW * 0.36), 200, 300)
         local SearchX = BodyW - 24 - SearchW
         local SubW = BodyW - Inset * 2
-        local SubH = 34
+        local SubH = 36
         local SubX = RailW + Inset
-        local SubY = TopH + 8
-        local ContentY = TopH + 14
+        local SubY = TopH + 4
+        local ContentY = SubY + SubH + 12
         local ContentH = H - ContentY - Inset
         local RootW = W
         local RootH = H
@@ -2877,8 +2880,6 @@ local Library = { } do
             Parent = Items.Main.Instance,
             Pos = UDim2.fromOffset(SubX, SubY),
             Size = UDim2.fromOffset(SubW, SubH),
-            Color = "Section",
-            Round = 8,
             Clip = true,
             Z = 20
         })
@@ -3649,8 +3650,16 @@ local Library = { } do
 
         function Window:LayoutSubBar(Instant)
             local Tab = Window.Current
-            Items.SubBar.Instance.Visible = false
-            local Y = ContentY
+            local RootSub = Tab and Tab.Current
+            Items.SubBar.Instance.Visible = RootSub ~= nil
+            for _, Category in Window.Tabs do
+                for _, Sub in Category.Subs do
+                    if Sub.Items.PageTabs then
+                        Sub.Items.PageTabs.Instance.Visible = Sub == RootSub
+                    end
+                end
+            end
+            local Y = RootSub and ContentY or (TopH + 12)
             Window.ContentH = H - Y - Inset
             Items.Content.Instance.Position = UDim2.fromOffset(SubX, Y)
             Items.Content.Instance.Size = UDim2.fromOffset(SubW, Window.ContentH)
@@ -3695,7 +3704,8 @@ local Library = { } do
 
         local function RunSearch(Query)
             Query = string.lower(string.match(Query, "^%s*(.-)%s*$"))
-            local Current = Window.Current and Window.Current.Current
+            local RootSub = Window.Current and Window.Current.Current
+            local Current = RootSub and RootSub.CurrentPage
             local BestSub
             local BestRow
             local BestRank = 0
@@ -3728,7 +3738,7 @@ local Library = { } do
             end
 
             for _, Tab in Window.Tabs do
-                for _, Sub in Tab.Subs do
+                for _, Sub in Tab:GetPages() do
                     for _, Section in Sub.Sections do
                         if Section.Dirty then
                             Section.Dirty = false
@@ -3740,6 +3750,8 @@ local Library = { } do
 
             local Navigate = BestSub and BestSub ~= Current
             if Navigate then
+                local Root = BestSub.ParentSub or BestSub
+                Root.CurrentPage = BestSub
                 BestSub:Select(true)
             end
 
@@ -3923,6 +3935,10 @@ local Library = { } do
             local SelectedColor = NavigationTitleColor(Tab)
             local SelectedName = Tab.Current and Tab.Current.Name or Tab.Name
             Text ..= Separator .. Colored(SelectedName, SelectedColor)
+            local Page = Tab.Current and Tab.Current.CurrentPage
+            if Page and Page ~= Tab.Current then
+                Text ..= Separator .. Colored(Page.Name, SelectedColor)
+            end
             Items.SideTitle.Instance.Text = Tab.Name
             Items.SideTitle:ChangeItemTheme({ TextColor3 = function() return NavigationTitleColor(Window.Current) end })
             Items.SideTitle.Instance.TextColor3 = NavigationTitleColor(Tab)
@@ -3972,16 +3988,25 @@ local Library = { } do
             ZIndex = 3
         }):AddToTheme({ ScrollBarImageColor3 = "Accent" })
 
+        function Tab:GetPages()
+            local Pages = { }
+            for _, RootSub in Tab.Subs do
+                for _, Page in RootSub.Pages do table.insert(Pages, Page) end
+            end
+            return Pages
+        end
+
         function Tab:ReflowContent()
             local Y = 0
-            for _, Sub in Tab.Subs do
+            for _, Sub in Tab:GetPages() do
                 local Height = Sub.CustomHeight or 0
                 for _, Column in Sub.Columns do
                     local ColumnHeight = Column.Scroll.Instance.CanvasSize.Y.Offset
                     Column.Scroll.Instance.Size = UDim2.fromOffset(Window.ColW, ColumnHeight)
                     Height = math.max(Height, ColumnHeight)
                 end
-                local Selected = Tab.Current == Sub
+                local RootSub = Sub.ParentSub or Sub
+                local Selected = Tab.Current == RootSub and RootSub.CurrentPage == Sub
                 Sub.Items.Page.Instance.Position = UDim2.fromOffset(0, 0)
                 Sub.Items.Page.Instance.Size = UDim2.fromOffset(Window.ContentW, Height)
                 Sub.Items.Page.Instance.Visible = Window.Current == Tab and Selected and Height > 0
@@ -4291,10 +4316,13 @@ local Library = { } do
     Library.SubTab = function(Self, Params)
         Params = Params or { }
 
-        local Tab = Self
+        -- Calling SubTab on a sidebar entry creates a third-level page.
+        local ParentSub = rawget(Self, "Tab") and (rawget(Self, "ParentSub") or Self) or nil
+        local Tab = ParentSub and ParentSub.Tab or Self
         local Window = Tab.Window
 
         local SubTab = {
+            ParentSub = ParentSub,
             Name = Params.Name or "SubTab",
             Icon = Params.Icon or "circle",
             Tab = Tab,
@@ -4311,6 +4339,11 @@ local Library = { } do
         local ColW = Window.ColW
         local Col2X = Window.Col2X
 
+        if not ParentSub then
+            SubTab.Pages = { SubTab }
+            SubTab.CurrentPage = SubTab
+        end
+
         local TextW = math.clamp(math.ceil(MeasureText(SubTab.Name, 13, 300, UiFont).X), 24, 160)
         local RowW = Window.NavigationW - 16
         local PillW = RowW - 8
@@ -4323,6 +4356,7 @@ local Library = { } do
             Size = UDim2.fromOffset(RowW, 34), Z = 21
         })
         Items.NavRow.Instance.LayoutOrder = #Tab.Subs
+        if ParentSub then Items.NavRow.Instance.Parent = Library.UnusedHolder.Instance end
 
         Items.Pill = MakeFrame({
             Parent = Items.NavRow.Instance,
@@ -4423,6 +4457,48 @@ local Library = { } do
         SubTab.Columns[2] = MakeColumn(Col2X)
         SubTab.Items = Items
 
+        local RootSub = ParentSub or SubTab
+        if not ParentSub then
+            Items.PageTabs = Library:Create("ScrollingFrame", {
+                Parent = Window.Items.SubBar.Instance,
+                Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+                BorderSizePixel = 0, ScrollBarThickness = 2,
+                ScrollBarImageColor3 = Library.Theme.Accent,
+                ScrollingDirection = Enum.ScrollingDirection.X,
+                AutomaticCanvasSize = Enum.AutomaticSize.X,
+                CanvasSize = UDim2.fromOffset(0, 0),
+                Visible = false, Active = true, ZIndex = 21
+            }):AddToTheme({ ScrollBarImageColor3 = "Accent" })
+            Library:Create("UIListLayout", {
+                Parent = Items.PageTabs.Instance,
+                FillDirection = Enum.FillDirection.Horizontal,
+                SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6)
+            })
+        end
+        local PageName = ParentSub and SubTab.Name or (Params.PageName or "Main")
+        local PageWidth = math.clamp(math.ceil(MeasureText(PageName, 14, 400, UiFont).X) + 32, 64, 220)
+        Items.PageButton = MakeFrame({
+            Parent = RootSub.Items.PageTabs.Instance,
+            Size = UDim2.fromOffset(PageWidth, 34), Color = "Light", Round = 3, Z = 22
+        })
+        Items.PageButton.Instance.LayoutOrder = ParentSub and #RootSub.Pages or 0
+        Items.PageLabel = MakeText({
+            Parent = Items.PageButton.Instance, Text = PageName, TextSize = 14,
+            Pos = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0),
+            Align = Enum.TextXAlignment.Center, Truncate = true, Color = "DimText", Z = 23
+        })
+        Items.PageHit = MakeButton({ Parent = Items.PageButton.Instance, Z = 24 })
+        function SubTab:SetPageVisual(Active)
+            local Color = Active and "Accent" or "DimText"
+            Items.PageLabel:ChangeItemTheme({ TextColor3 = Color })
+            Items.PageLabel:Tween({ TextColor3 = Library.Theme[Color] })
+            SetRest(Items.PageButton.Instance, "BackgroundTransparency", Active and 0 or 1)
+        end
+        Items.PageHit:Connect("Activated", function()
+            RootSub.CurrentPage = SubTab
+            SubTab:Select(true)
+        end)
+
         function SubTab:SetVisual(Active, Instant)
             if Items.Pill.Stroke then
                 local Alpha = Active and 0.8 or 1
@@ -4456,19 +4532,21 @@ local Library = { } do
         end)
 
         function SubTab:Show(Instant)
-            SubTab.Active = Window.Current == Tab and Tab.Current == SubTab
+            local SelectedPage = RootSub.CurrentPage
+            SubTab.Active = Window.Current == Tab and Tab.Current == RootSub and SelectedPage == SubTab
             Items.Page.Instance.Parent = Tab.Items.Page.Instance
             Items.Page.Instance.Visible = SubTab.Active
-            for _, Section in SubTab.Sections do
-                Section:Reflow()
+            for _, Page in RootSub.Pages do
+                Page:SetPageVisual(Page == SelectedPage)
+                for _, Section in Page.Sections do Section:Reflow() end
             end
             Tab:ReflowContent()
             if Window.Current == Tab then
                 Tab.Items.Page.Instance.Visible = true
             end
-            if SubTab.Active then
+            if Window.Current == Tab and Tab.Current == RootSub then
                 Library.RefreshNavigationTitle(Window)
-                Library:SafeCall(SubTab.PageIntro)
+                Library:SafeCall(SelectedPage.PageIntro)
             end
         end
 
@@ -4487,9 +4565,11 @@ local Library = { } do
         end
 
         function SubTab:Select(Instant)
-            Tab.Current = SubTab
+            Library:CloseAllPopups()
+            if ParentSub then RootSub.CurrentPage = SubTab end
+            Tab.Current = RootSub
             for _, Other in Tab.Subs do
-                Other:SetVisual(Other == SubTab, Instant)
+                Other:SetVisual(Other == RootSub, Instant)
             end
             if Window.Current ~= Tab then
                 Tab:Select(true)
@@ -4498,6 +4578,7 @@ local Library = { } do
             end
             Tab:ReflowContent()
             Tab.Items.Page.Instance.CanvasPosition = Vector2.new(0, 0)
+            Window:LayoutSubBar(true)
             Library.RefreshNavigationTitle(Window)
         end
 
@@ -4505,9 +4586,12 @@ local Library = { } do
             SubTab:Select()
         end)
 
-        table.insert(Tab.Subs, SubTab)
-
-        if #Tab.Subs == 1 then Tab.Current = SubTab end
+        if ParentSub then
+            table.insert(RootSub.Pages, SubTab)
+        else
+            table.insert(Tab.Subs, SubTab)
+            if #Tab.Subs == 1 then Tab.Current = SubTab end
+        end
         SubTab:SetVisual(Tab.Current == SubTab, true)
         SubTab:Show(true)
         Window:LayoutSubBar(true)
@@ -4544,31 +4628,31 @@ local Library = { } do
             Parent = Column.Scroll.Instance,
             Size = UDim2.fromOffset(Column.Width, 40),
             Color = "Section",
-            Round = 10,
-            Stroke = "Border", StrokeTransparency = 0.65,
+            Round = 4,
+            Stroke = "Border", StrokeTransparency = 0.92,
             Z = 3
         })
 
         Items.Header = MakeFrame({
             Parent = Items.Holder.Instance,
-            Size = UDim2.fromOffset(Column.Width, 30),
+            Size = UDim2.fromOffset(Column.Width, 28),
             Z = 3
         })
 
         Items.Label = MakeText({
             Parent = Items.Header.Instance,
             Text = Section.Name,
-            TextSize = 15,
+            TextSize = 14,
             Color = "DimText",
             Truncate = true,
-            Pos = UDim2.fromOffset(14, 0),
-            Size = UDim2.new(1, -28, 1, 0),
+            Pos = UDim2.fromOffset(12, 0),
+            Size = UDim2.new(1, -24, 1, 0),
             Z = 4
         })
 
         Items.Frame = MakeFrame({
             Parent = Items.Holder.Instance,
-            Pos = UDim2.fromOffset(0, 30),
+            Pos = UDim2.fromOffset(0, 28),
             Size = UDim2.fromOffset(Column.Width, 14),
             Z = 3
         })
@@ -4576,7 +4660,7 @@ local Library = { } do
         Section.Items = Items
 
         function Section:Reflow()
-            local Y = 8
+            local Y = 2
             local Visible = 0
 
             for _, Data in Section.Rows do
@@ -4590,13 +4674,21 @@ local Library = { } do
                 Data.Frame.Instance.Position = UDim2.fromOffset(0, Y)
                 Y += Data.Height
                 Visible += 1
+                if Data.Divider then Data.Divider.Instance.Visible = true end
+            end
+            for Index = #Section.Rows, 1, -1 do
+                local Data = Section.Rows[Index]
+                if Data.Visible ~= false then
+                    if Data.Divider then Data.Divider.Instance.Visible = false end
+                    break
+                end
             end
 
-            local FrameHeight = Visible > 0 and (Y + 8) or 0
+            local FrameHeight = Visible > 0 and (Y + 4) or 0
 
             Items.Frame.Instance.Size = UDim2.fromOffset(Section.Width, FrameHeight)
             Items.Holder.Instance.Visible = Visible > 0
-            Section.Height = Visible > 0 and (30 + FrameHeight) or 0
+            Section.Height = Visible > 0 and (28 + FrameHeight) or 0
             Items.Holder.Instance.Size = UDim2.fromOffset(Section.Width, math.max(Section.Height, 1))
 
             Column:Reflow()
@@ -4609,15 +4701,16 @@ local Library = { } do
                 Z = 4
             })
 
-            MakeFrame({
+            local Divider = MakeFrame({
                 Parent = Frame.Instance,
                 Pos = UDim2.fromOffset(15, Height - 1),
                 Size = UDim2.fromOffset(Section.Width - 30, 1),
-                Color = "Line", Alpha = 0.45, Z = 4
+                Color = "Line", Alpha = 0.72, Z = 4
             })
 
             local Data = {
                 Frame = Frame,
+                Divider = Divider,
                 Height = Height,
                 Y = 0,
                 Visible = true,
@@ -4657,13 +4750,13 @@ local Library = { } do
             Items = { }
         }
 
-        local Row = Section:AddRow(40, Toggle.Name)
+        local Row = Section:AddRow(34, Toggle.Name)
         local Items = { Row = Row }
 
         Items.Label = MakeText({
             Parent = Row.Instance,
             Text = Toggle.Name,
-            TextSize = 15,
+            TextSize = 14,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 15, 0.5, 0),
             Size = UDim2.fromOffset(Section.Width - 80, 20),
@@ -4676,9 +4769,9 @@ local Library = { } do
             Parent = Row.Instance,
             Anchor = Vector2.new(1, 0.5),
             Pos = UDim2.new(1, -15, 0.5, 0),
-            Size = UDim2.fromOffset(38, 22),
+            Size = UDim2.fromOffset(34, 20),
             Color = "Element",
-            Round = 11,
+            Round = 10,
             Stroke = "Border", StrokeTransparency = 0.55,
             Clip = true,
             Z = 5
@@ -4688,7 +4781,7 @@ local Library = { } do
             Parent = Items.Box.Instance,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 2, 0.5, 0),
-            Size = UDim2.fromOffset(18, 18),
+            Size = UDim2.fromOffset(16, 16),
             Color = "DimText",
             Round = 20,
             Z = 6
@@ -4704,10 +4797,10 @@ local Library = { } do
         Toggle.Items = Items
 
         local Pad = 2
-        local InnerW = 38 - Pad * 2
+        local InnerW = 34 - Pad * 2
         local LeftPos = UDim2.new(0, Pad, 0.5, 0)
         local RightPos = UDim2.new(1, -Pad, 0.5, 0)
-        local Small = UDim2.fromOffset(18, 18)
+        local Small = UDim2.fromOffset(16, 16)
 
         function Toggle.SetVisual(State, Instant)
             State = State and true or false
@@ -5287,7 +5380,7 @@ local Library = { } do
     end
 
     local function BuildSliderRow(Section, Name, SearchName)
-        local Row = Section:AddRow(50, SearchName or Name)
+        local Row = Section:AddRow(44, SearchName or Name)
         local Width = Section.Width
         local TrackW = Width - 30
         local Items = { Row = Row }
@@ -5295,7 +5388,7 @@ local Library = { } do
         Items.Label = MakeText({
             Parent = Row.Instance,
             Text = Name,
-            TextSize = 15,
+            TextSize = 14,
             Pos = UDim2.fromOffset(15, 3),
             Size = UDim2.fromOffset(Width - 120, 20),
             Color = "Text",
@@ -5306,7 +5399,7 @@ local Library = { } do
         Items.Value = MakeText({
             Parent = Row.Instance,
             Text = "",
-            TextSize = 15,
+            TextSize = 14,
             Anchor = Vector2.new(1, 0),
             Pos = UDim2.new(1, -15, 0, 3),
             Size = UDim2.fromOffset(100, 20),
@@ -5319,8 +5412,8 @@ local Library = { } do
         Items.Track = MakeFrame({
             Parent = Row.Instance,
             Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 15, 0, 32),
-            Size = UDim2.fromOffset(TrackW, 10),
+            Pos = UDim2.new(0, 15, 0, 30),
+            Size = UDim2.fromOffset(TrackW, 8),
             Color = "Element",
             Round = 20,
             Stroke = "Border", StrokeTransparency = 0.7,
@@ -5329,7 +5422,7 @@ local Library = { } do
 
         Items.Fill = MakeFrame({
             Parent = Items.Track.Instance,
-            Size = UDim2.fromOffset(0, 10),
+            Size = UDim2.fromOffset(0, 8),
             Color = "Accent",
             Round = 20,
             Z = 6
@@ -5543,14 +5636,14 @@ local Library = { } do
     end
 
     local function MakeFieldRow(Section, Name, SearchName)
-        local Row = Section:AddRow(40, SearchName or Name)
+        local Row = Section:AddRow(34, SearchName or Name)
         local Items = { Row = Row }
 
         Items.Label = MakeText({
             Parent = Row.Instance,
             Text = Name,
-            TextSize = 15,
-            Pos = UDim2.fromOffset(15, 10),
+            TextSize = 14,
+            Pos = UDim2.fromOffset(15, 7),
             Size = UDim2.fromOffset(math.floor(Section.Width * 0.53) - 15, 20),
             Color = "DimText",
             Truncate = true,
@@ -5560,9 +5653,9 @@ local Library = { } do
         Items.Box = MakeFrame({
             Parent = Row.Instance,
             Pos = UDim2.fromOffset(math.floor(Section.Width * 0.55), 5),
-            Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * 0.55) - 15, 30),
+            Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * 0.55) - 15, 24),
             Color = "Element",
-            Round = 8,
+            Round = 5,
             Stroke = "Border", StrokeTransparency = 0.55,
             Clip = true,
             Z = 5
@@ -7976,7 +8069,9 @@ local Library = { } do
                 XScale = Position.X.Scale, X = Position.X.Offset,
                 YScale = Position.Y.Scale, Y = Position.Y.Offset,
                 Tab = Window.Current and Window.Current.Name or nil,
-                SubTab = Window.Current and Window.Current.Current and Window.Current.Current.Name or nil
+                SubTab = Window.Current and Window.Current.Current and Window.Current.Current.Name or nil,
+                PageTab = Window.Current and Window.Current.Current and Window.Current.Current.CurrentPage
+                    and Window.Current.Current.CurrentPage.Name or nil
             }
         end
         return { Version = 1, UserId = Auto.UserId, DeviceTag = Auto.DeviceTag,
@@ -8087,7 +8182,17 @@ local Library = { } do
                             if Tab.Name == Saved.Tab then
                                 Tab:Select(true)
                                 for _, Sub in Tab.Subs or {} do
-                                    if Sub.Name == Saved.SubTab then Sub:Select(true) break end
+                                    if Sub.Name == Saved.SubTab then
+                                        Sub:Select(true)
+                                        for _, Page in Sub.Pages do
+                                            if Page.Name == Saved.PageTab then
+                                                Sub.CurrentPage = Page
+                                                Page:Select(true)
+                                                break
+                                            end
+                                        end
+                                        break
+                                    end
                                 end
                                 break
                             end
