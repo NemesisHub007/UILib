@@ -4497,7 +4497,7 @@ local Library = { } do
         local PageName = ParentSub and SubTab.Name or (Params.PageName or "Main")
         SubTab.PageName = PageName
         local PageIcon = ParentSub and Params.Icon or Params.PageIcon
-        local PageIconWidth = PageIcon and 22 or 0
+        local PageIconWidth = PageIcon and 18 or 0
         local PageWidth = math.clamp(math.ceil(MeasureText(PageName, 14, 400, UiFont).X) + 32 + PageIconWidth, 64, 220)
         Items.PageButton = MakeFrame({
             Parent = RootSub.Items.PageTabs.Instance,
@@ -4514,7 +4514,7 @@ local Library = { } do
         Items.PageLabel = MakeText({
             Parent = Items.PageButton.Instance, Text = PageName, TextSize = 14,
             Pos = UDim2.fromOffset(12 + PageIconWidth, 0), Size = UDim2.new(1, -24 - PageIconWidth, 1, 0),
-            Align = Enum.TextXAlignment.Center, Truncate = true, Color = "DimText", Z = 23
+            Align = PageIcon and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center, Truncate = true, Color = "DimText", Z = 23
         })
         Items.PageHit = MakeButton({ Parent = Items.PageButton.Instance, Z = 24 })
         function SubTab:SetPageVisual(Active)
