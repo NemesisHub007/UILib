@@ -426,7 +426,7 @@ local Library = { } do
     Library.AccentShadows = { }
     Library.OpenFrames = { }
     Library.Windows = { }
-    Library.ToggleSources = { }
+    Library.ActionPanels = { }
     Library.KeybindSources = { }
     Library.KeybindPanels = { }
     Library.Notifs = { }
@@ -1034,7 +1034,7 @@ local Library = { } do
         table.clear(Library.TouchButtons)
         table.clear(Library.TouchShields)
         table.clear(Library.Windows)
-        table.clear(Library.ToggleSources)
+        table.clear(Library.ActionPanels)
         table.clear(Library.KeybindSources)
         table.clear(Library.KeybindPanels)
 
@@ -2681,7 +2681,7 @@ local Library = { } do
         local Window = {
             Name = Params.Name or "Nemesis",
             ShowKeybinds = true,
-            ShowArrayList = false,
+            ShowArrayList = true,
             Icon = Params.Icon or "layers",
             IsOpen = Params.Visible ~= false,
             Tabs = { },
@@ -3481,41 +3481,18 @@ local Library = { } do
             Z = 2
         })
 
-        local ArrayRows = {}
-        local ArrayRoot = MakeFrame({
-            Parent = Library.Holder.Instance, Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, -20, 0, 90), Size = UDim2.fromOffset(220, 0), Z = 65
-        })
-        ArrayRoot.Instance.Visible = false
-        function Window:RefreshArrayList()
-            ArrayRoot.Instance.Visible = self.ShowArrayList
-            if not self.ShowArrayList then return end
-            local Enabled = {}
-            for _, Toggle in Library.ToggleSources do
-                if Toggle.Window == Window and Toggle.Value and Toggle.Items.Row.Instance.Parent then
-                    table.insert(Enabled, Toggle)
-                end
-            end
-            table.sort(Enabled, function(A, B)
-                return MeasureText(A.Name, 13, 200, UiFont).X > MeasureText(B.Name, 13, 200, UiFont).X
-            end)
-            for _, Row in ArrayRows do Row.Instance.Visible = false end
-            for Index, Toggle in Enabled do
-                local Row = ArrayRows[Toggle]
-                if not Row then
-                    Row = MakeFrame({ Parent = ArrayRoot.Instance, Anchor = Vector2.new(1, 0),
-                        Color = "Section", Alpha = 0.15, Round = 4, Z = 66 })
-                    MakeText({ Parent = Row.Instance, Text = Toggle.Name, TextSize = 13,
-                        Pos = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -18, 1, 0),
-                        Align = Enum.TextXAlignment.Right, Color = "Accent", Truncate = true, Z = 67 })
-                    ArrayRows[Toggle] = Row
-                end
-                Row.Instance.Position = UDim2.new(1, 0, 0, (Index - 1) * 25)
-                Row.Instance.Size = UDim2.fromOffset(math.clamp(MeasureText(Toggle.Name, 13, 200, UiFont).X + 24, 70, 220), 23)
-                Row.Instance.Visible = true
-            end
-            ArrayRoot.Instance.Size = UDim2.fromOffset(220, #Enabled * 25)
+        for _, Actions in Library.ActionPanels do
+            if not Actions.OwnerWindow then Actions.OwnerWindow = Window end
+            if Actions.OwnerWindow == Window then Window.ShowArrayList = Actions.Visible end
         end
+        function Window:RefreshArrayList()
+            for _, Actions in Library.ActionPanels do
+                if Actions.OwnerWindow == self and Actions.Instance.Parent then
+                    Actions:SetVisible(self.ShowArrayList)
+                end
+            end
+        end
+        for _, Refresh in SettingsSwitches do Refresh() end
 
         Window.Items = Items
         Items.Username:ChangeItemTheme({ TextColor3 = function()
@@ -5170,9 +5147,6 @@ local Library = { } do
         Toggle.SetVisual(Toggle.Value, true)
         Library:SafeCall(Toggle.Callback, Toggle.Value)
 
-        local ParentSub = rawget(Section, "SubTab")
-        Toggle.Window = type(ParentSub) == "table" and ParentSub.Window or rawget(Section, "Window")
-        table.insert(Library.ToggleSources, Toggle)
         return setmetatable(Toggle, Library)
     end
 
@@ -7171,7 +7145,9 @@ local Library = { } do
         local Rows = { }
         local Order = 0
         local RowHeight = 23
-        local Actions = { }
+        local Owner = type(rawget(Self, "Tabs")) == "table" and Self or Library.Windows[1]
+        if Owner then Visible = Visible and Owner.ShowArrayList ~= false end
+        local Actions = { OwnerWindow = Owner, Visible = Visible }
 
         local Root = MakeFrame({
             Parent = Library.Holder.Instance,
@@ -7461,7 +7437,8 @@ local Library = { } do
 
         function Actions:SetVisible(Bool)
             if not Alive() then return end
-            Bool = Bool == true
+            Bool = Bool == true and (not self.OwnerWindow or self.OwnerWindow.ShowArrayList ~= false)
+            self.Visible = Bool
             if Visible == Bool then return end
             Visible = Bool
             for _, Row in Rows do
@@ -7477,6 +7454,7 @@ local Library = { } do
         end
 
         Actions.Instance = Root.Instance
+        table.insert(Library.ActionPanels, Actions)
         -- Only the header receives drag input; the body and rows pass clicks on.
         Root:MakeDraggable(Header.Instance)
 
