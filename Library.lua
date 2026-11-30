@@ -1130,7 +1130,7 @@ local Library = { } do
                 Parent = Frame.Instance,
                 ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
                 LineJoinMode = Enum.LineJoinMode.Round,
-                Thickness = 1,
+                Thickness = Params.StrokeThickness or 1,
                 Transparency = Params.StrokeTransparency or 0.45,
                 Color = Library.Theme[Params.Stroke]
             }):AddToTheme({ Color = Params.Stroke })
@@ -2573,7 +2573,7 @@ local Library = { } do
             Size = UDim2.fromOffset(W, H),
             Color = "Background",
             Round = 14,
-            Stroke = "Border", StrokeTransparency = 0.30,
+            Stroke = "Border", StrokeThickness = 1.5, StrokeTransparency = 0.45,
             Clip = true,
             Z = 1
         })
@@ -2596,9 +2596,9 @@ local Library = { } do
 
         MakeFrame({
             Parent = Items.Rail.Instance,
-            Pos = UDim2.fromOffset(RailW - 1, 0),
-            Size = UDim2.fromOffset(1, H),
-            Color = "Line",
+            Pos = UDim2.fromOffset(RailW - 2, 0),
+            Size = UDim2.fromOffset(4, H),
+            Color = "Line", Alpha = 0.55,
             Z = 3
         })
 
@@ -2647,9 +2647,9 @@ local Library = { } do
         })
         MakeFrame({
             Parent = Items.Rail.Instance,
-            Pos = UDim2.fromOffset(48, 0),
-            Size = UDim2.fromOffset(1, H),
-            Color = "Line", Z = 3
+            Pos = UDim2.fromOffset(46, 0),
+            Size = UDim2.fromOffset(4, H),
+            Color = "Line", Alpha = 0.55, Z = 3
         })
 
         Items.TopBar = MakeFrame({
@@ -2677,9 +2677,9 @@ local Library = { } do
 
         Items.TopLine = MakeFrame({
             Parent = Items.TopBar.Instance,
-            Pos = UDim2.fromOffset(0, TopH - 1),
-            Size = UDim2.fromOffset(BodyW, 1),
-            Color = "Line",
+            Pos = UDim2.fromOffset(0, TopH - 2),
+            Size = UDim2.fromOffset(BodyW, 3),
+            Color = "Line", Alpha = 0.6,
             Z = 3
         })
 
@@ -3595,8 +3595,8 @@ local Library = { } do
             Parent = Window.Items.RailScroll.Instance,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 0, 0, RowY + 18),
-            Size = UDim2.fromOffset(3, 0),
-            Color = "Accent", Round = 2, Z = 4
+            Size = UDim2.fromOffset(4, 0),
+            Color = "Accent", Round = 3, Z = 4
         })
         Items.DockIcon = MakeImage({
             Parent = Items.DockRow.Instance,
@@ -3756,7 +3756,7 @@ local Library = { } do
             Items.DockIcon:Tween({ ImageColor3 = DockIconColor() })
             Library:StampResting(Items.DockRow.Instance, "BackgroundTransparency", Tab.Active and 0 or 1)
             Items.DockRow:Tween({ BackgroundTransparency = Tab.Active and 0 or 1 })
-            Items.DockBar:Tween({ Size = UDim2.fromOffset(3, Tab.Active and 18 or 0) })
+            Items.DockBar:Tween({ Size = UDim2.fromOffset(4, Tab.Active and 20 or 0) })
         end
 
         Tab.RefreshDock = RefreshDock
@@ -3892,10 +3892,10 @@ local Library = { } do
 
         Items.Pill = MakeFrame({
             Parent = Tab.Items.SubRow.Instance,
-            Size = UDim2.fromOffset(PillW, 36),
+            Size = UDim2.fromOffset(PillW, 40),
             Color = "Light",
             Round = 10,
-            Stroke = "Border", StrokeTransparency = 1,
+            Stroke = "Border", StrokeThickness = 1.5, StrokeTransparency = 1,
             Clip = true,
             Z = 22
         })
@@ -3928,7 +3928,7 @@ local Library = { } do
         Items.Bar = MakeFrame({
             Parent = Items.Pill.Instance,
             Anchor = Vector2.new(0, 0.5), Pos = UDim2.new(0, 0, 0.5, 0),
-            Size = UDim2.fromOffset(3, 0), Color = "Accent", Round = 2, Z = 23
+            Size = UDim2.fromOffset(4, 0), Color = "Accent", Round = 3, Z = 23
         })
 
         Items.Hit = MakeButton({
@@ -3994,7 +3994,7 @@ local Library = { } do
                 Library:StampResting(Items.Pill.Stroke.Instance, "Transparency", Alpha)
                 Items.Pill.Stroke:Tween({ Transparency = Alpha }, Instant and TweenInfo.new(0) or nil)
             end
-            Items.Bar:Tween({ Size = UDim2.fromOffset(3, Active and 16 or 0) }, Instant and TweenInfo.new(0) or nil)
+            Items.Bar:Tween({ Size = UDim2.fromOffset(4, Active and 20 or 0) }, Instant and TweenInfo.new(0) or nil)
             Library:StampResting(Items.Pill.Instance, "BackgroundTransparency", Active and 0 or 1)
 
             local Info = Instant and TweenInfo.new(0)
