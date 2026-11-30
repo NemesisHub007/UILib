@@ -1002,6 +1002,7 @@ local Library = { } do
     end
 
     Library.Unload = function(Self)
+        if Library.SaveAutoSettings then pcall(Library.SaveAutoSettings, Library) end
         local CancelCapture = rawget(Library, "CancelKeyCapture")
         if CancelCapture then CancelCapture(Library) end
         for _, Connection in Library.Connections do
@@ -2556,7 +2557,7 @@ local Library = { } do
             Parent = Items.Root.Instance,
             Size = UDim2.fromOffset(W, H),
             Color = "Background",
-            Round = 5,
+            Round = 14,
             Clip = true,
             Z = 1
         })
@@ -2565,7 +2566,7 @@ local Library = { } do
             Parent = Items.Main.Instance,
             Size = UDim2.fromOffset(RailW, H),
             Color = "Section",
-            Round = 5,
+            Round = 14,
             Z = 2
         })
 
@@ -2620,6 +2621,12 @@ local Library = { } do
         MakeFrame({
             Parent = Items.Rail.Instance,
             Size = UDim2.fromOffset(48, H),
+            Color = "Background", Round = 14, Z = 2
+        })
+        MakeFrame({
+            Parent = Items.Rail.Instance,
+            Pos = UDim2.fromOffset(24, 0),
+            Size = UDim2.fromOffset(24, H),
             Color = "Background", Z = 2
         })
         MakeFrame({
@@ -2634,7 +2641,7 @@ local Library = { } do
             Pos = UDim2.fromOffset(RailW, 0),
             Size = UDim2.fromOffset(BodyW, TopH),
             Color = "Section",
-            Round = 5,
+            Round = 14,
             Z = 2
         })
 
@@ -2680,6 +2687,31 @@ local Library = { } do
             Size = UDim2.new(1, -74, 1, -22),
             Z = 4
         })
+
+        Items.SaveIcon = MakeImage({
+            Parent = Items.TopBar.Instance, Icon = "cloud",
+            Pos = UDim2.fromOffset(math.floor(BodyW * 0.49) - 32, 21),
+            Size = UDim2.fromOffset(20, 20), Color = "DimIcon", Z = 4
+        })
+        Items.SaveHint = MakeText({
+            Parent = Items.Main.Instance, Text = "Loading local settings...",
+            TextSize = 12, Pos = UDim2.fromOffset(RailW + 16, TopH + 2),
+            Size = UDim2.fromOffset(BodyW - 32, 22), Color = "Text", Z = 60
+        })
+        Items.SaveHint.Instance.Visible = false
+        Items.SaveHit = MakeButton({
+            Parent = Items.TopBar.Instance,
+            Pos = UDim2.fromOffset(math.floor(BodyW * 0.49) - 38, 14),
+            Size = UDim2.fromOffset(32, 34), Z = 6
+        })
+        Items.SaveHit:OnHover(function()
+            Items.SaveHint.Instance.Visible = true
+        end, function()
+            Items.SaveHint.Instance.Visible = false
+        end)
+        Items.SaveHit:Connect("MouseButton1Down", function()
+            Library:SaveAutoSettings()
+        end)
 
         Items.Search = MakeFrame({
             Parent = Items.TopBar.Instance,
@@ -3168,6 +3200,15 @@ local Library = { } do
                 return KeyState.IsOpen
             end
         })
+
+        function Window:RefreshPreferenceControls()
+            ScalePercent = math.floor(Library.UserScale * 100 + 0.5)
+            local Normal = math.clamp((ScalePercent - 50) / 100, 0, 1)
+            ScaleValue.Instance.Text = tostring(ScalePercent) .. "%"
+            ScaleFill.Instance.Size = UDim2.new(Normal, 0, 1, 0)
+            ScaleKnob.Instance.Position = UDim2.new(Normal, 0, 0.5, 0)
+            KeyText.Instance.Text = KeyName(Library.MenuKeybind)
+        end
 
         Window.Profile = Profile
 
@@ -7224,6 +7265,7 @@ local Library = { } do
 
         if type(Decoded.__theme) == "table" then
             for Key, Hex in Decoded.__theme do
+                if not table.find(Library.ThemeKeys, Key) then continue end
                 local OkColor, Color = pcall(Color3.fromHex, Hex)
                 if OkColor then Library.Theme[Key] = Color end
             end
@@ -7272,7 +7314,252 @@ local Library = { } do
         return Result
     end
 
+    -- Device-bound local persistence. Authorization files are owned by SCP.lua.
+    Library.AutoSaveVersion = 1
+    Library.AutoSave = { State = "loading", Elapsed = 0, Applied = {}, Revision = 0 }
+
+    function Library:SetAutoSaveStatus(State, Message)
+        local Auto = self.AutoSave
+        Auto.State, Auto.Message = State, Message
+        for _, Window in self.Windows do
+            local Items = Window.Items
+            if Items.SaveIcon then
+                ApplyIcon(Items.SaveIcon.Instance, State == "saved" and "cloud-check"
+                    or State == "error" and "cloud-alert" or "cloud")
+                local Color = State == "error" and Color3.fromRGB(245, 178, 78)
+                    or State == "saving" and self.Theme.Accent or self.Theme.DimIcon
+                Items.SaveIcon.Instance.ImageColor3 = Color
+                Items.SaveHint.Instance.Text = Message
+            end
+        end
+    end
+
+    local function SettingsDeviceTag(Value)
+        local function Hash(Seed)
+            local Result = Seed
+            for Index = 1, #Value do
+                Result = bit32.bxor(Result, string.byte(Value, Index))
+                local Low, High = Result % 65536, math.floor(Result / 65536)
+                Result = (Low * 403 + ((High * 403 + Low * 256) % 65536) * 65536) % 4294967296
+            end
+            return Result
+        end
+        return string.format("%08x%08x", Hash(2166136261), Hash(333555777))
+    end
+
+    local function SettingsFingerprint(Value)
+        if type(Value) ~= "table" then return HttpService:JSONEncode(Value) end
+        local Keys, Parts = {}, {}
+        for Key in Value do table.insert(Keys, Key) end
+        table.sort(Keys, function(A, B) return tostring(A) < tostring(B) end)
+        for _, Key in Keys do
+            table.insert(Parts, HttpService:JSONEncode(tostring(Key)) .. ":" .. SettingsFingerprint(Value[Key]))
+        end
+        return "{" .. table.concat(Parts, ",") .. "}"
+    end
+
+    function Library:InitAutoSave()
+        local Auto = self.AutoSave
+        if Auto.Initialized then return end
+        Auto.Initialized = true
+        local Hwid
+        if type(gethwid) == "function" then
+            local Ok, Value = pcall(gethwid)
+            if Ok and type(Value) == "string" and Value ~= "" then Hwid = Value end
+        end
+        -- Same identity algorithm and fallback as GetClientIdentity in SCP.lua.
+        Auto.DeviceTag = SettingsDeviceTag(Hwid and ("device:" .. Hwid) or ("user:" .. tostring(LocalPlayer.UserId)))
+        Auto.UserId = LocalPlayer.UserId
+        Auto.Scope = tostring(game.GameId ~= 0 and game.GameId or game.PlaceId)
+        Auto.Key = tostring(Auto.UserId) .. "_" .. Auto.DeviceTag .. "_" .. Auto.Scope
+        Auto.Binding = Hwid and "UserId + HWID" or "UserId (HWID unavailable)"
+        Auto.Folder = self.Directory .. "/AutoSave"
+        Auto.Path = Auto.Folder .. "/" .. Auto.Key .. ".json"
+        Auto.Persistent = type(readfile) == "function" and type(writefile) == "function"
+        Env.NemesisSettingsCache = type(Env.NemesisSettingsCache) == "table" and Env.NemesisSettingsCache or {}
+        local function Decode(Body)
+            if type(Body) ~= "string" then return nil end
+            local Ok, Record = pcall(HttpService.JSONDecode, HttpService, Body)
+            if not Ok or type(Record) ~= "table" or Record.Version ~= 1
+                or Record.UserId ~= Auto.UserId or Record.DeviceTag ~= Auto.DeviceTag
+                or Record.Scope ~= Auto.Scope or type(Record.Config) ~= "table"
+                or type(Record.UI) ~= "table" then return nil end
+            return Record
+        end
+        Auto.Decode = Decode
+        local Record = Decode(Env.NemesisSettingsCache[Auto.Key])
+        if Auto.Persistent then
+            local Ok, Body = pcall(readfile, Auto.Path)
+            if Ok then
+                Record = Decode(Body) or Record
+                if not Record then
+                    local BackupOk, Backup = pcall(readfile, Auto.Path .. ".bak")
+                    Record = BackupOk and Decode(Backup) or nil
+                    if not Record then Auto.Blocked = true end
+                end
+            elseif type(isfile) == "function" then
+                local ExistsOk, Exists = pcall(isfile, Auto.Path)
+                if not ExistsOk or Exists then Auto.Blocked = true end
+            end
+        end
+        Auto.Record = Record
+        Auto.Revision = Record and tonumber(Record.Revision) or 0
+        Auto.StartedAt = os.clock()
+        self:SetAutoSaveStatus(Auto.Blocked and "error" or "loading",
+            Auto.Blocked and "Cannot read saved settings; original file preserved" or "Loading local settings...")
+    end
+
+    function Library:CaptureAutoSave()
+        local Auto = self.AutoSave
+        local Config = HttpService:JSONDecode(self:GetConfig("autosave"))
+        -- Retain values for controls registered later during asynchronous UI construction.
+        if Auto.Record then
+            for Key, Value in Auto.Record.Config do
+                if string.sub(tostring(Key), 1, 2) ~= "__" and Config[Key] == nil then Config[Key] = Value end
+            end
+        end
+        local UI = { Scale = self.UserScale, MenuKey = tostring(self.MenuKeybind), Windows = {} }
+        for Index, Window in self.Windows do
+            local Position = Window.Items.Root.Instance.Position
+            UI.Windows[tostring(Index)] = {
+                Name = Window.Name, XScale = Position.X.Scale, X = Position.X.Offset,
+                YScale = Position.Y.Scale, Y = Position.Y.Offset,
+                Tab = Window.Current and Window.Current.Name or nil,
+                SubTab = Window.Current and Window.Current.Current and Window.Current.Current.Name or nil
+            }
+        end
+        return { Version = 1, UserId = Auto.UserId, DeviceTag = Auto.DeviceTag,
+            Scope = Auto.Scope, Config = Config, UI = UI }
+    end
+
+    function Library:SaveAutoSettings()
+        local Auto = self.AutoSave
+        if not Auto.Ready or Auto.Blocked or Auto.Busy then return false end
+        Auto.Busy = true
+        self:SetAutoSaveStatus("saving", "Saving local settings...")
+        local Ok, Failure = pcall(function()
+            local Record = self:CaptureAutoSave()
+            local Signature = SettingsFingerprint(Record)
+            Record.Revision, Record.SavedAt = Auto.Revision + 1, os.time()
+            local Body = HttpService:JSONEncode(Record)
+            if Auto.Persistent then
+                if type(makefolder) == "function" then
+                    for _, Path in { self.Directory, Auto.Folder } do
+                        local Exists = type(isfolder) == "function" and isfolder(Path)
+                        if not Exists then pcall(makefolder, Path) end
+                    end
+                end
+                local PreviousOk, Previous = pcall(readfile, Auto.Path)
+                if PreviousOk and Auto.Decode(Previous) then writefile(Auto.Path .. ".bak", Previous) end
+                writefile(Auto.Path, Body)
+                local Written = Auto.Decode(readfile(Auto.Path))
+                assert(Written and Written.Revision == Record.Revision, "Saved file verification failed")
+            end
+            Env.NemesisSettingsCache[Auto.Key] = Body
+            Auto.Revision, Auto.Record, Auto.LastSignature = Record.Revision, Record, Signature
+        end)
+        Auto.Busy = false
+        Auto.LastError = not Ok and tostring(Failure) or nil
+        self:SetAutoSaveStatus(Ok and "saved" or "error", Ok and
+            ((Auto.Persistent and "Saved locally: " or "Saved for this running session only: ") .. Auto.Binding)
+            or "Local save failed; click to retry")
+        return Ok
+    end
+
+    function Library:TickAutoSave(Delta)
+        local Auto = self.AutoSave
+        if #self.Windows == 0 or Auto.Busy then return end
+        self:InitAutoSave()
+        Auto.Elapsed += Delta or 0
+        if Auto.Elapsed < 0.5 then return end
+        Auto.Elapsed = 0
+        -- Wait for control registration to settle before restoring callbacks.
+        local Changed = false
+        for Key, Setter in self.SetFlags do
+            if Auto.Seen == nil then Auto.Seen = {} end
+            if Auto.Seen[Key] ~= Setter then Auto.Seen[Key], Changed = Setter, true end
+        end
+        if Changed then Auto.StartedAt = os.clock() end
+        if os.clock() - Auto.StartedAt < 0.75 or Auto.Blocked then return end
+        if not Auto.Ready then
+            local Record = Auto.Record
+            if Record then
+                local PreviousSilent = self.Silent
+                local Ok, Failure = pcall(self.LoadConfig, self, HttpService:JSONEncode(Record.Config))
+                self.Silent = PreviousSilent
+                if not Ok then
+                    Auto.Blocked, Auto.LastError = true, tostring(Failure)
+                    self:SetAutoSaveStatus("error", "Could not restore settings; saved file preserved")
+                    return
+                end
+                for Key, Setter in self.SetFlags do Auto.Applied[Key] = Setter end
+                local UI = Record.UI
+                if type(UI.Scale) == "number" then self:SetUIScale(math.clamp(UI.Scale, 0.5, 1.5)) end
+                if type(UI.MenuKey) == "string" then
+                    local Name = string.match(UI.MenuKey, "^Enum%.KeyCode%.(.+)$")
+                    local KeyOk, Key = pcall(function() return Name and Enum.KeyCode[Name] end)
+                    if KeyOk and Key then self.MenuKeybind = Key end
+                end
+                for Index, Window in self.Windows do
+                    local Saved = type(UI.Windows) == "table" and UI.Windows[tostring(Index)]
+                    if type(Saved) == "table" and Saved.Name == Window.Name then
+                        if type(Saved.X) == "number" and type(Saved.Y) == "number"
+                            and type(Saved.XScale) == "number" and type(Saved.YScale) == "number" then
+                            Window.Items.Root.Instance.Position = UDim2.new(Saved.XScale, Saved.X, Saved.YScale, Saved.Y)
+                            local Scale = self:GetScreenScale()
+                            local Viewport = Workspace.CurrentCamera.ViewportSize / Scale
+                            local P = Window.Items.Root.Instance.Position
+                            local X, Y = P.X.Scale * Viewport.X + P.X.Offset, P.Y.Scale * Viewport.Y + P.Y.Offset
+                            if X < 0 or Y < 0 or X + self.WindowWidth > Viewport.X or Y + 62 > Viewport.Y then Window:Center() end
+                        end
+                        for _, Tab in Window.Tabs do
+                            if Tab.Name == Saved.Tab then
+                                Tab:Select(true)
+                                for _, Sub in Tab.Subs or {} do
+                                    if Sub.Name == Saved.SubTab then Sub:Select(true) break end
+                                end
+                                break
+                            end
+                        end
+                    end
+                    if Window.RefreshPreferenceControls then Window:RefreshPreferenceControls() end
+                end
+            end
+            Auto.Ready = true
+            self:SaveAutoSettings()
+            return
+        end
+        if Auto.Record then
+            for Key, Value in Auto.Record.Config do
+                local Setter = self.SetFlags[Key]
+                if Setter and Auto.Applied[Key] ~= Setter then
+                    local Ok = pcall(function()
+                        if type(Value) == "table" and Value.__color then Setter(Color3.fromHex(Value.__color), Value.__alpha)
+                        else Setter(Value) end
+                    end)
+                    if Ok then Auto.Applied[Key] = Setter end
+                end
+            end
+        end
+        local Ok, Snapshot = pcall(self.CaptureAutoSave, self)
+        if not Ok then self:SetAutoSaveStatus("error", "Cannot serialize local settings") return end
+        local Signature = SettingsFingerprint(Snapshot)
+        if Signature == Auto.LastSignature then Auto.PendingAt = nil return end
+        if Signature ~= Auto.PendingSignature then
+            Auto.PendingSignature, Auto.PendingAt = Signature, os.clock()
+        end
+        if os.clock() - (Auto.PendingAt or 0) >= 0.75 then
+            self:SaveAutoSettings()
+            Auto.PendingAt = os.clock() + (Auto.LastError and 4 or 0)
+        end
+    end
+
     Library:Connect(RunService.Heartbeat, function(Delta)
+        local SaveOk, SaveError = pcall(Library.TickAutoSave, Library, Delta)
+        if not SaveOk then
+            Library.AutoSave.LastError = tostring(SaveError)
+            Library:SetAutoSaveStatus("error", "Local autosave error; click to retry")
+        end
         if Library.ThemeDirty then
             Library.ThemeDirty = false
             Library:ApplyThemeInstant()
