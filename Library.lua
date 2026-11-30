@@ -2852,7 +2852,7 @@ local Library = { } do
             local Auto = Library.AutoSave
             local State = Auto and Auto.State or "loading"
             if State == "error" then return Color3.fromRGB(245, 178, 78) end
-            if State == "saving" then return Library.Theme.Accent end
+            if State == "saving" or State == "pending" then return Library.Theme.Accent end
             return Library.Theme.DimIcon:Lerp(Library.Theme.Background, 0.6)
         end
         Items.SaveCloudParts = {}
@@ -2865,43 +2865,55 @@ local Library = { } do
             }):AddToTheme({ BackgroundColor3 = SaveCloudColor })
             table.insert(Items.SaveCloudParts, Part)
         end
-        Items.SaveHintPanel = MakeFrame({
-            Parent = Items.TopBar.Instance,
-            Anchor = Vector2.new(1, 0),
-            Pos = UDim2.fromOffset(SearchX - 8, 50),
-            Size = UDim2.fromOffset(240, 34),
-            Color = "Element", Round = 7,
-            Stroke = "Border", StrokeTransparency = 0.4, Z = 60
+        Items.SaveCheck = MakeFrame({
+            Parent = Items.SaveIcon.Instance, Pos = UDim2.fromOffset(11, 11),
+            Size = UDim2.fromOffset(10, 10), Color = "Background", Round = 5, Z = 5
         })
-        Items.SaveHintPanel.Instance.Visible = false
-        Items.SaveHint = MakeText({
-            Parent = Items.SaveHintPanel.Instance, Text = "Loading local settings...",
-            TextSize = 12, Pos = UDim2.fromOffset(10, 8),
-            Size = UDim2.new(1, -20, 1, -16), Wrap = true, Color = "Text", Z = 61
-        })
-        function Window:RefreshSaveIndicator()
+        Items.SaveCheck.Instance.Visible = false
+        for _, Stroke in { { 1, 5, 4, 45 }, { 3, 4, 6, -45 } } do
+            local Part = MakeFrame({
+                Parent = Items.SaveCheck.Instance,
+                Pos = UDim2.fromOffset(Stroke[1], Stroke[2]),
+                Size = UDim2.fromOffset(Stroke[3], 2),
+                Raw = Color3.fromRGB(120, 220, 165), Round = 1, Z = 6
+            })
+            Part.Instance.Rotation = Stroke[4]
+        end
+        function Window:UpdateSaveAnimation()
+            local Now = os.clock()
             local Auto = Library.AutoSave
-            local Message = Auto and Auto.Message or "Loading local settings..."
-            Items.SaveHint.Instance.Text = Message
-            local Bounds = MeasureText(Message, 12, 240, UiFont)
-            Items.SaveHintPanel.Instance.Size = UDim2.fromOffset(
-                math.clamp(math.ceil(Bounds.X) + 20, 150, 260),
-                math.clamp(math.ceil(Bounds.Y) + 16, 32, 72)
-            )
+            local State = Auto and Auto.State or "loading"
+            local Busy = State == "pending" or State == "saving" or State == "loading"
+            if Busy and not Items.SaveSpinStarted then
+                Items.SaveSpinStarted = Now
+                Items.SaveSpinUntil = Now + 0.65
+                Items.SaveSuccessUntil = nil
+            end
+            if Items.SaveSpinStarted then
+                if State == "error" then
+                    Items.SaveSpinStarted, Items.SaveSpinUntil = nil, nil
+                    Items.SaveIcon.Instance.Rotation = 0
+                elseif Busy or Now < Items.SaveSpinUntil then
+                    Items.SaveIcon.Instance.Rotation = ((Now - Items.SaveSpinStarted) / 0.75 * 360) % 360
+                else
+                    Items.SaveSpinStarted, Items.SaveSpinUntil = nil, nil
+                    Items.SaveIcon.Instance.Rotation = 0
+                    Items.SaveSuccessUntil = State == "saved" and (Now + 0.9) or nil
+                end
+            end
+            Items.SaveCheck.Instance.Visible = State == "saved" and not Items.SaveSpinStarted
+                and Items.SaveSuccessUntil ~= nil and Now < Items.SaveSuccessUntil
+        end
+        function Window:RefreshSaveIndicator()
             local Color = SaveCloudColor()
             for _, Part in Items.SaveCloudParts do Part:Tween({ BackgroundColor3 = Color }) end
+            self:UpdateSaveAnimation()
         end
         Items.SaveHit = MakeButton({
             Parent = Items.TopBar.Instance,
             Pos = UDim2.fromOffset(SearchX - 38, 14),
             Size = UDim2.fromOffset(32, 34), Z = 6
         })
-        Items.SaveHit:OnHover(function()
-            Window:RefreshSaveIndicator()
-            Items.SaveHintPanel.Instance.Visible = true
-        end, function()
-            Items.SaveHintPanel.Instance.Visible = false
-        end)
         Items.SaveHit:Connect("MouseButton1Down", function()
             Library:SaveAutoSettings()
         end)
@@ -3482,7 +3494,6 @@ local Library = { } do
             Library:UpdateInputCapture()
 
             if not Bool then
-                Items.SaveHintPanel.Instance.Visible = false
                 Library:CloseAllPopups()
             end
 
@@ -7864,9 +7875,14 @@ local Library = { } do
         local Ok, Snapshot = pcall(self.CaptureAutoSave, self)
         if not Ok then self:SetAutoSaveStatus("error", "Cannot serialize local settings") return end
         local Signature = SettingsFingerprint(Snapshot)
-        if Signature == Auto.LastSignature then Auto.PendingAt = nil return end
+        if Signature == Auto.LastSignature then
+            Auto.PendingAt, Auto.PendingSignature = nil, nil
+            if Auto.State == "pending" then self:SetAutoSaveStatus("saved", Auto.Message) end
+            return
+        end
         if Signature ~= Auto.PendingSignature then
             Auto.PendingSignature, Auto.PendingAt = Signature, os.clock()
+            self:SetAutoSaveStatus("pending", Auto.Message)
         end
         if os.clock() - (Auto.PendingAt or 0) >= 0.75 then
             self:SaveAutoSettings()
@@ -7879,6 +7895,9 @@ local Library = { } do
         if not SaveOk then
             Library.AutoSave.LastError = tostring(SaveError)
             Library:SetAutoSaveStatus("error", "Local autosave error; click to retry")
+        end
+        for _, Window in Library.Windows do
+            if Window.UpdateSaveAnimation then Window:UpdateSaveAnimation() end
         end
         if Library.ThemeDirty then
             Library.ThemeDirty = false
