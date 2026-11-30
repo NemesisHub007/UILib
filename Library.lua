@@ -3794,7 +3794,14 @@ local Library = { } do
                 Base.Y.Offset + 24
             )
 
-            Items.Root:FadeDescendants(true)
+            Items.Root:FadeDescendants(true, function()
+                if not Window.IsOpen then return end
+                for _, Tab in Window.Tabs do
+                    for _, Page in Tab:GetPages() do
+                        for _, Section in Page.Sections do Section:RefreshDividers() end
+                    end
+                end
+            end)
             Library:Tween({ Position = Base }, Rise, Items.Root.Instance)
         end
 
@@ -4660,6 +4667,30 @@ local Library = { } do
 
         Section.Items = Items
 
+        function Section:RefreshDividers()
+            local Scale = Library:GetScreenScale()
+            -- Keep one full screen pixel even at 85% Interface scale.
+            local Thickness = math.max(1, math.floor(Scale + 0.5)) / Scale
+            local LastVisible
+            for Index = #Section.Rows, 1, -1 do
+                if Section.Rows[Index].Visible ~= false then LastVisible = Index break end
+            end
+            for Index, Data in Section.Rows do
+                local Divider = Data.Divider
+                if Divider then
+                    Divider.Instance.Visible = Data.Visible ~= false and Index ~= LastVisible
+                    Divider.Instance.Position = UDim2.fromOffset(15, Data.Height - Thickness)
+                    Divider.Instance.Size = UDim2.fromOffset(Section.Width - 30, Thickness)
+                    -- Register the intended opacity for subsequent menu fades too.
+                    SetRest(Divider.Instance, "BackgroundTransparency", 0.3)
+                end
+            end
+        end
+
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), function()
+            Section:RefreshDividers()
+        end)
+
         function Section:Reflow()
             local Y = 2
             local Visible = 0
@@ -4675,15 +4706,8 @@ local Library = { } do
                 Data.Frame.Instance.Position = UDim2.fromOffset(0, Y)
                 Y += Data.Height
                 Visible += 1
-                if Data.Divider then Data.Divider.Instance.Visible = true end
             end
-            for Index = #Section.Rows, 1, -1 do
-                local Data = Section.Rows[Index]
-                if Data.Visible ~= false then
-                    if Data.Divider then Data.Divider.Instance.Visible = false end
-                    break
-                end
-            end
+            Section:RefreshDividers()
 
             local FrameHeight = Visible > 0 and (Y + 4) or 0
 
@@ -4706,7 +4730,7 @@ local Library = { } do
                 Parent = Frame.Instance,
                 Pos = UDim2.fromOffset(15, Height - 1),
                 Size = UDim2.fromOffset(Section.Width - 30, 1),
-                Color = "Border", Alpha = 0.5, Z = 4
+                Color = "Border", Alpha = 0.3, Z = 5
             })
 
             local Data = {
