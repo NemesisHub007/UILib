@@ -792,7 +792,7 @@ local Library = { } do
         end)
     end
 
-    Library.Fade = function(Self, Property, Visibility, RawItem)
+    Library.Fade = function(Self, Property, Visibility, RawItem, Info)
         local Object = RawItem or Self.Instance
         local Resting = Library:CaptureResting(Object, Property)
         local Target = Visibility and Resting or 1
@@ -802,7 +802,7 @@ local Library = { } do
         end
 
         local Ok = pcall(function()
-            Library:Tween({ [Property] = Target }, nil, Object)
+            Library:Tween({ [Property] = Target }, Info, Object)
         end)
 
         if not Ok then
@@ -812,7 +812,7 @@ local Library = { } do
         end
     end
 
-    Library.FadeDescendants = function(Self, Visibility, Callback)
+    Library.FadeDescendants = function(Self, Visibility, Callback, Info)
         local Root = Self.Instance
         local Token = BumpFadeToken(Root)
 
@@ -823,10 +823,10 @@ local Library = { } do
         local Children = CollectFadeable(Root)
 
         ForEachFadeable(Children, function(Child, Property)
-            Library:Fade(Property, Visibility, Child)
+            Library:Fade(Property, Visibility, Child, Info)
         end)
 
-        Library:Delay(Library.Animation.Time + 0.03, function()
+        Library:Delay((Info and Info.Time or Library.Animation.Time) + 0.03, function()
             if Library.FadeTokens[Root] == Token then
                 Root.Visible = Visibility
                 RestoreResting(Children)
@@ -986,7 +986,7 @@ local Library = { } do
         return false
     end
 
-    Library.MakeDraggable = function(Self, Handle)
+    Library.MakeDraggable = function(Self, Handle, Instant)
         local Gui = Self.Instance
         Handle = Handle or Gui
         Handle.Active = true
@@ -1009,8 +1009,13 @@ local Library = { } do
             NewX = math.clamp(NewX, GuiSize.X * Anchor.X, ScreenSize.X - GuiSize.X * (1 - Anchor.X))
             NewY = math.clamp(NewY, GuiSize.Y * Anchor.Y, ScreenSize.Y - GuiSize.Y * (1 - Anchor.Y))
 
-            local Info = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-            Self:Tween({ Position = UDim2.fromOffset(NewX, NewY) }, Info)
+            local Position = UDim2.fromOffset(NewX, NewY)
+            if Instant then
+                Gui.Position = Position
+            else
+                local Info = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+                Self:Tween({ Position = Position }, Info)
+            end
         end
 
         Library:Connect(Handle.InputBegan, function(Input)
@@ -3602,8 +3607,8 @@ local Library = { } do
             return Library.Theme.Text
         end })
 
-        Items.Root:MakeDraggable(Items.TopBar.Instance)
-        Items.Root:MakeDraggable(Items.Brand.Instance)
+        Items.Root:MakeDraggable(Items.TopBar.Instance, true)
+        Items.Root:MakeDraggable(Items.Brand.Instance, true)
 
         table.insert(Library.Windows, Window)
         Library:UpdateInputCapture()
@@ -3659,6 +3664,8 @@ local Library = { } do
             Window:FitSubBar(Instant)
         end
 
+        Window.FadeInfo = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
         function Window:SetOpen(Bool)
             if Library.Unloaded then return end
             Window.IsOpen = Bool
@@ -3677,7 +3684,7 @@ local Library = { } do
             if Bool and Window.PlayIntro then
                 Window:PlayIntro()
             else
-                Items.Root:FadeDescendants(Bool)
+                Items.Root:FadeDescendants(Bool, nil, Window.FadeInfo)
             end
         end
 
@@ -3782,7 +3789,7 @@ local Library = { } do
                         for _, Section in Page.Sections do Section:RefreshDividers() end
                     end
                 end
-            end)
+            end, Window.FadeInfo)
         end
 
         Library:Defer(function()
