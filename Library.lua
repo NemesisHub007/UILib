@@ -3673,8 +3673,8 @@ local Library = { } do
         local Text = Colored(Window.Name, Library.Theme.DimText)
         if Tab then
             local SelectedColor = NavigationTitleColor(Tab)
-            Text ..= Separator .. Colored(Tab.Name, SelectedColor)
-            if Tab.Current then Text ..= Separator .. Colored(Tab.Current.Name, SelectedColor) end
+            local SelectedName = Tab.Current and Tab.Current.Name or Tab.Name
+            Text ..= Separator .. Colored(SelectedName, SelectedColor)
             Items.SideTitle.Instance.Text = Tab.Name
             Items.SideTitle:ChangeItemTheme({ TextColor3 = function() return NavigationTitleColor(Window.Current) end })
             Items.SideTitle.Instance.TextColor3 = NavigationTitleColor(Tab)
@@ -4218,7 +4218,10 @@ local Library = { } do
             if Window.Current == Tab then
                 Tab.Items.Page.Instance.Visible = true
             end
-            if SubTab.Active then Library:SafeCall(SubTab.PageIntro) end
+            if SubTab.Active then
+                Library.RefreshNavigationTitle(Window)
+                Library:SafeCall(SubTab.PageIntro)
+            end
         end
 
         function SubTab:Hide(OnDone)
