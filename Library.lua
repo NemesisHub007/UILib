@@ -8215,6 +8215,30 @@ local Library = { } do
         return Result
     end
 
+    local function BuildServerJoinLink(PlaceId, JobId)
+        if type(PlaceId) ~= "number" or PlaceId ~= PlaceId or PlaceId == math.huge
+            or PlaceId <= 0 or PlaceId % 1 ~= 0 or PlaceId > 9007199254740991 then return nil end
+        if type(JobId) ~= "string" or #JobId ~= 36 then return nil end
+        for _, Position in { 9, 14, 19, 24 } do
+            if string.sub(JobId, Position, Position) ~= "-" then return nil end
+        end
+        local Hex = string.gsub(JobId, "-", "")
+        if #Hex ~= 32 or not string.match(Hex, "^%x+$") then return nil end
+        return "https://www.roblox.com/games/start?placeId=" .. string.format("%.0f", PlaceId)
+            .. "&gameInstanceId=" .. string.lower(JobId)
+    end
+
+    local function AddServerJoinButton(Payload, PlaceId, JobId)
+        local Link = BuildServerJoinLink(PlaceId, JobId)
+        if not Link then return nil end
+        Payload.components = {{ type = 1, components = {{
+            type = 2, style = 5, label = "Join server (Fishstrap)", url = Link
+        }} }}
+        -- The report title remains clickable if components are unavailable.
+        if Payload.embeds and Payload.embeds[1] then Payload.embeds[1].url = Link end
+        return Link
+    end
+
     local function RunNativeBootstrap(Params)
         local AuthConfig = {
             Key = "",
@@ -8758,10 +8782,22 @@ local Library = { } do
                         embeds = {{ title = "Nemesis | Successful Login", color = 11773439,
                             timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ", os.time()), fields = fields }}
                     }
-                    local options = { Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" },
+                    context.ServerJoinUrl = AddServerJoinButton(payload, game.PlaceId, game.JobId)
+                    local ExecuteUrl = url .. "?wait=true"
+                    if payload.components then ExecuteUrl ..= "&with_components=true" end
+                    local options = { Url = ExecuteUrl, Method = "POST", Headers = { ["Content-Type"] = "application/json" },
                         Body = httpService:JSONEncode(payload) }
                     local response = Send(options)
                     local status = type(response) == "table" and tonumber(response.StatusCode)
+                    if status == 400 and payload.components then
+                        -- A rejected component must not suppress the login report.
+                        payload.components = nil
+                        options.Url = url .. "?wait=true"
+                        options.Body = httpService:JSONEncode(payload)
+                        response = Send(options)
+                        status = type(response) == "table" and tonumber(response.StatusCode)
+                        context.ServerJoinButtonFallback = true
+                    end
                     assert(status and status >= 200 and status < 300, "login.report_failed")
                 end)
                 context.LoginReportStatus = ok and "sent" or "failed"
