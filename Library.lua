@@ -415,6 +415,7 @@ local Library = { } do
 
     DeriveTheme()
 
+    Library.AutoSaveVisualFlags = { }
     Library.Flags = { }
     Library.SetFlags = { }
     Library.Connections = { }
@@ -2852,7 +2853,6 @@ local Library = { } do
             local Auto = Library.AutoSave
             local State = Auto and Auto.State or "loading"
             if State == "error" then return Color3.fromRGB(245, 178, 78) end
-            if State == "saving" or State == "pending" then return Library.Theme.Accent end
             return Library.Theme.DimIcon:Lerp(Library.Theme.Background, 0.6)
         end
         Items.SaveCloudParts = {}
@@ -2879,30 +2879,53 @@ local Library = { } do
             })
             Part.Instance.Rotation = Stroke[4]
         end
+        Items.SaveLoader = MakeFrame({
+            Parent = Items.SaveIcon.Instance, Size = UDim2.fromOffset(20, 20), Z = 5
+        })
+        Items.SaveLoader.Instance.Visible = false
+        Items.SaveLoaderSegments = {}
+        for Index = 0, 7 do
+            local Angle = Index * math.pi / 4
+            local Part = MakeFrame({
+                Parent = Items.SaveLoader.Instance,
+                Pos = UDim2.fromOffset(9 + math.cos(Angle) * 6, 8 + math.sin(Angle) * 6),
+                Size = UDim2.fromOffset(2, 4), Round = 1,
+                Color = "DimIcon", Z = 5
+            })
+            Part.Instance.Rotation = Index * 45 + 90
+            table.insert(Items.SaveLoaderSegments, Part)
+        end
         function Window:UpdateSaveAnimation()
             local Now = os.clock()
             local Auto = Library.AutoSave
             local State = Auto and Auto.State or "loading"
-            local Busy = State == "pending" or State == "saving" or State == "loading"
-            if Busy and not Items.SaveSpinStarted then
-                Items.SaveSpinStarted = Now
-                Items.SaveSpinUntil = Now + 0.65
+            local Busy = Auto and Auto.VisualActive and (State == "pending" or State == "saving")
+            if Busy and not Items.SaveLoadingStarted then
+                Items.SaveLoadingStarted = Now
+                Items.SaveLoadingUntil = Now + 0.65
                 Items.SaveSuccessUntil = nil
             end
-            if Items.SaveSpinStarted then
-                if State == "error" then
-                    Items.SaveSpinStarted, Items.SaveSpinUntil = nil, nil
-                    Items.SaveIcon.Instance.Rotation = 0
-                elseif Busy or Now < Items.SaveSpinUntil then
-                    Items.SaveIcon.Instance.Rotation = ((Now - Items.SaveSpinStarted) / 0.75 * 360) % 360
-                else
-                    Items.SaveSpinStarted, Items.SaveSpinUntil = nil, nil
-                    Items.SaveIcon.Instance.Rotation = 0
+            if Items.SaveLoadingStarted then
+                if State == "error" or not Auto or not Auto.VisualActive then
+                    Items.SaveLoadingStarted, Items.SaveLoadingUntil = nil, nil
+                    Items.SaveSuccessUntil = nil
+                elseif not Busy and Now >= Items.SaveLoadingUntil then
+                    Items.SaveLoadingStarted, Items.SaveLoadingUntil = nil, nil
                     Items.SaveSuccessUntil = State == "saved" and (Now + 0.9) or nil
                 end
             end
-            Items.SaveCheck.Instance.Visible = State == "saved" and not Items.SaveSpinStarted
-                and Items.SaveSuccessUntil ~= nil and Now < Items.SaveSuccessUntil
+            Items.SaveIcon.Instance.Rotation = 0
+            local Loading = Items.SaveLoadingStarted ~= nil
+            Items.SaveLoader.Instance.Visible = Loading
+            for _, Part in Items.SaveCloudParts do Part.Instance.Visible = not Loading end
+            if Loading then
+                local Head = math.floor(Now * 10) % 8
+                for Index, Part in Items.SaveLoaderSegments do
+                    Part.Instance.BackgroundTransparency = 0.18 + ((Head - Index + 1) % 8) * 0.09
+                end
+            end
+            Items.SaveCheck.Instance.Visible = Auto ~= nil and Auto.VisualActive == true and State == "saved"
+                and not Loading and Items.SaveSuccessUntil ~= nil and Now < Items.SaveSuccessUntil
         end
         function Window:RefreshSaveIndicator()
             local Color = SaveCloudColor()
@@ -4446,6 +4469,7 @@ local Library = { } do
 
     Library.Toggle = function(Self, Params)
         Params = Params or { }
+        if Params.Flag then Library.AutoSaveVisualFlags[Params.Flag] = true end
 
         local Section = Self
 
@@ -5153,6 +5177,7 @@ local Library = { } do
 
     Library.Slider = function(Self, Params)
         Params = Params or { }
+        if Params.Flag then Library.AutoSaveVisualFlags[Params.Flag] = true end
 
         local Section = Self
 
@@ -5231,6 +5256,7 @@ local Library = { } do
 
     Library.RangeSlider = function(Self, Params)
         Params = Params or { }
+        if Params.Flag then Library.AutoSaveVisualFlags[Params.Flag] = true end
 
         local Section = Self
 
@@ -5419,6 +5445,7 @@ local Library = { } do
 
     Library.Dropdown = function(Self, Params)
         Params = Params or { }
+        if Params.Flag then Library.AutoSaveVisualFlags[Params.Flag] = true end
 
         local Section = Self
 
@@ -7689,6 +7716,12 @@ local Library = { } do
         return "{" .. table.concat(Parts, ",") .. "}"
     end
 
+    local function SaveControlsFingerprint(Config)
+        local Selected = {}
+        for Flag in Library.AutoSaveVisualFlags or {} do Selected[Flag] = Config[Flag] end
+        return SettingsFingerprint(Selected)
+    end
+
     function Library:InitAutoSave()
         local Auto = self.AutoSave
         if Auto.Initialized then return end
@@ -7788,6 +7821,7 @@ local Library = { } do
             end
             Env.NemesisSettingsCache[Auto.Key] = Body
             Auto.Revision, Auto.Record, Auto.LastSignature = Record.Revision, Record, Signature
+            Auto.LastVisualSignature = SaveControlsFingerprint(Record.Config)
         end)
         Auto.Busy = false
         Auto.LastError = not Ok and tostring(Failure) or nil
@@ -7875,12 +7909,14 @@ local Library = { } do
         local Ok, Snapshot = pcall(self.CaptureAutoSave, self)
         if not Ok then self:SetAutoSaveStatus("error", "Cannot serialize local settings") return end
         local Signature = SettingsFingerprint(Snapshot)
+        local VisualChanged = SaveControlsFingerprint(Snapshot.Config) ~= Auto.LastVisualSignature
         if Signature == Auto.LastSignature then
             Auto.PendingAt, Auto.PendingSignature = nil, nil
             if Auto.State == "pending" then self:SetAutoSaveStatus("saved", Auto.Message) end
             return
         end
         if Signature ~= Auto.PendingSignature then
+            Auto.VisualActive = VisualChanged
             Auto.PendingSignature, Auto.PendingAt = Signature, os.clock()
             self:SetAutoSaveStatus("pending", Auto.Message)
         end
