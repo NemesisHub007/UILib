@@ -999,11 +999,27 @@ local Library = { } do
         local PerFrame = Instant == "Render"
         local DragScale, MinX, MinY, MaxX, MaxY
         local Controls = { }
+        local ClaimedInput
+        local WatchedControls = setmetatable({ }, { __mode = "k" })
 
         if PerFrame then
             local function Track(Object)
-                if Object:IsA("GuiButton") or Object:IsA("TextBox") or Object:IsA("ScrollingFrame") then
+                local Interactive = Object:IsA("GuiButton") or Object:IsA("TextBox")
+                if Interactive or Object:IsA("ScrollingFrame") then
                     Controls[Object] = true
+                end
+                if Interactive and not WatchedControls[Object] then
+                    WatchedControls[Object] = true
+                    -- The control's native event owns this press regardless of UIS event order.
+                    Library:Connect(Object.InputBegan, function(Input)
+                        if Input.UserInputType ~= Enum.UserInputType.MouseButton1
+                            and Input.UserInputType ~= Enum.UserInputType.Touch then return end
+                        ClaimedInput = Input
+                        if ActiveInput == Input then
+                            Dragging = false
+                            ActiveInput = nil
+                        end
+                    end)
                 end
             end
             -- Build once, then maintain incrementally instead of scanning the menu on each press.
@@ -1062,6 +1078,7 @@ local Library = { } do
             local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
 
             if not IsClick and not IsTouch then return end
+            if ClaimedInput == Input or Library.Binding then return end
             -- UIS and GUI surfaces can deliver the same press; hit-test it only once.
             if LastBeginInput == Input then return end
             LastBeginInput = Input
@@ -1110,6 +1127,7 @@ local Library = { } do
         -- One lifetime connection replaces allocations and tracked connections on every drag.
         Library:Connect(UserInputService.InputEnded, function(Input)
             if LastBeginInput == Input then LastBeginInput = nil end
+            if ClaimedInput == Input then ClaimedInput = nil end
             if not ActiveInput then return end
             local MouseReleased = Input.UserInputType == Enum.UserInputType.MouseButton1
                 and ActiveInput.UserInputType == Enum.UserInputType.MouseButton1
