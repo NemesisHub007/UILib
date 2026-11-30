@@ -1098,8 +1098,9 @@ local Library = { } do
         if Guard.Camera then
             local Camera, Saved = Guard.Camera, Guard.CameraState
             pcall(function()
-                Camera.CameraType = Saved.Type
-                Camera.CameraSubject = Saved.Subject
+                if Camera.CameraType == Enum.CameraType.Scriptable then
+                    Camera.CameraType = Saved.Type
+                end
             end)
         end
         if Guard.Mouse then
@@ -1144,7 +1145,7 @@ local Library = { } do
         end)
         Guard.LastError = not Ok and tostring(Failure) or nil
 
-        local function LockCamera()
+        local function MaintainInputOwnership()
             if not Guard.Active then return end
             local Camera = Workspace.CurrentCamera
             if Camera ~= Guard.Camera then
@@ -1152,35 +1153,25 @@ local Library = { } do
                 if Guard.Camera then
                     local Previous, Saved = Guard.Camera, Guard.CameraState
                     pcall(function()
-                        Previous.CameraType = Saved.Type
-                        Previous.CameraSubject = Saved.Subject
+                        if Previous.CameraType == Enum.CameraType.Scriptable then
+                            Previous.CameraType = Saved.Type
+                        end
                     end)
                 end
                 Guard.Camera = Camera
-                Guard.CameraState = Camera and {
-                    Type = Camera.CameraType, Subject = Camera.CameraSubject,
-                    CFrame = Camera.CFrame, Focus = Camera.Focus,
-                    FieldOfView = Camera.FieldOfView
-                } or nil
-            end
-            if Camera then
-                Camera.CameraType = Enum.CameraType.Scriptable
-                Camera.CFrame = Guard.CameraState.CFrame
-                Camera.Focus = Guard.CameraState.Focus
-                Camera.FieldOfView = Guard.CameraState.FieldOfView
+                Guard.CameraState = Camera and { Type = Camera.CameraType } or nil
+                -- Suspend the default camera controller once. Scripted camera writes
+                -- remain authoritative; never reset CFrame, Focus or zoom each frame.
+                if Camera then Camera.CameraType = Enum.CameraType.Scriptable end
             end
             UserInputService.MouseBehavior = Enum.MouseBehavior.Default
             UserInputService.MouseIconEnabled = true
-            local Character = LocalPlayer.Character
-            local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-            if Humanoid then
-                Humanoid:Move(Vector3.zero, true)
-                Humanoid.Jump = false
-            end
+            -- Only input is owned by the menu. Humanoid:Move/MoveTo, Jump,
+            -- camera updates and other direct script actions are not overwritten.
         end
-        LockCamera()
+        MaintainInputOwnership()
         local RenderOk, RenderError = pcall(function()
-            RunService:BindToRenderStep(Guard.Render, Enum.RenderPriority.Last.Value, LockCamera)
+            RunService:BindToRenderStep(Guard.Render, Enum.RenderPriority.Last.Value, MaintainInputOwnership)
         end)
         if not RenderOk then Guard.LastError = tostring(RenderError) end
     end
@@ -3371,6 +3362,10 @@ local Library = { } do
         })
 
         Window.Items = Items
+        Items.Username:ChangeItemTheme({ TextColor3 = function()
+            Library.RefreshNavigationTitle(Window)
+            return Library.Theme.Text
+        end })
 
         Items.Root:MakeDraggable(Items.TopBar.Instance)
         Items.Root:MakeDraggable(Items.Brand.Instance)
@@ -3630,6 +3625,40 @@ local Library = { } do
         return Badge
     end
 
+    local function NavigationTitleColor(Tab)
+        if not Tab then return Library.Theme.Text end
+        local Name = string.lower(Tab.Name)
+        if Name == "main" or Name == "safe" or Name == "save" then return StatusPresets.Shield.Color end
+        if Name == "unsafe" then return StatusPresets.Warning.Color end
+        local Preset = StatusPresets[Tab.StatusKind]
+        return Preset and Preset.Color or Library.Theme.Accent
+    end
+
+    Library.RefreshNavigationTitle = function(Self)
+        local Window = Self
+        local Items, Tab = Window.Items, Window.Current
+        local function Escape(Value)
+            local Text = tostring(Value)
+            Text = string.gsub(Text, "&", "&amp;")
+            Text = string.gsub(Text, "<", "&lt;")
+            Text = string.gsub(Text, ">", "&gt;")
+            return Text
+        end
+        local function Colored(Text, Color)
+            return '<font color="#' .. Color:ToHex() .. '">' .. Escape(Text) .. '</font>'
+        end
+        Items.Username.Instance.RichText = true
+        local Text = Colored(Window.Name, Library.Theme.Accent)
+        if Tab then
+            Text ..= " / " .. Colored(Tab.Name, NavigationTitleColor(Tab))
+            if Tab.Current then Text ..= " / " .. Escape(Tab.Current.Name) end
+            Items.SideTitle.Instance.Text = Tab.Name
+            Items.SideTitle:ChangeItemTheme({ TextColor3 = function() return NavigationTitleColor(Window.Current) end })
+            Items.SideTitle.Instance.TextColor3 = NavigationTitleColor(Tab)
+        end
+        Items.Username.Instance.Text = Text
+    end
+
     Library.Tab = function(Self, Params)
         Params = Params or { }
 
@@ -3713,8 +3742,8 @@ local Library = { } do
 
         Items.DockRow = MakeFrame({
             Parent = Window.Items.RailScroll.Instance,
-            Pos = UDim2.fromOffset(6, RowY),
-            Size = UDim2.fromOffset(36, 36),
+            Pos = UDim2.fromOffset(10, RowY + 2),
+            Size = UDim2.fromOffset(32, 32),
             Color = "Light", Round = 4, Z = 3
         })
         SetRest(Items.DockRow.Instance, "BackgroundTransparency", 1)
@@ -3722,14 +3751,14 @@ local Library = { } do
             Parent = Window.Items.RailScroll.Instance,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 0, 0, RowY + 18),
-            Size = UDim2.fromOffset(4, 0),
-            Color = "Accent", Round = 3, Z = 4
+            Size = UDim2.fromOffset(2, 0),
+            Color = "Accent", Round = 1, Z = 4
         })
         Items.DockIcon = MakeImage({
             Parent = Items.DockRow.Instance,
             Icon = Tab.Icon,
-            Pos = UDim2.fromOffset(9, 9),
-            Size = UDim2.fromOffset(18, 18),
+            Pos = UDim2.fromOffset(8, 8),
+            Size = UDim2.fromOffset(16, 16),
             Color = "DimIcon", Z = 4
         })
         Items.DockHit = MakeButton({
@@ -3849,6 +3878,7 @@ local Library = { } do
                     ApplyIcon(Items.Icon.Instance, Preset and Preset.Icon or Tab.Icon)
                     ApplyIcon(Items.DockIcon.Instance, Preset and Preset.Icon or Tab.Icon)
                     if Tab.RefreshDock then Tab:RefreshDock() end
+                    if Tab.Active then Library.RefreshNavigationTitle(Window) end
                     Items.Icon:ChangeItemTheme({ ImageColor3 = RestingIconColor })
                     local Color = RestingIconColor()
                     -- Cancel any in-flight selection/hover color animation.
@@ -3870,7 +3900,7 @@ local Library = { } do
 
         local DockHovered = false
         local function DockIconColor()
-            if DockHovered then return Color3.fromRGB(255, 255, 255) end
+            if DockHovered and not Tab.Active then return Color3.fromRGB(255, 255, 255) end
             local Preset = StatusPresets[Tab.StatusKind]
             if Preset then return Preset.Color end
             local Name = string.lower(Tab.Name)
@@ -3883,7 +3913,7 @@ local Library = { } do
             Items.DockIcon:Tween({ ImageColor3 = DockIconColor() })
             Library:StampResting(Items.DockRow.Instance, "BackgroundTransparency", Tab.Active and 0 or 1)
             Items.DockRow:Tween({ BackgroundTransparency = Tab.Active and 0 or 1 })
-            Items.DockBar:Tween({ Size = UDim2.fromOffset(4, Tab.Active and 20 or 0) })
+            Items.DockBar:Tween({ Size = UDim2.fromOffset(2, Tab.Active and 16 or 0) })
         end
 
         Tab.RefreshDock = RefreshDock
@@ -3891,18 +3921,17 @@ local Library = { } do
 
         Items.DockHit:OnHover(function()
             DockHovered = true
-            RefreshDock()
+            if not Tab.Active then RefreshDock() end
         end, function()
             DockHovered = false
-            RefreshDock()
+            if not Tab.Active then RefreshDock() end
         end)
 
         function Tab:SetVisual(Active)
             Tab.Active = Active
             RefreshDock()
             if Active then
-                Window.Items.Username.Instance.Text = Window.Name .. " / " .. Tab.Name
-                Window.Items.SideTitle.Instance.Text = Tab.Name
+                Library.RefreshNavigationTitle(Window)
             end
 
             Library:StampResting(Items.Row.Instance, "BackgroundTransparency", Active and 0 or 1)
@@ -4012,17 +4041,25 @@ local Library = { } do
         local Col2X = Window.Col2X
 
         local TextW = math.clamp(math.ceil(MeasureText(SubTab.Name, 13, 300, UiFont).X), 24, 160)
-        local PillW = Window.NavigationW - 16
+        local RowW = Window.NavigationW - 16
+        local PillW = RowW - 8
 
         SubTab.CollapsedW = PillW
         SubTab.ExpandedW = PillW
 
-        Items.Pill = MakeFrame({
+        Items.NavRow = MakeFrame({
             Parent = Tab.Items.SubRow.Instance,
-            Size = UDim2.fromOffset(PillW, 40),
+            Size = UDim2.fromOffset(RowW, 34), Z = 21
+        })
+        Items.NavRow.Instance.LayoutOrder = #Tab.Subs
+
+        Items.Pill = MakeFrame({
+            Parent = Items.NavRow.Instance,
+            Pos = UDim2.fromOffset(8, 0),
+            Size = UDim2.fromOffset(PillW, 34),
             Color = "Light",
-            Round = 10,
-            Stroke = "Border", StrokeThickness = 1.5, StrokeTransparency = 1,
+            Round = 6,
+            Stroke = "Border", StrokeThickness = 1, StrokeTransparency = 1,
             Clip = true,
             Z = 22
         })
@@ -4043,7 +4080,7 @@ local Library = { } do
         Items.Label = MakeText({
             Parent = Items.Pill.Instance,
             Text = SubTab.Name,
-            TextSize = 15,
+            TextSize = 14,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 34, 0.5, 0),
             Size = UDim2.fromOffset(PillW - 42, 20),
@@ -4053,9 +4090,9 @@ local Library = { } do
         })
 
         Items.Bar = MakeFrame({
-            Parent = Items.Pill.Instance,
+            Parent = Items.NavRow.Instance,
             Anchor = Vector2.new(0, 0.5), Pos = UDim2.new(0, 0, 0.5, 0),
-            Size = UDim2.fromOffset(4, 0), Color = "Accent", Round = 3, Z = 23
+            Size = UDim2.fromOffset(2, 0), Color = "Accent", Round = 1, Z = 23
         })
 
         Items.Hit = MakeButton({
@@ -4117,11 +4154,11 @@ local Library = { } do
 
         function SubTab:SetVisual(Active, Instant)
             if Items.Pill.Stroke then
-                local Alpha = Active and 0.4 or 1
+                local Alpha = Active and 0.8 or 1
                 Library:StampResting(Items.Pill.Stroke.Instance, "Transparency", Alpha)
                 Items.Pill.Stroke:Tween({ Transparency = Alpha }, Instant and TweenInfo.new(0) or nil)
             end
-            Items.Bar:Tween({ Size = UDim2.fromOffset(4, Active and 20 or 0) }, Instant and TweenInfo.new(0) or nil)
+            Items.Bar:Tween({ Size = UDim2.fromOffset(2, Active and 16 or 0) }, Instant and TweenInfo.new(0) or nil)
             Library:StampResting(Items.Pill.Instance, "BackgroundTransparency", Active and 0 or 1)
 
             local Info = Instant and TweenInfo.new(0)
@@ -4187,7 +4224,7 @@ local Library = { } do
             end
             Tab:ReflowContent()
             Tab.Items.Page.Instance.CanvasPosition = Vector2.new(0, 0)
-            Window.Items.Username.Instance.Text = Tab.Name .. " / " .. SubTab.Name
+            Library.RefreshNavigationTitle(Window)
         end
 
         Items.Hit:Connect("Activated", function()
