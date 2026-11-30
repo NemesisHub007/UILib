@@ -995,10 +995,30 @@ local Library = { } do
         local DragStart
         local StartPosition
         local InputChanged
+        local ActiveInput
+        local PerFrame = Instant == "Render"
 
-        local function Set(Input)
+        local function Contains(Object, Point)
+            local Pos, Size = Object.AbsolutePosition, Object.AbsoluteSize
+            return Point.X >= Pos.X and Point.Y >= Pos.Y
+                and Point.X <= Pos.X + Size.X and Point.Y <= Pos.Y + Size.Y
+        end
+
+        local function IsVisibleAt(Object, Point)
+            local Current = Object
+            while Current do
+                if Current:IsA("GuiObject") then
+                    if not Current.Visible then return false end
+                    if Current.ClipsDescendants and not Contains(Current, Point) then return false end
+                end
+                Current = Current.Parent
+            end
+            return Contains(Object, Point)
+        end
+
+        local function Set(Position)
             local Scale = Library:GetScreenScale()
-            local DragDelta = (Input.Position - DragStart) / Scale
+            local DragDelta = (Position - DragStart) / Scale
             local NewX = StartPosition.X + DragDelta.X
             local NewY = StartPosition.Y + DragDelta.Y
 
@@ -1018,15 +1038,34 @@ local Library = { } do
             end
         end
 
-        Library:Connect(Handle.InputBegan, function(Input)
+        Library:Connect(PerFrame and UserInputService.InputBegan or Handle.InputBegan, function(Input)
             local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
             local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
 
             if not IsClick and not IsTouch then return end
             if IsOverAnyPopup() then return end
+            if Dragging then return end
+            if PerFrame then
+                local Point = Vector2.new(Input.Position.X, Input.Position.Y) - Vector2.new(0, GuiInset)
+                if not IsVisibleAt(Gui, Point) then return end
+                -- Buttons, text inputs and scrollbars retain their own gestures.
+                for _, Child in Gui:GetDescendants() do
+                    if Child:IsA("GuiButton") or Child:IsA("TextBox") then
+                        if IsVisibleAt(Child, Point) then return end
+                    elseif Child:IsA("ScrollingFrame") and Child.ScrollBarThickness > 0
+                        and IsVisibleAt(Child, Point) then
+                        local Right = Child.AbsolutePosition.X + Child.AbsoluteSize.X
+                        local Bottom = Child.AbsolutePosition.Y + Child.AbsoluteSize.Y
+                        if Point.X >= Right - Child.ScrollBarThickness
+                            or Point.Y >= Bottom - Child.ScrollBarThickness then return end
+                    end
+                end
+            end
 
             Dragging = true
-            DragStart = Input.Position
+            ActiveInput = Input
+            local Mouse = IsClick and UserInputService:GetMouseLocation() or Input.Position
+            DragStart = Vector2.new(Mouse.X, Mouse.Y)
 
             local Scale = Library:GetScreenScale()
             local ParentSize = Gui.Parent.AbsoluteSize / Scale
@@ -1041,6 +1080,7 @@ local Library = { } do
             InputChanged = Library:Connect(Input.Changed, function()
                 if Input.UserInputState == Enum.UserInputState.End then
                     Dragging = false
+                    ActiveInput = nil
                     InputChanged:Disconnect()
                     InputChanged = nil
                 end
@@ -1051,10 +1091,20 @@ local Library = { } do
             local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
             local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
 
-            if (IsMove or IsTouch) and Dragging then
-                Set(Input)
+            if not PerFrame and (IsMove or IsTouch) and Dragging then
+                Set(Vector2.new(Input.Position.X, Input.Position.Y))
             end
         end)
+
+        if PerFrame then
+            Library:BindRenderStep(GenerateSafeName(), Enum.RenderPriority.Input.Value + 1, function()
+                if not Dragging or not ActiveInput then return end
+                if not Gui.Parent or not Gui.Visible then Dragging = false return end
+                local Position = ActiveInput.UserInputType == Enum.UserInputType.Touch
+                    and ActiveInput.Position or UserInputService:GetMouseLocation()
+                Set(Vector2.new(Position.X, Position.Y))
+            end)
+        end
     end
 
     Library.OnUnload = function(Self, Callback)
@@ -2575,6 +2625,21 @@ local Library = { } do
     end)
 
 
+    local function MakeKeyButton(Params)
+        local Box = MakeFrame({
+            Parent = Params.Parent, Pos = Params.Pos, Anchor = Params.Anchor,
+            Size = Params.Size or UDim2.fromOffset(40, 20),
+            Color = "Element", Round = 4, Z = Params.Z
+        })
+        local Label = MakeText({
+            Parent = Box.Instance, Text = KeyName(Params.Key), TextSize = 12,
+            Size = UDim2.fromScale(1, 1), Align = Enum.TextXAlignment.Center,
+            Truncate = true, Z = Params.Z + 1
+        })
+        local Hit = MakeButton({ Parent = Box.Instance, Z = Params.Z + 2 })
+        return Box, Label, Hit
+    end
+
     local function KeyMatches(Input, Key)
         return Input.KeyCode == Key or Input.UserInputType == Key
     end
@@ -3406,15 +3471,10 @@ local Library = { } do
             Size = UDim2.fromOffset(KeyPanelW - 18, 1), Color = "Line", Alpha = 0.5, Z = 47 })
         MakeText({ Parent = KeyPanel.Instance, Text = "Bind", TextSize = 13,
             Pos = UDim2.fromOffset(11, 35), Size = UDim2.fromOffset(100, 20), Color = "DimText", Z = 47 })
-        local KeyBox = MakeFrame({
+        local KeyBox, KeyText, KeyBoxHit = MakeKeyButton({
             Parent = KeyPanel.Instance, Pos = UDim2.fromOffset(KeyPanelW - 51, 35),
-            Size = UDim2.fromOffset(40, 20), Color = "Element", Round = 4, Z = 47
+            Key = Library.MenuKeybind, Z = 47
         })
-        local KeyText = MakeText({
-            Parent = KeyBox.Instance, Text = KeyName(Library.MenuKeybind), TextSize = 12,
-            Size = UDim2.fromScale(1, 1), Align = Enum.TextXAlignment.Center, Truncate = true, Z = 48
-        })
-        local KeyBoxHit = MakeButton({ Parent = KeyBox.Instance, Z = 49 })
         local SettingsSwitches = {}
         local function SettingsSwitch(Name, Y, Get, Set)
             MakeText({ Parent = KeyPanel.Instance, Text = Name, TextSize = 13,
@@ -3607,8 +3667,7 @@ local Library = { } do
             return Library.Theme.Text
         end })
 
-        Items.Root:MakeDraggable(Items.TopBar.Instance, true)
-        Items.Root:MakeDraggable(Items.Brand.Instance, true)
+        Items.Root:MakeDraggable(Items.Root.Instance, "Render")
 
         table.insert(Library.Windows, Window)
         Library:UpdateInputCapture()
@@ -5109,8 +5168,18 @@ local Library = { } do
                 Debounce = false
             }
 
-            local X = TakeSlot(20)
+            local X = TakeSlot(KParams.Compact and 40 or 20)
             local BindIcon, BindHit = SlotIcon(X, "settings")
+            local CompactKey, CompactHit
+            if KParams.Compact then
+                BindIcon.Instance.Visible = false
+                BindHit.Instance.Visible = false
+                local Box
+                Box, CompactKey, CompactHit = MakeKeyButton({
+                    Parent = Row.Instance, Anchor = Vector2.new(1, 0.5),
+                    Pos = UDim2.new(1, X, 0.5, 0), Key = Keybind.Key, Z = 9
+                })
+            end
 
             local PanelW = 160
 
@@ -5214,6 +5283,7 @@ local Library = { } do
             function Keybind:Set(Key)
                 Keybind.Key = Key
                 PanelKey.Instance.Text = KeyName(Key)
+                if CompactKey then CompactKey.Instance.Text = KeyName(Key) end
                 Keybind.Picking = false
 
                 SaveFlag()
@@ -5233,9 +5303,18 @@ local Library = { } do
                 Retreat = RetreatLeft
             })
 
-            BindHit:Connect("MouseButton1Down", function()
-                Keybind:SetOpen(not Keybind.IsOpen)
-            end)
+            if CompactHit then
+                local CaptureState = { }
+                CompactHit:Connect("MouseButton1Click", function()
+                    CaptureKey(CaptureState, CompactKey.Instance, function(Key)
+                        Keybind:Set(Key)
+                    end)
+                end)
+            else
+                BindHit:Connect("MouseButton1Down", function()
+                    Keybind:SetOpen(not Keybind.IsOpen)
+                end)
+            end
 
             KeyHit:Connect("MouseButton1Click", function()
                 CaptureKey(Keybind, PanelKey.Instance, function(Key)
@@ -7252,7 +7331,7 @@ local Library = { } do
         Params = Params or { }
         local Width = math.max(180, tonumber(Params.Width) or 250)
         local HeaderHeight = 30
-        local RowHeight = 34
+        local RowHeight = 28
         local Rows = { }
         local RequestedVisible = Params.Visible ~= false
         local Shown = false
@@ -7273,13 +7352,8 @@ local Library = { } do
         })
         local Title = MakeText({
             Parent = Header.Instance, Text = tostring(Params.Name or Params.Title or "Keybinds"),
-            Pos = UDim2.fromOffset(11, 0), Size = UDim2.new(1, -48, 1, 0),
+            Pos = UDim2.fromOffset(11, 0), Size = UDim2.new(1, -22, 1, 0),
             TextSize = 13, Truncate = true, Z = 67
-        })
-        local Counter = MakeText({
-            Parent = Header.Instance, Text = "0", Color = "DimText", TextSize = 12,
-            Pos = UDim2.new(1, -35, 0, 0), Size = UDim2.new(0, 24, 1, 0),
-            Align = Enum.TextXAlignment.Right, Z = 67
         })
         local Body = MakeFrame({
             Parent = Root.Instance, Pos = UDim2.fromOffset(8, HeaderHeight + 4),
@@ -7292,7 +7366,7 @@ local Library = { } do
             Size = UDim2.new(1, -20, 0, 30), TextSize = 12,
             Align = Enum.TextXAlignment.Center, Z = 67
         })
-        for _, Text in { Title, Counter, Empty } do Text.Instance.Active = false end
+        for _, Text in { Title, Empty } do Text.Instance.Active = false end
         local Layout = Library:Create("UIListLayout", {
             Parent = Body.Instance, SortOrder = Enum.SortOrder.LayoutOrder,
             FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 0)
@@ -7319,41 +7393,25 @@ local Library = { } do
         end
 
         local function Rest(Row, Transparency)
-            for _, Text in { Row.Name, Row.Key, Row.Mode } do
+            for _, Text in { Row.Name, Row.Key } do
                 Library:StampResting(Text.Instance, "TextTransparency", Transparency)
             end
             Library:StampResting(Row.Badge.Instance, "BackgroundTransparency", Transparency)
             local Visible = Transparency == 0
-            Library:StampResting(Row.Slot.Instance, "BackgroundTransparency", Visible and Row.Enabled and 0.65 or 1)
-            Library:StampResting(Row.Marker.Instance, "BackgroundTransparency", Visible and Row.Enabled and 0 or 1)
-            Library:StampResting(Row.Glow.Instance, "BackgroundTransparency", Visible and Row.Enabled and 0.88 or 1)
+            Library:StampResting(Row.Slot.Instance, "BackgroundTransparency", 1)
         end
 
         local function NewRow(Source, Order)
             local Slot = MakeFrame({ Parent = Body.Instance, Size = UDim2.new(1, 0, 0, 0), Clip = true, Color = "Light", Z = 67 })
             Slot.Instance.Active = false
             Slot.Instance.LayoutOrder = Order
-            local Glow = MakeFrame({
-                Parent = Slot.Instance, Pos = UDim2.fromOffset(0, 5),
-                Size = UDim2.fromOffset(8, 24), Color = "Accent", Round = 4, Z = 68
-            })
-            local Marker = MakeFrame({
-                Parent = Slot.Instance, Pos = UDim2.fromOffset(2, 7),
-                Size = UDim2.fromOffset(2, 20), Color = "Accent", Round = 2, Z = 69
-            })
-            Glow.Instance.Active = false
-            Marker.Instance.Active = false
             local Name = MakeText({
-                Parent = Slot.Instance, Pos = UDim2.fromOffset(13, 2),
-                Size = UDim2.new(1, -78, 0, 16), TextSize = 13, Truncate = true, Z = 68
-            })
-            local Mode = MakeText({
-                Parent = Slot.Instance, Pos = UDim2.fromOffset(13, 18),
-                Size = UDim2.new(1, -78, 0, 12), TextSize = 10, Color = "DimText", Z = 68
+                Parent = Slot.Instance, Pos = UDim2.fromOffset(4, 0),
+                Size = UDim2.new(1, -64, 1, 0), TextSize = 13, Truncate = true, Z = 68
             })
             local Badge = MakeFrame({
-                Parent = Slot.Instance, Pos = UDim2.new(1, -59, 0, 5),
-                Size = UDim2.fromOffset(56, 23), Color = "Light", Round = 4, Z = 68
+                Parent = Slot.Instance, Pos = UDim2.new(1, -51, 0.5, 0), Anchor = Vector2.new(0, 0.5),
+                Size = UDim2.fromOffset(48, 20), Color = "Element", Round = 4, Z = 68
             })
             Badge.Instance.Active = false
             local Key = MakeText({
@@ -7361,40 +7419,18 @@ local Library = { } do
                 Pos = UDim2.fromOffset(2, 0), TextSize = 11,
                 Align = Enum.TextXAlignment.Center, Truncate = true, Z = 69
             })
-            for _, Text in { Name, Mode, Key } do Text.Instance.Active = false end
-            local Row = { Slot = Slot, Name = Name, Mode = Mode, Badge = Badge, Key = Key, Marker = Marker, Glow = Glow }
+            for _, Text in { Name, Key } do Text.Instance.Active = false end
+            local Row = { Slot = Slot, Name = Name, Badge = Badge, Key = Key }
             Rows[Source] = Row
             return Row
         end
 
         local function SetRowState(Row, Enabled, Force)
-            Enabled = Enabled == true
-            if Row.Enabled == Enabled and not Force then return end
-            Row.Enabled = Enabled
-            local NameColor = Enabled and "Text" or "DimText"
-            local KeyColor = Enabled and "Accent" or "DimText"
-            local BadgeColor = Enabled and "Light" or "Element"
-            Row.Name:ChangeItemTheme({ TextColor3 = NameColor })
-            Row.Key:ChangeItemTheme({ TextColor3 = KeyColor })
-            Row.Badge:ChangeItemTheme({ BackgroundColor3 = BadgeColor })
-            local Instant = Force or not Shown
-            for _, Data in {
-                { Row.Name, "TextColor3", Library.Theme[NameColor] },
-                { Row.Key, "TextColor3", Library.Theme[KeyColor] },
-                { Row.Badge, "BackgroundColor3", Library.Theme[BadgeColor] }
-            } do
-                if Instant then Data[1].Instance[Data[2]] = Data[3]
-                else Data[1]:Tween({ [Data[2]] = Data[3] }) end
-            end
-            for _, Data in {
-                { Row.Slot, Enabled and 0.65 or 1 },
-                { Row.Marker, Enabled and 0 or 1 },
-                { Row.Glow, Enabled and 0.88 or 1 }
-            } do
-                Library:StampResting(Data[1].Instance, "BackgroundTransparency", Data[2])
-                if Instant then Data[1].Instance.BackgroundTransparency = Data[2]
-                else Data[1]:Tween({ BackgroundTransparency = Data[2] }) end
-            end
+            Row.Enabled = Enabled == true
+            Row.Name:ChangeItemTheme({ TextColor3 = "Text" })
+            Row.Key:ChangeItemTheme({ TextColor3 = "DimText" })
+            Row.Badge:ChangeItemTheme({ BackgroundColor3 = "Element" })
+            SetRest(Row.Slot.Instance, "BackgroundTransparency", 1)
         end
 
         local function Remove(Row)
@@ -7402,11 +7438,9 @@ local Library = { } do
             Row.Slot:CancelFade()
             Rest(Row, 1)
             local Info = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-            for _, Text in { Row.Name, Row.Key, Row.Mode } do Text:Tween({ TextTransparency = 1 }, Info) end
+            for _, Text in { Row.Name, Row.Key } do Text:Tween({ TextTransparency = 1 }, Info) end
             Row.Badge:Tween({ BackgroundTransparency = 1 }, Info)
             Row.Slot:Tween({ BackgroundTransparency = 1 }, Info)
-            Row.Marker:Tween({ BackgroundTransparency = 1 }, Info)
-            Row.Glow:Tween({ BackgroundTransparency = 1 }, Info)
             Row.CollapseAt = os.clock() + 0.2
         end
 
@@ -7433,8 +7467,6 @@ local Library = { } do
                     Row.CollapseAt = nil
                     Row.DestroyAt = nil
                     Row.Name.Instance.Text = tostring(Source.Name)
-                    local Mode = Source.Mode == "Hold" and "hold" or Owner and "toggle" or "bind"
-                    Row.Mode.Instance.Text = Mode .. (Enabled and " / on" or " / off")
                     SetRowState(Row, Enabled, Enter)
                     local KeyText = KeyName(Source.Key)
                     local Short = { LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift",
@@ -7447,7 +7479,7 @@ local Library = { } do
                         if Shown then
                             Row.Slot:FadeDescendants(true)
                         else
-                            for _, Text in { Row.Name, Row.Key, Row.Mode } do Text.Instance.TextTransparency = 1 end
+                            for _, Text in { Row.Name, Row.Key } do Text.Instance.TextTransparency = 1 end
                             Row.Badge.Instance.BackgroundTransparency = 1
                         end
                         Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, RowHeight) })
@@ -7459,7 +7491,6 @@ local Library = { } do
             end
             Panel.Count = Count
             Panel.ActiveCount = EnabledCount
-            Counter.Instance.Text = tostring(Count)
             Visibility(Count)
             Fit()
         end
