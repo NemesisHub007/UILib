@@ -8132,6 +8132,45 @@ local Library = { } do
         end
     end
 
+    Library.ConfigStatusVersion = 1
+
+    function Library:GetConfigConnection()
+        local Auto = self.AutoSave
+        local Status = { Connected = false, State = "connecting", Storage = "local", Reason = "cfg.initializing" }
+        if self.Unloaded then Status.State, Status.Reason = "disconnected", "library.unloaded" return Status end
+        if not Auto or not Auto.Initialized then return Status end
+        Status.Storage = Auto.Persistent and "local" or "session"
+        if Auto.Blocked or Auto.LastError or Auto.State == "error" then
+            Status.State, Status.Reason = "disconnected", Auto.LastError or Auto.Message or "cfg.unavailable"
+        elseif not Auto.Persistent then
+            Status.State, Status.Reason = "disconnected", "cfg.session_only"
+        elseif Auto.State == "pending" or Auto.State == "saving" or Auto.Busy
+            or (Auto.StartedAt and os.clock() - Auto.StartedAt < 0.75) then
+            Status.Reason = "cfg.synchronizing"
+        elseif Auto.Ready and not Auto.Busy and Auto.LastSignature and (Auto.Revision or 0) > 0 then
+            for Flag in Auto.Record and Auto.Record.Config or {} do
+                local Setter = (self.SetFlags or {})[Flag]
+                if Setter and (Auto.Applied or {})[Flag] ~= Setter then return Status end
+            end
+            Status.Connected, Status.State, Status.Reason = true, "connected", "cfg.local_verified"
+        end
+        return Status
+    end
+
+    function Library:WaitForConfigReady(Timeout)
+        local Deadline = os.clock() + math.clamp(tonumber(Timeout) or 8, 0, 30)
+        repeat
+            local Status = self:GetConfigConnection()
+            if Status.State ~= "connecting" then return Status end
+            if os.clock() >= Deadline then
+                Status.State, Status.Reason = "disconnected", "cfg.timeout"
+                return Status
+            end
+            task.wait(0.1)
+        until self.Unloaded
+        return self:GetConfigConnection()
+    end
+
     Library:Connect(RunService.Heartbeat, function(Delta)
         local SaveOk, SaveError = pcall(Library.TickAutoSave, Library, Delta)
         if not SaveOk then
