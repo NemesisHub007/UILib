@@ -1140,7 +1140,8 @@ local Library = { } do
             [Enum.KeyCode.S] = true, [Enum.KeyCode.D] = true,
             [Enum.KeyCode.Up] = true, [Enum.KeyCode.Down] = true,
             [Enum.KeyCode.Left] = true, [Enum.KeyCode.Right] = true,
-            [Enum.KeyCode.Thumbstick1] = true
+            [Enum.KeyCode.Thumbstick1] = true,
+            [Enum.KeyCode.LeftShift] = true, [Enum.KeyCode.RightShift] = true
         }
         local function Sink(_, State, Input)
             if Input and WalkingKeys[Input.KeyCode] then return Enum.ContextActionResult.Pass end
@@ -2841,26 +2842,65 @@ local Library = { } do
             Z = 4
         })
 
-        Items.SaveIcon = MakeImage({
-            Parent = Items.TopBar.Instance, Icon = "cloud",
+        -- Filled cloud silhouette, drawn entirely with native rounded frames.
+        Items.SaveIcon = MakeFrame({
+            Parent = Items.TopBar.Instance,
             Pos = UDim2.fromOffset(SearchX - 32, 21),
-            Size = UDim2.fromOffset(20, 20), Color = "DimIcon", Z = 4
+            Size = UDim2.fromOffset(20, 20), Z = 4
         })
+        local function SaveCloudColor()
+            local Auto = Library.AutoSave
+            local State = Auto and Auto.State or "loading"
+            if State == "error" then return Color3.fromRGB(245, 178, 78) end
+            if State == "saving" then return Library.Theme.Accent end
+            return Library.Theme.DimIcon:Lerp(Library.Theme.Background, 0.6)
+        end
+        Items.SaveCloudParts = {}
+        for _, Shape in { { 0, 8, 9, 9 }, { 4, 3, 12, 12 }, { 12, 7, 8, 9 }, { 4, 11, 13, 6 } } do
+            local Part = MakeFrame({
+                Parent = Items.SaveIcon.Instance,
+                Pos = UDim2.fromOffset(Shape[1], Shape[2]),
+                Size = UDim2.fromOffset(Shape[3], Shape[4]),
+                Raw = SaveCloudColor(), Round = math.floor(Shape[4] / 2), Z = 4
+            }):AddToTheme({ BackgroundColor3 = SaveCloudColor })
+            table.insert(Items.SaveCloudParts, Part)
+        end
+        Items.SaveHintPanel = MakeFrame({
+            Parent = Items.TopBar.Instance,
+            Anchor = Vector2.new(1, 0),
+            Pos = UDim2.fromOffset(SearchX - 8, 50),
+            Size = UDim2.fromOffset(240, 34),
+            Color = "Element", Round = 7,
+            Stroke = "Border", StrokeTransparency = 0.4, Z = 60
+        })
+        Items.SaveHintPanel.Instance.Visible = false
         Items.SaveHint = MakeText({
-            Parent = Items.Main.Instance, Text = "Loading local settings...",
-            TextSize = 12, Pos = UDim2.fromOffset(RailW + 16, TopH + 2),
-            Size = UDim2.fromOffset(BodyW - 32, 22), Color = "Text", Z = 60
+            Parent = Items.SaveHintPanel.Instance, Text = "Loading local settings...",
+            TextSize = 12, Pos = UDim2.fromOffset(10, 8),
+            Size = UDim2.new(1, -20, 1, -16), Wrap = true, Color = "Text", Z = 61
         })
-        Items.SaveHint.Instance.Visible = false
+        function Window:RefreshSaveIndicator()
+            local Auto = Library.AutoSave
+            local Message = Auto and Auto.Message or "Loading local settings..."
+            Items.SaveHint.Instance.Text = Message
+            local Bounds = MeasureText(Message, 12, 240, UiFont)
+            Items.SaveHintPanel.Instance.Size = UDim2.fromOffset(
+                math.clamp(math.ceil(Bounds.X) + 20, 150, 260),
+                math.clamp(math.ceil(Bounds.Y) + 16, 32, 72)
+            )
+            local Color = SaveCloudColor()
+            for _, Part in Items.SaveCloudParts do Part:Tween({ BackgroundColor3 = Color }) end
+        end
         Items.SaveHit = MakeButton({
             Parent = Items.TopBar.Instance,
             Pos = UDim2.fromOffset(SearchX - 38, 14),
             Size = UDim2.fromOffset(32, 34), Z = 6
         })
         Items.SaveHit:OnHover(function()
-            Items.SaveHint.Instance.Visible = true
+            Window:RefreshSaveIndicator()
+            Items.SaveHintPanel.Instance.Visible = true
         end, function()
-            Items.SaveHint.Instance.Visible = false
+            Items.SaveHintPanel.Instance.Visible = false
         end)
         Items.SaveHit:Connect("MouseButton1Down", function()
             Library:SaveAutoSettings()
@@ -3442,6 +3482,7 @@ local Library = { } do
             Library:UpdateInputCapture()
 
             if not Bool then
+                Items.SaveHintPanel.Instance.Visible = false
                 Library:CloseAllPopups()
             end
 
@@ -7609,14 +7650,7 @@ local Library = { } do
         Auto.State, Auto.Message = State, Message
         for _, Window in self.Windows do
             local Items = Window.Items
-            if Items.SaveIcon then
-                ApplyIcon(Items.SaveIcon.Instance, State == "saved" and "cloud-check"
-                    or State == "error" and "cloud-alert" or "cloud")
-                local Color = State == "error" and Color3.fromRGB(245, 178, 78)
-                    or State == "saving" and self.Theme.Accent or self.Theme.DimIcon
-                Items.SaveIcon.Instance.ImageColor3 = Color
-                Items.SaveHint.Instance.Text = Message
-            end
+            if Window.RefreshSaveIndicator then Window:RefreshSaveIndicator() end
         end
     end
 
