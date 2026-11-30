@@ -7565,7 +7565,9 @@ local Library = { } do
 
         function Actions:SetVisible(Bool)
             if not Alive() then return end
-            Bool = Bool == true and (not self.OwnerWindow or self.OwnerWindow.ShowArrayList ~= false)
+            local Session = Library.BootSession
+            local BootVisible = Session and not Session.Completed and Session.Actions == self
+            Bool = BootVisible or (Bool == true and (not self.OwnerWindow or self.OwnerWindow.ShowArrayList ~= false))
             self.Visible = Bool
             if Visible == Bool then return end
             Visible = Bool
@@ -8033,12 +8035,12 @@ local Library = { } do
         return Ok
     end
 
-    function Library:TickAutoSave(Delta)
+    function Library:TickAutoSave(Delta, Immediate)
         local Auto = self.AutoSave
         if #self.Windows == 0 or Auto.Busy then return end
         self:InitAutoSave()
         Auto.Elapsed += Delta or 0
-        if Auto.Elapsed < 0.5 then return end
+        if Auto.Elapsed < 0.5 and not Immediate then return end
         Auto.Elapsed = 0
         -- Wait for control registration to settle before restoring callbacks.
         local Changed = false
@@ -8047,7 +8049,7 @@ local Library = { } do
             if Auto.Seen[Key] ~= Setter then Auto.Seen[Key], Changed = Setter, true end
         end
         if Changed then Auto.StartedAt = os.clock() end
-        if os.clock() - Auto.StartedAt < 0.75 or Auto.Blocked then return end
+        if (not Immediate and os.clock() - Auto.StartedAt < 0.75) or Auto.Blocked then return end
         if not Auto.Ready then
             local Record = Auto.Record
             if Record then
@@ -8126,13 +8128,13 @@ local Library = { } do
             Auto.PendingSignature, Auto.PendingAt = Signature, os.clock()
             self:SetAutoSaveStatus("pending", Auto.Message)
         end
-        if os.clock() - math.max(Auto.PendingAt or 0, Auto.LastControlChangeAt or 0) >= 0.75 then
+        if Immediate or os.clock() - math.max(Auto.PendingAt or 0, Auto.LastControlChangeAt or 0) >= 0.75 then
             self:SaveAutoSettings()
             Auto.PendingAt = os.clock() + (Auto.LastError and 4 or 0)
         end
     end
 
-    Library.ConfigStatusVersion = 1
+    Library.ConfigStatusVersion = 2
 
     function Library:GetConfigConnection()
         local Auto = self.AutoSave
@@ -8144,8 +8146,7 @@ local Library = { } do
             Status.State, Status.Reason = "disconnected", Auto.LastError or Auto.Message or "cfg.unavailable"
         elseif not Auto.Persistent then
             Status.State, Status.Reason = "disconnected", "cfg.session_only"
-        elseif Auto.State == "pending" or Auto.State == "saving" or Auto.Busy
-            or (Auto.StartedAt and os.clock() - Auto.StartedAt < 0.75) then
+        elseif Auto.State == "pending" or Auto.State == "saving" or Auto.Busy then
             Status.Reason = "cfg.synchronizing"
         elseif Auto.Ready and not Auto.Busy and Auto.LastSignature and (Auto.Revision or 0) > 0 then
             for Flag in Auto.Record and Auto.Record.Config or {} do
@@ -8153,6 +8154,19 @@ local Library = { } do
                 if Setter and (Auto.Applied or {})[Flag] ~= Setter then return Status end
             end
             Status.Connected, Status.State, Status.Reason = true, "connected", "cfg.local_verified"
+        end
+        return Status
+    end
+
+    function Library:CommitConfig()
+        local Ok, Failure = pcall(self.TickAutoSave, self, 0.5, true)
+        if not Ok then
+            self.AutoSave.LastError = tostring(Failure)
+            self:SetAutoSaveStatus("error", "Could not initialize configuration")
+        end
+        local Status = self:GetConfigConnection()
+        if Status.State == "connecting" then
+            Status.State, Status.Reason = "disconnected", "cfg.pending"
         end
         return Status
     end
@@ -8961,6 +8975,7 @@ local Library = { } do
         Session.Completed = true
         Session.Actions:SetTitle("Actions list")
         Session.Backdrop:Hide()
+        if Session.Actions.OwnerWindow then Session.Actions:SetVisible(Session.Actions.OwnerWindow.ShowArrayList) end
         return true
     end
 
