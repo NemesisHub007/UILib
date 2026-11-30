@@ -3489,44 +3489,32 @@ local Library = { } do
             end, true)
         end)
 
-        local UnloadButton = MakeFrame({
-            Parent = ProfilePanel.Instance,
-            Pos = UDim2.fromOffset(14, 236),
-            Size = UDim2.fromOffset(ProfileW - 28, 28),
-            Color = "Light",
-            Round = 6,
-            Clip = true,
-            Z = 46
+        -- Host the native library button in the profile panel.
+        local UnloadSection = { Width = ProfileW }
+        function UnloadSection:AddRow(Height)
+            return MakeFrame({
+                Parent = ProfilePanel.Instance,
+                Pos = UDim2.fromOffset(-1, 231),
+                Size = UDim2.fromOffset(self.Width, Height),
+                Z = 46
+            })
+        end
+
+        local UnloadButton = Library.Button(UnloadSection, {
+            Name = "Unload",
+            Callback = function()
+                Window:SetOpen(false)
+                Library:Delay(Library.Animation.Time + 0.12, function()
+                    Library:Unload()
+                end)
+            end
         })
-
-        MakeText({
-            Parent = UnloadButton.Instance,
-            Text = "Unload",
-            TextSize = 14,
-            Size = UDim2.new(1, 0, 1, 0),
-            Color = "Text",
-            Align = Enum.TextXAlignment.Center,
-            Z = 47
-        })
-
-        local UnloadHit = MakeButton({
-            Parent = UnloadButton.Instance,
-            Z = 48
-        })
-
-        UnloadButton:OnHover(function()
-            UnloadButton:Tween({ BackgroundColor3 = Library.Theme.Hover })
-        end, function()
-            UnloadButton:Tween({ BackgroundColor3 = Library.Theme.Light })
-        end)
-
-        UnloadHit:Connect("MouseButton1Down", function()
-            Window:SetOpen(false)
-
-            Library:Delay(Library.Animation.Time + 0.12, function()
-                Library:Unload()
-            end)
-        end)
+        -- Native controls use section layers; lift them into the profile popup.
+        for _, Child in UnloadButton.Items.Row.Instance:GetDescendants() do
+            if Child:IsA("GuiObject") then
+                Child.ZIndex += 42
+            end
+        end
 
         local function ProfilePlace(Extra)
             local Anchor = Items.Avatar.Instance
@@ -5681,7 +5669,11 @@ local Library = { } do
     end
 
     local function MakeFieldRow(Section, Name, SearchName, Flat)
-        local Row = Section:AddRow(38, SearchName or Name)
+        local RowHeight = 38
+        -- Reserve space above the row divider before centering dropdown content.
+        local BottomGap = Flat and 8 or 0
+        local CenterY = (RowHeight - BottomGap) / 2
+        local Row = Section:AddRow(RowHeight, SearchName or Name)
         local Items = { Row = Row }
 
         Items.Label = MakeText({
@@ -5689,7 +5681,7 @@ local Library = { } do
             Text = Name,
             TextSize = 14,
             Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 15, 0.5, 0),
+            Pos = UDim2.fromOffset(15, CenterY),
             Size = UDim2.fromOffset(math.floor(Section.Width * (Flat and 0.46 or 0.53)) - 15, 20),
             Color = "DimText",
             Truncate = true,
@@ -5699,11 +5691,11 @@ local Library = { } do
         Items.Box = MakeFrame({
             Parent = Row.Instance,
             Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, math.floor(Section.Width * (Flat and 0.48 or 0.55)), 0.5, 0),
-            Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * (Flat and 0.48 or 0.55)) - 15, Flat and 28 or 24),
-            Color = "Element", Alpha = Flat and 0.15 or 0,
+            Pos = UDim2.fromOffset(math.floor(Section.Width * (Flat and 0.48 or 0.55)), CenterY),
+            Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * (Flat and 0.48 or 0.55)) - 15, 24),
+            Color = "Element", Alpha = Flat and 0.3 or 0,
             Round = 2,
-            Stroke = "Border", StrokeTransparency = Flat and 0.85 or 0.55,
+            Stroke = "Border", StrokeTransparency = Flat and 0.94 or 0.55,
             Clip = true,
             Z = 5
         })
@@ -5795,7 +5787,7 @@ local Library = { } do
             Icon = "chevron-down",
             Anchor = Vector2.new(0.5, 0.5),
             Pos = UDim2.new(1, -17, 0.5, 0),
-            Size = UDim2.fromOffset(20, 20),
+            Size = UDim2.fromOffset(16, 16),
             Color = "DimIcon",
             Z = 6
         })
@@ -5805,7 +5797,7 @@ local Library = { } do
             local Box = Items.Box.Instance
             local Position, Size = Box.AbsolutePosition, Box.AbsoluteSize
             -- An even physical size and integer center keep the icon's edges on pixels.
-            local Pixels = math.max(2, math.floor(20 * Scale / 2 + 0.5) * 2)
+            local Pixels = math.max(2, math.floor(16 * Scale / 2 + 0.5) * 2)
             local CenterX = math.floor(Position.X + Size.X - 17 * Scale + 0.5)
             local CenterY = math.floor(Position.Y + Size.Y / 2 + 0.5)
             Items.Arrow.Instance.Size = UDim2.fromOffset(Pixels / Scale, Pixels / Scale)
