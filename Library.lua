@@ -305,6 +305,7 @@ local Library = { } do
     Library.__index = Library
     Library.Version = "1.2"
     Library.PageTabsVersion = 1
+    Library.ButtonRowsVersion = 1
     Library.WindowWidth = 1000
     Library.WindowHeight = 620
 
@@ -5920,78 +5921,104 @@ local Library = { } do
         return setmetatable(Dropdown, Library)
     end
 
-    Library.Button = function(Self, Params)
+    -- Compact actions. ButtonRow groups buttons horizontally and wraps when needed.
+    Library.ButtonRow = function(Self, Params)
         Params = Params or { }
-
-        local Section = Self
-
-        local Button = {
-            Name = Params.Name or "Button",
-            Callback = Params.Callback or function() end,
-            Items = { }
+        local Row, Data = Self:AddRow(38, Params.Name or "Actions")
+        local Group = {
+            ButtonGroup = true, Section = Self, Row = Row, Data = Data,
+            Buttons = { }, Gap = math.clamp(tonumber(Params.Gap) or 8, 4, 24),
+            Width = Self.Width
         }
 
-        local Row = Section:AddRow(36, Button.Name)
-        local Items = { Row = Row }
+        function Group:Reflow()
+            local Available = math.max(1, self.Width - 30)
+            local X, Y = 0, 6
+            local Names = { }
+            for _, Button in self.Buttons do
+                local TextW = math.ceil(MeasureText(Button.Name, 14, 2000, UiFont).X)
+                local Width = math.clamp(Button.RequestedWidth or (TextW + 24 + Button.StatusWidth), math.min(64, Available), Available)
+                if X > 0 and X + Width > Available then X = 0; Y += 26 + self.Gap end
+                Button.Items.Frame.Instance.Position = UDim2.fromOffset(15 + X, Y)
+                Button.Items.Frame.Instance.Size = UDim2.fromOffset(Width, 26)
+                X += Width + self.Gap
+                table.insert(Names, Button.Name)
+            end
+            local Height = Y + 26 + 6
+            self.Row.Instance.Size = UDim2.fromOffset(self.Width, Height)
+            if self.Data then
+                local Delta = Height - self.Data.Height
+                self.Data.Height = Height
+                self.Data.Name = table.concat(Names, " ")
+                if rawget(self.Section, "Reflow") then
+                    self.Section:Reflow()
+                elseif Delta ~= 0 and self.Section.NextY then
+                    -- Extra panels also support the same native buttons.
+                    local Parent = self.Row.Instance.Parent
+                    for _, Child in Parent:GetChildren() do
+                        if Child:IsA("GuiObject") and Child ~= self.Row.Instance
+                            and Child.Position.Y.Offset > self.Data.Y then
+                            Child.Position += UDim2.fromOffset(0, Delta)
+                        end
+                    end
+                    self.Section.NextY += Delta
+                    Parent.Size = UDim2.fromOffset(self.Section.Width, self.Section.NextY + 8)
+                end
+            end
+        end
+        return setmetatable(Group, Library)
+    end
 
+    Library.Button = function(Self, Params)
+        Params = Params or { }
+        local Group = rawget(Self, "ButtonGroup") and Self
+            or Library.ButtonRow(Self, { Name = Params.Name or "Button" })
+        local Button = {
+            Name = tostring(Params.Name or "Button"),
+            RequestedWidth = tonumber(Params.Width),
+            Callback = Params.Callback or function() end,
+            StatusWidth = 0, StatusIcons = { }, Items = { }
+        }
+        local Items = { Row = Group.Row }
         Items.Frame = MakeFrame({
-            Parent = Row.Instance,
-            Pos = UDim2.fromOffset(15, 3),
-            Size = UDim2.fromOffset(Section.Width - 30, 30),
-            Color = "Element",
-            Round = 8,
-            Stroke = "Border", StrokeTransparency = 0.55,
-            Clip = true,
-            Z = 5
+            Parent = Group.Row.Instance, Size = UDim2.fromOffset(64, 26),
+            Color = "Element", Round = 4,
+            Stroke = "Border", StrokeTransparency = 0.7, Clip = true, Z = 5
         })
-
         Items.Sweep = MakeSweep(Items.Frame.Instance, 6)
-
         Items.Label = MakeText({
-            Parent = Items.Frame.Instance,
-            Text = Button.Name,
-            TextSize = 15,
-            Size = UDim2.new(1, 0, 1, 0),
-            Color = "Text",
-            Align = Enum.TextXAlignment.Center,
-            Truncate = true,
-            Z = 7
+            Parent = Items.Frame.Instance, Text = Button.Name, TextSize = 14,
+            Pos = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0),
+            Color = "Text", Align = Enum.TextXAlignment.Center, Truncate = true, Z = 7
         })
-
-        Items.Hit = MakeButton({
-            Parent = Items.Frame.Instance,
-            Z = 8
-        })
-
+        Items.Hit = MakeButton({ Parent = Items.Frame.Instance, Z = 8 })
         Button.Items = Items
-        Button.StatusIcons = { }
-        local StatusWidth = 0
         function Button:StatusIcon(Config)
             Config = NormalizeStatus(Config, false)
-            local Badge = BuildStatusIcon(Items.Frame.Instance, -10 - StatusWidth, Config, self, false)
-            StatusWidth += 28
-            Items.Label.Instance.Size = UDim2.new(1, -StatusWidth - 10, 1, 0)
+            local Badge = BuildStatusIcon(Items.Frame.Instance, -10 - self.StatusWidth, Config, self, false)
+            self.StatusWidth += 28
+            Items.Label.Instance.Size = UDim2.new(1, -20 - self.StatusWidth, 1, 0)
             table.insert(self.StatusIcons, Badge)
+            Group:Reflow()
             return Badge
         end
-        if Params.StatusIcon ~= nil then Button:StatusIcon(Params.StatusIcon) end
         HoverSwap(Items.Frame)
-
         function Button:Press()
             PlaySweep(Items.Sweep.Instance)
-            Library:SafeCall(Button.Callback)
+            return Library:SafeCall(Button.Callback)
         end
-
         function Button:SetText(Text)
-            Items.Label.Instance.Text = tostring(Text)
+            self.Name = tostring(Text)
+            Items.Label.Instance.Text = self.Name
+            Group:Reflow()
         end
-
-        Items.Hit:Connect("MouseButton1Down", function()
-            Button:Press()
-        end)
-
+        Items.Hit:Connect("Activated", function() Button:Press() end)
+        table.insert(Group.Buttons, Button)
+        if Params.StatusIcon ~= nil then Button:StatusIcon(Params.StatusIcon) end
+        Group:Reflow()
         return setmetatable(Button, Library)
     end
+
 
     Library.Textbox = function(Self, Params)
         Params = Params or { }
