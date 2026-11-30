@@ -1083,11 +1083,59 @@ local Library = { } do
         ZIndex = 0
     })
 
+    function Library:PauseDefaultControls()
+        local Guard = self.InputGuard
+        local Generation = Guard.Generation
+        -- Requiring PlayerModule may yield: stale workers must never disable controls
+        -- after the menu has closed or a newer opening has started.
+        self:Thread(function()
+            local Ok, Result = pcall(function()
+                local Scripts = LocalPlayer:FindFirstChild("PlayerScripts")
+                local Module = Scripts and Scripts:FindFirstChild("PlayerModule")
+                local PlayerModule = require(Module or "@rbx/PlayerModule")
+                if type(PlayerModule) ~= "table" or type(PlayerModule.GetControls) ~= "function" then return nil end
+                return PlayerModule:GetControls()
+            end)
+            if not Guard.Active or Guard.Generation ~= Generation then return end
+            if not Ok then Guard.LastControlError = tostring(Result) return end
+            local Controls = Result
+            if type(Controls) ~= "table" or type(Controls.Disable) ~= "function"
+                or type(Controls.Enable) ~= "function" or Controls.controlsEnabled == false then return end
+            local Disabled, Failure = pcall(Controls.Disable, Controls)
+            if Disabled then Guard.DisabledControls = Controls
+            else Guard.LastControlError = tostring(Failure) end
+        end)
+    end
+
+    function Library:StopHeldPlayerMovement()
+        local Held = false
+        for _, Name in { "W", "A", "S", "D", "Up", "Down", "Left", "Right", "Space" } do
+            local Ok, Down = pcall(function() return UserInputService:IsKeyDown(Enum.KeyCode[Name]) end)
+            if Ok and Down then Held = true break end
+        end
+        if not Held then return end
+        -- Clear an already held physical command once; do not overwrite later script movement.
+        local Character = LocalPlayer.Character
+        local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+        if Humanoid then
+            Humanoid:Move(Vector3.zero, true)
+            Humanoid.Jump = false
+        end
+    end
+
     function Library:ReleaseInputCapture()
         local Guard = self.InputGuard
-        if not Guard then return end
+        if not Guard or (not Guard.Active and not Guard.Mouse and not Guard.Camera and not Guard.DisabledControls) then return end
         Guard.Active = false
+        Guard.Generation = (Guard.Generation or 0) + 1
+        local Generation = Guard.Generation
         pcall(function() ContextActionService:UnbindAction(Guard.Action) end)
+        local Controls = Guard.DisabledControls
+        Guard.DisabledControls = nil
+        if Controls and Controls.controlsEnabled ~= true then
+            local Ok, Failure = pcall(Controls.Enable, Controls)
+            if not Ok then Guard.LastControlError = tostring(Failure) end
+        end
         pcall(function() RunService:UnbindFromRenderStep(Guard.Render) end)
         if self.InputShield then self.InputShield.Instance.Visible = false end
         local Focused = UserInputService:GetFocusedTextBox()
@@ -1105,11 +1153,16 @@ local Library = { } do
         end
         if Guard.Mouse then
             pcall(function()
-                UserInputService.MouseBehavior = Guard.Mouse.Behavior
+                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
                 UserInputService.MouseIconEnabled = Guard.Mouse.Icon
             end)
         end
         Guard.Camera, Guard.CameraState, Guard.Mouse = nil, nil, nil
+        task.defer(function()
+            if not Guard.Active and Guard.Generation == Generation then
+                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+            end
+        end)
     end
 
     function Library:UpdateInputCapture()
@@ -1122,12 +1175,21 @@ local Library = { } do
         if not Open then self:ReleaseInputCapture() return end
 
         Guard.Active = true
+        Guard.Generation = (Guard.Generation or 0) + 1
+        Guard.LastControlError = nil
+        self:StopHeldPlayerMovement()
+        self:PauseDefaultControls()
         self.InputShield.Instance.Visible = true
         Guard.Mouse = {
             Behavior = UserInputService.MouseBehavior,
             Icon = UserInputService.MouseIconEnabled
         }
-        local function Sink()
+        local function Sink(_, State)
+            -- Let previous actions clear their held keys/buttons, even while their
+            -- new Begin/Change events remain blocked by the menu.
+            if State == Enum.UserInputState.End or State == Enum.UserInputState.Cancel then
+                return Enum.ContextActionResult.Pass
+            end
             return Guard.Active and Enum.ContextActionResult.Sink or Enum.ContextActionResult.Pass
         end
         local Ok, Failure = pcall(function()
