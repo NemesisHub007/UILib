@@ -1033,7 +1033,13 @@ local Library = { } do
 
             local Position = UDim2.fromOffset(NewX, NewY)
             if Instant then
-                Gui.Position = Position
+                if PerFrame then
+                    Position = UDim2.fromOffset(
+                        math.floor(NewX * Scale + 0.5) / Scale,
+                        math.floor(NewY * Scale + 0.5) / Scale
+                    )
+                end
+                if Gui.Position ~= Position then Gui.Position = Position end
             else
                 local Info = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
                 Self:Tween({ Position = Position }, Info)
@@ -3907,17 +3913,16 @@ local Library = { } do
     local function FitControlIcon(Glyph, Parent, X, Size)
         local function Refresh()
             local Scale = Library:GetScreenScale()
-            local Position, Bounds = Parent.AbsolutePosition, Parent.AbsoluteSize
+            local Bounds = Parent.AbsoluteSize
             local Pixels = math.max(2, math.floor(Size * Scale / 2 + 0.5) * 2)
-            local Left = math.floor(Position.X + Bounds.X + X * Scale - Pixels + 0.5)
-            local Top = math.floor(Position.Y + (Bounds.Y - Pixels) / 2 + 0.5)
+            local Left = math.floor(Bounds.X + X * Scale - Pixels + 0.5)
+            local Top = math.floor((Bounds.Y - Pixels) / 2 + 0.5)
             Glyph.Instance.AnchorPoint = Vector2.new(0, 0)
             Glyph.Instance.Size = UDim2.fromOffset(Pixels / Scale, Pixels / Scale)
             Glyph.Instance.Position = UDim2.fromOffset(
-                (Left - Position.X) / Scale, (Top - Position.Y) / Scale
+                Left / Scale, Top / Scale
             )
         end
-        Library:Connect(Parent:GetPropertyChangedSignal("AbsolutePosition"), Refresh)
         Library:Connect(Parent:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Refresh)
         Refresh()
@@ -4943,11 +4948,11 @@ local Library = { } do
             local PadPixels = math.max(1, math.floor(2 * Scale + 0.5))
             Pad = PadPixels / Scale
             local BoxW, BoxH = WidthPixels / Scale, HeightPixels / Scale
-            local Position, Bounds = Row.Instance.AbsolutePosition, Row.Instance.AbsoluteSize
-            local Left = math.floor(Position.X + Bounds.X - 15 * Scale - WidthPixels + 0.5)
-            local Top = math.floor(Position.Y + (Bounds.Y - HeightPixels) / 2 + 0.5)
+            local Bounds = Row.Instance.AbsoluteSize
+            local Left = math.floor(Bounds.X - 15 * Scale - WidthPixels + 0.5)
+            local Top = math.floor((Bounds.Y - HeightPixels) / 2 + 0.5)
             Items.Box.Instance.AnchorPoint = Vector2.new(0, 0)
-            Items.Box.Instance.Position = UDim2.fromOffset((Left - Position.X) / Scale, (Top - Position.Y) / Scale)
+            Items.Box.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
             local Corner = Items.Box.Instance:FindFirstChildOfClass("UICorner")
             if Corner then Corner.CornerRadius = UDim.new(0.5, 0) end
             KnobSize = BoxH - Pad * 2
@@ -4958,7 +4963,6 @@ local Library = { } do
             Items.Box.Instance.Size = UDim2.fromOffset(BoxW, BoxH)
         end
         RefreshGeometry()
-        Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshGeometry)
         Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshGeometry)
         Items.Circle.Instance:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0.5, 0)
 
@@ -5222,29 +5226,10 @@ local Library = { } do
                 Z = 41
             })
 
-            local KeyBox = MakeFrame({
+            local KeyBox, PanelKey, KeyHit = MakeKeyButton({
                 Parent = Panel.Instance,
-                Pos = UDim2.fromOffset(8, 26),
-                Size = UDim2.fromOffset(PanelW - 16, 26),
-                Color = "Light",
-                Round = 5,
-                Z = 41
-            })
-
-            local PanelKey = MakeText({
-                Parent = KeyBox.Instance,
-                Text = "None",
-                TextSize = 13,
-                Size = UDim2.new(1, 0, 1, 0),
-                Color = "Text",
-                Align = Enum.TextXAlignment.Center,
-                Truncate = true,
-                Z = 42
-            })
-
-            local KeyHit = MakeButton({
-                Parent = KeyBox.Instance,
-                Z = 43
+                Pos = UDim2.fromOffset(PanelW - 48, 29),
+                Key = Keybind.Key, Z = 41
             })
 
             local ModeRows = { }
@@ -5856,18 +5841,17 @@ local Library = { } do
         if Flat then
             local function RefreshFieldGeometry()
                 local Scale = Library:GetScreenScale()
-                local Position, Bounds = Row.Instance.AbsolutePosition, Row.Instance.AbsoluteSize
+                local Bounds = Row.Instance.AbsoluteSize
                 local Gap = math.max(4, math.ceil(5 * Scale))
                 local Height = math.max(2, math.min(math.floor(24 * Scale + 0.5), math.floor(Bounds.Y) - Gap * 2))
-                local Left = math.floor(Position.X + math.floor(Section.Width * 0.48) * Scale + 0.5)
-                local Right = math.floor(Position.X + Bounds.X - 15 * Scale + 0.5)
-                local Top = math.floor(Position.Y + (Bounds.Y - Height) / 2 + 0.5)
+                local Left = math.floor(math.floor(Section.Width * 0.48) * Scale + 0.5)
+                local Right = math.floor(Bounds.X - 15 * Scale + 0.5)
+                local Top = math.floor((Bounds.Y - Height) / 2 + 0.5)
                 Items.Box.Instance.AnchorPoint = Vector2.new(0, 0)
-                Items.Box.Instance.Position = UDim2.fromOffset((Left - Position.X) / Scale, (Top - Position.Y) / Scale)
+                Items.Box.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
                 Items.Box.Instance.Size = UDim2.fromOffset(math.max(2, Right - Left) / Scale, Height / Scale)
-                Items.Label.Instance.Position = UDim2.fromOffset(15, (Top - Position.Y + Height / 2) / Scale)
+                Items.Label.Instance.Position = UDim2.fromOffset(15, (Top + Height / 2) / Scale)
             end
-            Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshFieldGeometry)
             Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshFieldGeometry)
             Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshFieldGeometry)
             RefreshFieldGeometry()
@@ -5968,19 +5952,18 @@ local Library = { } do
         local function RefreshArrowGeometry()
             local Scale = Library:GetScreenScale()
             local Box = Items.Box.Instance
-            local Position, Size = Box.AbsolutePosition, Box.AbsoluteSize
+            local Size = Box.AbsoluteSize
             -- An even physical size and integer center keep the icon's edges on pixels.
             local Pixels = math.max(2, math.floor(16 * Scale / 2 + 0.5) * 2)
-            local CenterX = math.floor(Position.X + Size.X - 17 * Scale + 0.5)
-            local CenterY = math.floor(Position.Y + Size.Y / 2 + 0.5)
+            local CenterX = math.floor(Size.X - 17 * Scale + 0.5)
+            local CenterY = math.floor(Size.Y / 2 + 0.5)
             Items.Arrow.Instance.Size = UDim2.fromOffset(Pixels / Scale, Pixels / Scale)
             Items.Arrow.Instance.Position = UDim2.fromOffset(
-                (CenterX - Position.X) / Scale,
-                (CenterY - Position.Y) / Scale
+                CenterX / Scale,
+                CenterY / Scale
             )
         end
 
-        Library:Connect(Items.Box.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshArrowGeometry)
         Library:Connect(Items.Box.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshArrowGeometry)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshArrowGeometry)
         RefreshArrowGeometry()
