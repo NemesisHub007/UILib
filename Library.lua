@@ -994,9 +994,23 @@ local Library = { } do
         local Dragging = false
         local DragStart
         local StartPosition
-        local InputChanged
         local ActiveInput
+        local LastBeginInput
         local PerFrame = Instant == "Render"
+        local DragScale, MinX, MinY, MaxX, MaxY
+        local Controls = { }
+
+        if PerFrame then
+            local function Track(Object)
+                if Object:IsA("GuiButton") or Object:IsA("TextBox") or Object:IsA("ScrollingFrame") then
+                    Controls[Object] = true
+                end
+            end
+            -- Build once, then maintain incrementally instead of scanning the menu on each press.
+            for _, Object in Gui:GetDescendants() do Track(Object) end
+            Library:Connect(Gui.DescendantAdded, Track)
+            Library:Connect(Gui.DescendantRemoving, function(Object) Controls[Object] = nil end)
+        end
 
         local function Contains(Object, Point)
             local Pos, Size = Object.AbsolutePosition, Object.AbsoluteSize
@@ -1005,6 +1019,7 @@ local Library = { } do
         end
 
         local function IsVisibleAt(Object, Point)
+            if not Contains(Object, Point) then return false end
             local Current = Object
             while Current do
                 if Current:IsA("GuiObject") then
@@ -1013,23 +1028,19 @@ local Library = { } do
                 end
                 Current = Current.Parent
             end
-            return Contains(Object, Point)
+            return true
         end
 
         local function Set(Position)
-            local Scale = Library:GetScreenScale()
+            local Scale = DragScale
             local PixelDelta = Position - DragStart
             if PixelDelta.Magnitude < 2 then return end
             local DragDelta = PixelDelta / Scale
             local NewX = StartPosition.X + DragDelta.X
             local NewY = StartPosition.Y + DragDelta.Y
 
-            local ScreenSize = Gui.Parent.AbsoluteSize / Scale
-            local GuiSize = Gui.AbsoluteSize / Scale
-            local Anchor = Gui.AnchorPoint
-
-            NewX = math.clamp(NewX, GuiSize.X * Anchor.X, ScreenSize.X - GuiSize.X * (1 - Anchor.X))
-            NewY = math.clamp(NewY, GuiSize.Y * Anchor.Y, ScreenSize.Y - GuiSize.Y * (1 - Anchor.Y))
+            NewX = math.clamp(NewX, MinX, MaxX)
+            NewY = math.clamp(NewY, MinY, MaxY)
 
             local Position = UDim2.fromOffset(NewX, NewY)
             if Instant then
@@ -1051,6 +1062,9 @@ local Library = { } do
             local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
 
             if not IsClick and not IsTouch then return end
+            -- UIS and GUI surfaces can deliver the same press; hit-test it only once.
+            if LastBeginInput == Input then return end
+            LastBeginInput = Input
             if IsOverAnyPopup() then return end
             if Dragging then return end
             if PerFrame then
@@ -1059,7 +1073,7 @@ local Library = { } do
                 local Point = Vector2.new(Pointer.X, Pointer.Y)
                 if not IsVisibleAt(Gui, Point) then return end
                 -- Buttons, text inputs and scrollbars retain their own gestures.
-                for _, Child in Gui:GetDescendants() do
+                for Child in Controls do
                     if Child:IsA("GuiButton") or Child:IsA("TextBox") then
                         if IsVisibleAt(Child, Point) then return end
                     elseif Child:IsA("ScrollingFrame") and Child.ScrollBarThickness > 0
@@ -1079,23 +1093,31 @@ local Library = { } do
 
             local Scale = Library:GetScreenScale()
             local ParentSize = Gui.Parent.AbsoluteSize / Scale
+            local GuiSize = Gui.AbsoluteSize / Scale
+            local Anchor = Gui.AnchorPoint
+            DragScale = Scale
+            MinX, MinY = GuiSize.X * Anchor.X, GuiSize.Y * Anchor.Y
+            MaxX = math.max(MinX, ParentSize.X - GuiSize.X * (1 - Anchor.X))
+            MaxY = math.max(MinY, ParentSize.Y - GuiSize.Y * (1 - Anchor.Y))
 
             StartPosition = Vector2.new(
                 Gui.Position.X.Scale * ParentSize.X + Gui.Position.X.Offset,
                 Gui.Position.Y.Scale * ParentSize.Y + Gui.Position.Y.Offset
             )
 
-            if InputChanged then return end
-
-            InputChanged = Library:Connect(Input.Changed, function()
-                if Input.UserInputState == Enum.UserInputState.End then
-                    Dragging = false
-                    ActiveInput = nil
-                    InputChanged:Disconnect()
-                    InputChanged = nil
-                end
-            end)
         end
+
+        -- One lifetime connection replaces allocations and tracked connections on every drag.
+        Library:Connect(UserInputService.InputEnded, function(Input)
+            if LastBeginInput == Input then LastBeginInput = nil end
+            if not ActiveInput then return end
+            local MouseReleased = Input.UserInputType == Enum.UserInputType.MouseButton1
+                and ActiveInput.UserInputType == Enum.UserInputType.MouseButton1
+            if MouseReleased or Input == ActiveInput then
+                Dragging = false
+                ActiveInput = nil
+            end
+        end)
 
         Library:Connect(Handle.InputBegan, BeginDrag)
         if PerFrame then
@@ -4757,7 +4779,7 @@ local Library = { } do
             Rotation = 90,
             Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.new(0.9, 0.9, 0.9))
         })
-        Items.Shadow = MakeShadow(Items.Holder.Instance, Color3.new(0, 0, 0), 0, 8, 0.8)
+        -- Keep card depth in the gradient and border without per-card blur surfaces.
 
         Items.Header = MakeFrame({
             Parent = Items.Holder.Instance,
