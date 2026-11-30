@@ -2526,6 +2526,7 @@ local Library = { } do
             IsOpen = Params.Visible ~= false,
             Tabs = { },
             Current = nil,
+            NavigationW = RailW - 64,
             ContentW = SubW,
             ContentH = ContentH,
             ColW = ColW,
@@ -2595,7 +2596,7 @@ local Library = { } do
         Items.RailScroll = Library:Create("ScrollingFrame", {
             Parent = Items.Rail.Instance,
             Position = UDim2.fromOffset(0, 62),
-            Size = UDim2.new(1, -1, 1, -74),
+            Size = UDim2.new(0, 48, 1, -74),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
             ScrollBarThickness = 0,
@@ -2677,7 +2678,7 @@ local Library = { } do
             Z = 4
         })
 
-        MakeText({
+        Items.SideTitle = MakeText({
             Parent = Items.Brand.Instance,
             Text = Window.Name,
             TextSize = 15,
@@ -3254,21 +3255,16 @@ local Library = { } do
             if #Tab.Subs == 0 then return end
 
             local ContentScale = Library:GetScreenScale()
-            local Content = Tab.SubLayout.AbsoluteContentSize.X / ContentScale + 16
-
-            if Content <= 16 then return end
-
-            local Overflow = Content > MaxSubW
+            local Content = Tab.SubLayout.AbsoluteContentSize.Y / ContentScale
             local Row = Tab.Items.SubRow.Instance
-            Row.ScrollingEnabled = Overflow
-            Row.ScrollBarThickness = Overflow and 3 or 0
+            Row.ScrollingEnabled = true
+            Row.ScrollBarThickness = Content > H - 74 and 2 or 0
         end
 
         function Window:LayoutSubBar(Instant)
             local Tab = Window.Current
-            local HasTabs = Tab and #Tab.Subs > 1
-            Items.SubBar.Instance.Visible = HasTabs and true or false
-            local Y = HasTabs and (SubY + SubH + 12) or ContentY
+            Items.SubBar.Instance.Visible = false
+            local Y = ContentY
             Window.ContentH = H - Y - Inset
             Items.Content.Instance.Position = UDim2.fromOffset(SubX, Y)
             Items.Content.Instance.Size = UDim2.fromOffset(SubW, Window.ContentH)
@@ -3533,12 +3529,14 @@ local Library = { } do
                     Column.Scroll.Instance.Size = UDim2.fromOffset(Window.ColW, ColumnHeight)
                     Height = math.max(Height, ColumnHeight)
                 end
-                Sub.Items.Page.Instance.Position = UDim2.fromOffset(0, Y)
+                local Selected = Tab.Current == Sub
+                Sub.Items.Page.Instance.Position = UDim2.fromOffset(0, 0)
                 Sub.Items.Page.Instance.Size = UDim2.fromOffset(Window.ContentW, Height)
-                Sub.Items.Page.Instance.Visible = Height > 0
-                if Height > 0 then Y += Height + 12 end
+                Sub.Items.Page.Instance.Visible = Window.Current == Tab and Selected and Height > 0
+                Sub.Active = Window.Current == Tab and Selected
+                if Selected then Y = Height end
             end
-            Items.Page.Instance.CanvasSize = UDim2.fromOffset(0, math.max(Y - 12, 0))
+            Items.Page.Instance.CanvasSize = UDim2.fromOffset(0, math.max(Y, 0))
         end
 
         Items.Row = MakeFrame({
@@ -3550,6 +3548,9 @@ local Library = { } do
             Clip = true,
             Z = 3
         })
+
+        -- The category is represented by its icon; its SubTabs occupy the named sidebar.
+        Items.Row.Instance.Visible = false
 
         Items.DockRow = MakeFrame({
             Parent = Window.Items.RailScroll.Instance,
@@ -3628,17 +3629,18 @@ local Library = { } do
         })
 
         Items.SubRow = Library:Create("ScrollingFrame", {
-            Parent = Window.Items.SubBar.Instance,
+            Parent = Window.Items.Rail.Instance,
+            Position = UDim2.fromOffset(56, 62),
             BackgroundTransparency = 1,
             ScrollBarThickness = 0,
             ScrollBarImageColor3 = Library.Theme.Accent,
-            ScrollingDirection = Enum.ScrollingDirection.X,
-            ScrollingEnabled = false,
+            ScrollingDirection = Enum.ScrollingDirection.Y,
+            ScrollingEnabled = true,
             Selectable = false,
             Active = true,
-            AutomaticCanvasSize = Enum.AutomaticSize.X,
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
             CanvasSize = UDim2.fromOffset(0, 0),
-            Size = UDim2.new(1, 0, 1, 0),
+            Size = UDim2.new(0, Window.NavigationW, 1, -74),
             ZIndex = 21,
             BorderSizePixel = 0
         }):AddToTheme({ ScrollBarImageColor3 = "Accent" })
@@ -3647,9 +3649,9 @@ local Library = { } do
 
         Items.SubLayout = Library:Create("UIListLayout", {
             Parent = Items.SubRow.Instance,
-            FillDirection = Enum.FillDirection.Horizontal,
+            FillDirection = Enum.FillDirection.Vertical,
             HorizontalAlignment = Enum.HorizontalAlignment.Left,
-            VerticalAlignment = Enum.VerticalAlignment.Center,
+            VerticalAlignment = Enum.VerticalAlignment.Top,
             SortOrder = Enum.SortOrder.LayoutOrder,
             Padding = UDim.new(0, 6)
         })
@@ -3729,6 +3731,7 @@ local Library = { } do
             RefreshDock()
             if Active then
                 Window.Items.Username.Instance.Text = Window.Name .. " / " .. Tab.Name
+                Window.Items.SideTitle.Instance.Text = Tab.Name
             end
 
             Library:StampResting(Items.Row.Instance, "BackgroundTransparency", Active and 0 or 1)
@@ -3766,9 +3769,7 @@ local Library = { } do
                 Other:SetVisual(Other == Sub)
             end
 
-            for _, Group in Tab.Subs do
-                Group:Show(true)
-            end
+            Sub:Show(true)
             Tab:ReflowContent()
             Items.Page.Instance.Visible = true
         end
@@ -3840,14 +3841,14 @@ local Library = { } do
         local Col2X = Window.Col2X
 
         local TextW = math.clamp(math.ceil(MeasureText(SubTab.Name, 13, 300, UiFont).X), 24, 160)
-        local PillW = 34 + TextW + 10
+        local PillW = Window.NavigationW - 16
 
         SubTab.CollapsedW = PillW
         SubTab.ExpandedW = PillW
 
         Items.Pill = MakeFrame({
             Parent = Tab.Items.SubRow.Instance,
-            Size = UDim2.fromOffset(PillW, 26),
+            Size = UDim2.fromOffset(PillW, 36),
             Color = "Light",
             Round = 3,
             Clip = true,
@@ -3870,13 +3871,19 @@ local Library = { } do
         Items.Label = MakeText({
             Parent = Items.Pill.Instance,
             Text = SubTab.Name,
-            TextSize = 13,
+            TextSize = 15,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 34, 0.5, 0),
-            Size = UDim2.fromOffset(TextW, 20),
+            Size = UDim2.fromOffset(PillW - 42, 20),
             Color = "DimText",
             Truncate = true,
             Z = 23
+        })
+
+        Items.Bar = MakeFrame({
+            Parent = Items.Pill.Instance,
+            Anchor = Vector2.new(0, 0.5), Pos = UDim2.new(0, 0, 0.5, 0),
+            Size = UDim2.fromOffset(3, 0), Color = "Accent", Round = 2, Z = 23
         })
 
         Items.Hit = MakeButton({
@@ -3937,6 +3944,7 @@ local Library = { } do
         SubTab.Items = Items
 
         function SubTab:SetVisual(Active, Instant)
+            Items.Bar:Tween({ Size = UDim2.fromOffset(3, Active and 16 or 0) }, Instant and TweenInfo.new(0) or nil)
             Library:StampResting(Items.Pill.Instance, "BackgroundTransparency", Active and 0 or 1)
 
             local Info = Instant and TweenInfo.new(0)
@@ -3963,9 +3971,9 @@ local Library = { } do
         end)
 
         function SubTab:Show(Instant)
-            SubTab.Active = true
+            SubTab.Active = Window.Current == Tab and Tab.Current == SubTab
             Items.Page.Instance.Parent = Tab.Items.Page.Instance
-            Items.Page.Instance.Visible = true
+            Items.Page.Instance.Visible = SubTab.Active
             for _, Section in SubTab.Sections do
                 Section:Reflow()
             end
@@ -3973,11 +3981,12 @@ local Library = { } do
             if Window.Current == Tab then
                 Tab.Items.Page.Instance.Visible = true
             end
-            Library:SafeCall(SubTab.PageIntro)
+            if SubTab.Active then Library:SafeCall(SubTab.PageIntro) end
         end
 
         function SubTab:Hide(OnDone)
             SubTab.Active = false
+            Items.Page.Instance.Visible = false
             if Window.Current ~= Tab then
                 Tab.Items.Page.Instance.Visible = false
             end
@@ -3999,10 +4008,12 @@ local Library = { } do
             else
                 SubTab:Show(true)
             end
-            Tab.Items.Page.Instance.CanvasPosition = Vector2.new(0, Items.Page.Instance.Position.Y.Offset)
+            Tab:ReflowContent()
+            Tab.Items.Page.Instance.CanvasPosition = Vector2.new(0, 0)
+            Window.Items.Username.Instance.Text = Tab.Name .. " / " .. SubTab.Name
         end
 
-        Items.Hit:Connect("MouseButton1Down", function()
+        Items.Hit:Connect("Activated", function()
             SubTab:Select()
         end)
 
