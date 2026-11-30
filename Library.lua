@@ -3775,14 +3775,6 @@ local Library = { } do
         end)
 
         function Window:PlayIntro()
-            local Base = Items.Root.Instance.Position
-            local Rise = TweenInfo.new(0.5, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-
-            Items.Root.Instance.Position = UDim2.fromOffset(
-                Base.X.Offset,
-                Base.Y.Offset + 24
-            )
-
             Items.Root:FadeDescendants(true, function()
                 if not Window.IsOpen then return end
                 for _, Tab in Window.Tabs do
@@ -3791,7 +3783,6 @@ local Library = { } do
                     end
                 end
             end)
-            Library:Tween({ Position = Base }, Rise, Items.Root.Instance)
         end
 
         Library:Defer(function()
@@ -4666,10 +4657,17 @@ local Library = { } do
             Parent = Column.Scroll.Instance,
             Size = UDim2.fromOffset(Column.Width, 40),
             Color = "Section",
-            Round = 2,
-            Stroke = "Border", StrokeTransparency = 0.92,
+            Round = 5,
+            Stroke = "Border", StrokeTransparency = 0.65,
             Z = 3
         })
+        -- A restrained surface gradient and soft shadow separate the card from its controls.
+        Library:Create("UIGradient", {
+            Parent = Items.Holder.Instance,
+            Rotation = 90,
+            Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.new(0.9, 0.9, 0.9))
+        })
+        Items.Shadow = MakeShadow(Items.Holder.Instance, Color3.new(0, 0, 0), 0, 8, 0.8)
 
         Items.Header = MakeFrame({
             Parent = Items.Holder.Instance,
@@ -4853,11 +4851,20 @@ local Library = { } do
 
         local Pad, InnerW, KnobSize, LeftPos, RightPos, Small
         local function RefreshGeometry()
-            -- Snap to physical pixels so both margins match at fractional UI scales.
+            -- Snap the track origin as well as its size; even dimensions keep circles symmetric.
             local Scale = Library:GetScreenScale()
-            local function Snap(Value) return math.floor(Value * Scale + 0.5) / Scale end
-            Pad = Snap(2)
-            local BoxW, BoxH = Snap(34), Snap(20)
+            local function Even(Value) return math.max(2, math.floor(Value * Scale / 2 + 0.5) * 2) end
+            local WidthPixels, HeightPixels = Even(34), Even(20)
+            local PadPixels = math.max(1, math.floor(2 * Scale + 0.5))
+            Pad = PadPixels / Scale
+            local BoxW, BoxH = WidthPixels / Scale, HeightPixels / Scale
+            local Position, Bounds = Row.Instance.AbsolutePosition, Row.Instance.AbsoluteSize
+            local Left = math.floor(Position.X + Bounds.X - 15 * Scale - WidthPixels + 0.5)
+            local Top = math.floor(Position.Y + (Bounds.Y - HeightPixels) / 2 + 0.5)
+            Items.Box.Instance.AnchorPoint = Vector2.new(0, 0)
+            Items.Box.Instance.Position = UDim2.fromOffset((Left - Position.X) / Scale, (Top - Position.Y) / Scale)
+            local Corner = Items.Box.Instance:FindFirstChildOfClass("UICorner")
+            if Corner then Corner.CornerRadius = UDim.new(0.5, 0) end
             KnobSize = BoxH - Pad * 2
             InnerW = BoxW - Pad * 2
             LeftPos = UDim2.new(0, Pad, 0, Pad)
@@ -4866,6 +4873,9 @@ local Library = { } do
             Items.Box.Instance.Size = UDim2.fromOffset(BoxW, BoxH)
         end
         RefreshGeometry()
+        Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshGeometry)
+        Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshGeometry)
+        Items.Circle.Instance:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0.5, 0)
 
         function Toggle.SetVisual(State, Instant)
             State = State and true or false
