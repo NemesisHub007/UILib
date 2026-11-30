@@ -4333,6 +4333,8 @@ local Library = { } do
 
     Library.SubTab = function(Self, Params)
         Params = Params or { }
+        local StatusKind = Params.StatusIcon ~= nil and NormalizeStatus(Params.StatusIcon, false) or false
+        local StatusPreset = StatusPresets[StatusKind]
 
         -- Calling SubTab on a sidebar entry creates a third-level page.
         local ParentSub = rawget(Self, "Tab") and (rawget(Self, "ParentSub") or Self) or nil
@@ -4393,7 +4395,8 @@ local Library = { } do
 
         Items.Icon = MakeImage({
             Parent = Items.Pill.Instance,
-            Icon = SubTab.Icon,
+            Icon = StatusPreset and StatusPreset.Icon or SubTab.Icon,
+            Raw = StatusPreset and StatusPreset.Color,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 10, 0.5, 0),
             Size = UDim2.fromOffset(15, 15),
@@ -4548,19 +4551,21 @@ local Library = { } do
             Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
             Items.Label:Tween({ TextColor3 = Library.Theme[LabelColor] }, Info)
 
-            Items.Icon:ChangeItemTheme({ ImageColor3 = Active and "Accent" or "DimIcon" })
+            Items.Icon:ChangeItemTheme({ ImageColor3 = StatusPreset and function()
+                return StatusPreset.Color
+            end or (Active and "Accent" or "DimIcon") })
             Items.Icon:Tween({
-                ImageColor3 = Active and Library.Theme.Accent or Library.Theme.DimIcon
+                ImageColor3 = StatusPreset and StatusPreset.Color or (Active and Library.Theme.Accent or Library.Theme.DimIcon)
             }, Info)
 
             Items.Pill:Tween({ BackgroundTransparency = Active and 0 or 1 }, Info)
         end
 
         Items.Pill:OnHover(function()
-            if Tab.Current == SubTab then return end
+            if Tab.Current == SubTab or StatusPreset then return end
             Items.Icon:Tween({ ImageColor3 = Library.Theme.Text })
         end, function()
-            if Tab.Current == SubTab then return end
+            if Tab.Current == SubTab or StatusPreset then return end
             Items.Icon:Tween({ ImageColor3 = Library.Theme.DimIcon })
         end)
 
