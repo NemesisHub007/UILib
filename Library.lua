@@ -426,6 +426,7 @@ local Library = { } do
     Library.AccentShadows = { }
     Library.OpenFrames = { }
     Library.Windows = { }
+    Library.ToggleSources = { }
     Library.KeybindSources = { }
     Library.KeybindPanels = { }
     Library.Notifs = { }
@@ -1033,6 +1034,7 @@ local Library = { } do
         table.clear(Library.TouchButtons)
         table.clear(Library.TouchShields)
         table.clear(Library.Windows)
+        table.clear(Library.ToggleSources)
         table.clear(Library.KeybindSources)
         table.clear(Library.KeybindPanels)
 
@@ -2466,6 +2468,9 @@ local Library = { } do
     end
 
     Library.RefreshKeybinds = function(Self)
+        for _, Window in Library.Windows do
+            if Window.RefreshArrayList then Window:RefreshArrayList() end
+        end
         for Index = #Library.KeybindPanels, 1, -1 do
             local Panel = Library.KeybindPanels[Index]
             if Panel.Instance.Parent then
@@ -2675,6 +2680,8 @@ local Library = { } do
 
         local Window = {
             Name = Params.Name or "Nemesis",
+            ShowKeybinds = true,
+            ShowArrayList = false,
             Icon = Params.Icon or "layers",
             IsOpen = Params.Visible ~= false,
             Tabs = { },
@@ -3248,7 +3255,7 @@ local Library = { } do
 
         local KeyIcon = MakeImage({
             Parent = ProfilePanel.Instance,
-            Icon = "command",
+            Icon = "settings",
             Anchor = Vector2.new(1, 0.5),
             Pos = UDim2.new(1, -14, 0, 205),
             Size = UDim2.fromOffset(16, 16),
@@ -3270,54 +3277,64 @@ local Library = { } do
             KeyIcon:Tween({ ImageColor3 = Library.Theme.DimText })
         end)
 
-        local KeyPanelW = 170
-
+        local KeyPanelW, KeyPanelH = 190, 124
         local KeyPanel = MakeFrame({
             Parent = Library.UnusedHolder.Instance,
-            Size = UDim2.fromOffset(KeyPanelW, 72),
-            Color = "Section",
-            Round = 8,
-            Z = 46
+            Size = UDim2.fromOffset(KeyPanelW, KeyPanelH),
+            Color = "Section", Round = 8,
+            Stroke = "Border", StrokeTransparency = 0.5, Z = 46
         })
-
         KeyPanel.Instance.Visible = false
-
-        MakeText({
-            Parent = KeyPanel.Instance,
-            Text = "Menu keybind",
-            TextSize = 12,
-            Pos = UDim2.fromOffset(11, 8),
-            Size = UDim2.fromOffset(KeyPanelW - 22, 14),
-            Color = "DimText",
-            Truncate = true,
-            Z = 47
-        })
-
+        MakeImage({ Parent = KeyPanel.Instance, Icon = "settings",
+            Pos = UDim2.fromOffset(10, 8), Size = UDim2.fromOffset(13, 13), Color = "DimIcon", Z = 47 })
+        MakeText({ Parent = KeyPanel.Instance, Text = "Settings", TextSize = 13,
+            Pos = UDim2.fromOffset(29, 5), Size = UDim2.fromOffset(120, 20), Z = 47 })
+        MakeFrame({ Parent = KeyPanel.Instance, Pos = UDim2.fromOffset(9, 28),
+            Size = UDim2.fromOffset(KeyPanelW - 18, 1), Color = "Line", Alpha = 0.5, Z = 47 })
+        MakeText({ Parent = KeyPanel.Instance, Text = "Bind", TextSize = 13,
+            Pos = UDim2.fromOffset(11, 35), Size = UDim2.fromOffset(100, 20), Color = "DimText", Z = 47 })
         local KeyBox = MakeFrame({
-            Parent = KeyPanel.Instance,
-            Pos = UDim2.fromOffset(9, 32),
-            Size = UDim2.fromOffset(KeyPanelW - 18, 30),
-            Color = "Light",
-            Round = 5,
-            Clip = true,
-            Z = 47
+            Parent = KeyPanel.Instance, Pos = UDim2.fromOffset(KeyPanelW - 51, 35),
+            Size = UDim2.fromOffset(40, 20), Color = "Element", Round = 4, Z = 47
         })
-
         local KeyText = MakeText({
-            Parent = KeyBox.Instance,
-            Text = KeyName(Library.MenuKeybind),
-            TextSize = 13,
-            Size = UDim2.new(1, 0, 1, 0),
-            Color = "Text",
-            Align = Enum.TextXAlignment.Center,
-            Truncate = true,
-            Z = 48
+            Parent = KeyBox.Instance, Text = KeyName(Library.MenuKeybind), TextSize = 12,
+            Size = UDim2.fromScale(1, 1), Align = Enum.TextXAlignment.Center, Truncate = true, Z = 48
         })
-
-        local KeyBoxHit = MakeButton({
-            Parent = KeyBox.Instance,
-            Z = 49
-        })
+        local KeyBoxHit = MakeButton({ Parent = KeyBox.Instance, Z = 49 })
+        local SettingsSwitches = {}
+        local function SettingsSwitch(Name, Y, Get, Set)
+            MakeText({ Parent = KeyPanel.Instance, Text = Name, TextSize = 13,
+                Pos = UDim2.fromOffset(11, Y), Size = UDim2.fromOffset(110, 22), Color = "DimText", Z = 47 })
+            local Track = MakeFrame({ Parent = KeyPanel.Instance,
+                Pos = UDim2.fromOffset(KeyPanelW - 37, Y + 4), Size = UDim2.fromOffset(26, 14),
+                Color = "Element", Round = 7, Z = 47 })
+            local Dot = MakeFrame({ Parent = Track.Instance, Pos = UDim2.fromOffset(2, 2),
+                Size = UDim2.fromOffset(10, 10), Color = "DimIcon", Round = 5, Z = 48 })
+            local function Refresh()
+                local On = Get()
+                local TrackKey, DotKey = On and "AccentSoft" or "Element", On and "Accent" or "DimIcon"
+                Track:ChangeItemTheme({ BackgroundColor3 = TrackKey })
+                Dot:ChangeItemTheme({ BackgroundColor3 = DotKey })
+                Track:Tween({ BackgroundColor3 = Library.Theme[TrackKey] })
+                Dot:Tween({ BackgroundColor3 = Library.Theme[DotKey], Position = UDim2.fromOffset(On and 14 or 2, 2) })
+            end
+            local Hit = MakeButton({ Parent = KeyPanel.Instance,
+                Pos = UDim2.fromOffset(7, Y), Size = UDim2.fromOffset(KeyPanelW - 14, 23), Z = 49 })
+            Hit:Connect("MouseButton1Down", function() Set(not Get()) Refresh() end)
+            table.insert(SettingsSwitches, Refresh)
+            Refresh()
+        end
+        SettingsSwitch("Keybinds", 64, function() return Window.ShowKeybinds end, function(Value)
+            Window.ShowKeybinds = Value
+            for _, Panel in Library.KeybindPanels do
+                if Panel.OwnerWindow == Window then Panel:SetVisible(Value) end
+            end
+        end)
+        SettingsSwitch("ArrayList", 92, function() return Window.ShowArrayList end, function(Value)
+            Window.ShowArrayList = Value
+            Window:RefreshArrayList()
+        end)
 
         local KeyState = {
             IsOpen = false,
@@ -3333,7 +3350,11 @@ local Library = { } do
             local PX = Right / PScale + 8 + (Off or 0)
             local PY = (Anchor.AbsolutePosition.Y + GuiInset) / PScale - 4
 
-            return UDim2.fromOffset(PX, PY)
+            local Viewport = Workspace.CurrentCamera.ViewportSize / PScale
+            return UDim2.fromOffset(
+                math.clamp(PX, 8, math.max(Viewport.X - KeyPanelW - 8, 8)),
+                math.clamp(PY, 8, math.max(Viewport.Y - KeyPanelH - 8, 8))
+            )
         end
 
         AttachPopup({
@@ -3441,6 +3462,9 @@ local Library = { } do
             ScaleFill.Instance.Size = UDim2.new(Normal, 0, 1, 0)
             ScaleKnob.Instance.Position = UDim2.new(Normal, 0, 0.5, 0)
             KeyText.Instance.Text = KeyName(Library.MenuKeybind)
+            for _, Refresh in SettingsSwitches do Refresh() end
+            Library:RefreshKeybinds()
+            self:RefreshArrayList()
         end
 
         Window.Profile = Profile
@@ -3456,6 +3480,42 @@ local Library = { } do
             Clip = true,
             Z = 2
         })
+
+        local ArrayRows = {}
+        local ArrayRoot = MakeFrame({
+            Parent = Library.Holder.Instance, Anchor = Vector2.new(1, 0),
+            Pos = UDim2.new(1, -20, 0, 90), Size = UDim2.fromOffset(220, 0), Z = 65
+        })
+        ArrayRoot.Instance.Visible = false
+        function Window:RefreshArrayList()
+            ArrayRoot.Instance.Visible = self.ShowArrayList
+            if not self.ShowArrayList then return end
+            local Enabled = {}
+            for _, Toggle in Library.ToggleSources do
+                if Toggle.Window == Window and Toggle.Value and Toggle.Items.Row.Instance.Parent then
+                    table.insert(Enabled, Toggle)
+                end
+            end
+            table.sort(Enabled, function(A, B)
+                return MeasureText(A.Name, 13, 200, UiFont).X > MeasureText(B.Name, 13, 200, UiFont).X
+            end)
+            for _, Row in ArrayRows do Row.Instance.Visible = false end
+            for Index, Toggle in Enabled do
+                local Row = ArrayRows[Toggle]
+                if not Row then
+                    Row = MakeFrame({ Parent = ArrayRoot.Instance, Anchor = Vector2.new(1, 0),
+                        Color = "Section", Alpha = 0.15, Round = 4, Z = 66 })
+                    MakeText({ Parent = Row.Instance, Text = Toggle.Name, TextSize = 13,
+                        Pos = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -18, 1, 0),
+                        Align = Enum.TextXAlignment.Right, Color = "Accent", Truncate = true, Z = 67 })
+                    ArrayRows[Toggle] = Row
+                end
+                Row.Instance.Position = UDim2.new(1, 0, 0, (Index - 1) * 25)
+                Row.Instance.Size = UDim2.fromOffset(math.clamp(MeasureText(Toggle.Name, 13, 200, UiFont).X + 24, 70, 220), 23)
+                Row.Instance.Visible = true
+            end
+            ArrayRoot.Instance.Size = UDim2.fromOffset(220, #Enabled * 25)
+        end
 
         Window.Items = Items
         Items.Username:ChangeItemTheme({ TextColor3 = function()
@@ -5110,6 +5170,9 @@ local Library = { } do
         Toggle.SetVisual(Toggle.Value, true)
         Library:SafeCall(Toggle.Callback, Toggle.Value)
 
+        local ParentSub = rawget(Section, "SubTab")
+        Toggle.Window = type(ParentSub) == "table" and ParentSub.Window or rawget(Section, "Window")
+        table.insert(Library.ToggleSources, Toggle)
         return setmetatable(Toggle, Library)
     end
 
@@ -6823,7 +6886,7 @@ local Library = { } do
         local Rows = { }
         local RequestedVisible = Params.Visible ~= false
         local Shown = false
-        local Panel = { }
+        local Panel = { OwnerWindow = Self }
 
         local Root = MakeFrame({
             Parent = Library.Holder.Instance,
@@ -6878,7 +6941,7 @@ local Library = { } do
         end
 
         local function Visibility(Count)
-            local Want = RequestedVisible and (not Params.HideWhenEmpty or Count > 0)
+            local Want = RequestedVisible and Panel.OwnerWindow.ShowKeybinds ~= false and (not Params.HideWhenEmpty or Count > 0)
             if Want == Shown then return end
             Shown = Want
             for _, Row in Rows do Row.Slot:CancelFade() end
@@ -7804,7 +7867,8 @@ local Library = { } do
         for Index, Window in self.Windows do
             local Position = Window.Items.Root.Instance.Position
             UI.Windows[tostring(Index)] = {
-                Name = Window.Name, XScale = Position.X.Scale, X = Position.X.Offset,
+                Name = Window.Name, ShowKeybinds = Window.ShowKeybinds, ShowArrayList = Window.ShowArrayList,
+                XScale = Position.X.Scale, X = Position.X.Offset,
                 YScale = Position.Y.Scale, Y = Position.Y.Offset,
                 Tab = Window.Current and Window.Current.Name or nil,
                 SubTab = Window.Current and Window.Current.Current and Window.Current.Current.Name or nil
@@ -7902,6 +7966,8 @@ local Library = { } do
                 for Index, Window in self.Windows do
                     local Saved = type(UI.Windows) == "table" and UI.Windows[tostring(Index)]
                     if type(Saved) == "table" and Saved.Name == Window.Name then
+                        if type(Saved.ShowKeybinds) == "boolean" then Window.ShowKeybinds = Saved.ShowKeybinds end
+                        if type(Saved.ShowArrayList) == "boolean" then Window.ShowArrayList = Saved.ShowArrayList end
                         if type(Saved.X) == "number" and type(Saved.Y) == "number"
                             and type(Saved.XScale) == "number" and type(Saved.YScale) == "number" then
                             Window.Items.Root.Instance.Position = UDim2.new(Saved.XScale, Saved.X, Saved.YScale, Saved.Y)
