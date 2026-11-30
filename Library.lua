@@ -3944,7 +3944,9 @@ local Library = { } do
             Text ..= Separator .. Colored(SelectedName, SelectedColor)
             local Page = Tab.Current and Tab.Current.CurrentPage
             if Page then
-                Text ..= Separator .. Colored(Page.PageName or Page.Name, SelectedColor)
+                local PageColor = Page.ActiveColor and Page.ActiveColor ~= "Accent"
+                    and Library.Theme[Page.ActiveColor] or SelectedColor
+                Text ..= Separator .. Colored(Page.PageName or Page.Name, PageColor)
             end
             Items.SideTitle.Instance.Text = Tab.Name
             Items.SideTitle:ChangeItemTheme({ TextColor3 = function() return NavigationTitleColor(Window.Current) end })
@@ -4330,6 +4332,7 @@ local Library = { } do
 
         local SubTab = {
             ParentSub = ParentSub,
+            ActiveColor = Params.ActiveColor or "Accent",
             Name = Params.Name or "SubTab",
             Icon = Params.Icon or "circle",
             Tab = Tab,
@@ -4497,7 +4500,7 @@ local Library = { } do
         })
         Items.PageHit = MakeButton({ Parent = Items.PageButton.Instance, Z = 24 })
         function SubTab:SetPageVisual(Active)
-            local Color = Active and "Accent" or "DimText"
+            local Color = Active and SubTab.ActiveColor or "DimText"
             Items.PageLabel:ChangeItemTheme({ TextColor3 = Color })
             Items.PageLabel:Tween({ TextColor3 = Library.Theme[Color] })
             SetRest(Items.PageButton.Instance, "BackgroundTransparency", 1)
@@ -7397,7 +7400,7 @@ local Library = { } do
         end
 
         local MaxItems = math.max(1, math.floor(tonumber(Params.MaxItems) or 10))
-        local DefaultDuration = math.max(0, tonumber(Params.Duration) or 6)
+        local DefaultDuration = math.max(0, tonumber(Params.Duration) or 8)
         local FadeDuration = math.max(0.1, tonumber(Params.FadeDuration) or 0.75)
         local FadeInfo = TweenInfo.new(FadeDuration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
         local CollapseDuration = 0.2
@@ -7544,6 +7547,18 @@ local Library = { } do
 
         local function AddRow(Name, Status, Duration)
             if not Alive() then return nil end
+            Name = tostring(Name)
+            local Now = os.clock()
+            for _, Row in Rows do
+                if not Row.Removing and Row.Slot.Instance.Parent
+                    and Row.LogName == Name and Row.Status == Status then
+                    Row.Count += 1
+                    Row.Expires = Now + 8
+                    Row.Label.Instance.Text = Row.Prefix .. Name .. " x" .. tostring(Row.Count)
+                    Row.Timer.Instance.Text = "8s"
+                    return Row
+                end
+            end
             Order += 1
             local Prefix = Status == "warn" and "[!] "
                 or Status == "error" and "[-] " or "[+] "
@@ -7562,7 +7577,7 @@ local Library = { } do
 
             local Label = MakeText({
                 Parent = Slot.Instance,
-                Text = Prefix .. tostring(Name),
+                Text = Prefix .. Name .. " x1",
                 TextSize = 13,
                 Size = UDim2.new(1, -36, 0, RowHeight - 2),
                 Wrap = true,
@@ -7598,8 +7613,12 @@ local Library = { } do
                 Slot = Slot,
                 Label = Label,
                 Timer = Timer,
+                LogName = Name,
+                Status = Status,
+                Prefix = Prefix,
+                Count = 1,
                 Height = RowHeight,
-                Expires = os.clock() + Lifetime
+                Expires = Now + Lifetime
             }
             table.insert(Rows, Row)
 
