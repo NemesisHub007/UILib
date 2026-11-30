@@ -3551,17 +3551,30 @@ local Library = { } do
             Z = 3
         })
 
-        Items.DockIcon = MakeImage({
+        Items.DockRow = MakeFrame({
             Parent = Window.Items.RailScroll.Instance,
+            Pos = UDim2.fromOffset(6, RowY),
+            Size = UDim2.fromOffset(36, 36),
+            Color = "Light", Round = 4, Z = 3
+        })
+        SetRest(Items.DockRow.Instance, "BackgroundTransparency", 1)
+        Items.DockBar = MakeFrame({
+            Parent = Window.Items.RailScroll.Instance,
+            Anchor = Vector2.new(0, 0.5),
+            Pos = UDim2.new(0, 0, 0, RowY + 18),
+            Size = UDim2.fromOffset(3, 0),
+            Color = "Accent", Round = 2, Z = 4
+        })
+        Items.DockIcon = MakeImage({
+            Parent = Items.DockRow.Instance,
             Icon = Tab.Icon,
-            Pos = UDim2.fromOffset(15, RowY + 9),
+            Pos = UDim2.fromOffset(9, 9),
             Size = UDim2.fromOffset(18, 18),
             Color = "DimIcon", Z = 4
         })
         Items.DockHit = MakeButton({
-            Parent = Window.Items.RailScroll.Instance,
-            Pos = UDim2.fromOffset(4, RowY),
-            Size = UDim2.fromOffset(40, 36), Z = 6
+            Parent = Items.DockRow.Instance,
+            Size = UDim2.fromScale(1, 1), Z = 6
         })
         SetRest(Items.Row.Instance, "BackgroundTransparency", 1)
 
@@ -3673,6 +3686,7 @@ local Library = { } do
                     self.Kind = Kind
                     Tab.StatusKind = Kind
                     ApplyIcon(Items.Icon.Instance, Preset and Preset.Icon or Tab.Icon)
+                    ApplyIcon(Items.DockIcon.Instance, Preset and Preset.Icon or Tab.Icon)
                     Items.Icon:ChangeItemTheme({ ImageColor3 = RestingIconColor })
                     local Color = RestingIconColor()
                     -- Cancel any in-flight selection/hover color animation.
@@ -3692,11 +3706,27 @@ local Library = { } do
             return self.StatusBadge:Set(Config)
         end
 
-        function Tab:SetVisual(Active)
-            Tab.Active = Active
-            local DockColor = Active and "Accent" or "DimIcon"
+        local DockHovered = false
+        local function RefreshDock()
+            local DockColor = Tab.Active and "Accent" or (DockHovered and "Text" or "DimIcon")
             Items.DockIcon:ChangeItemTheme({ ImageColor3 = DockColor })
             Items.DockIcon:Tween({ ImageColor3 = Library.Theme[DockColor] })
+            Library:StampResting(Items.DockRow.Instance, "BackgroundTransparency", Tab.Active and 0 or 1)
+            Items.DockRow:Tween({ BackgroundTransparency = Tab.Active and 0 or (DockHovered and 0.55 or 1) })
+            Items.DockBar:Tween({ Size = UDim2.fromOffset(3, Tab.Active and 18 or 0) })
+        end
+
+        Items.DockHit:OnHover(function()
+            DockHovered = true
+            RefreshDock()
+        end, function()
+            DockHovered = false
+            RefreshDock()
+        end)
+
+        function Tab:SetVisual(Active)
+            Tab.Active = Active
+            RefreshDock()
             if Active then
                 Window.Items.Username.Instance.Text = Window.Name .. " / " .. Tab.Name
             end
@@ -3769,7 +3799,7 @@ local Library = { } do
         Items.Hit:Connect("MouseButton1Down", function()
             Tab:Select()
         end)
-        Items.DockHit:Connect("MouseButton1Down", function()
+        Items.DockHit:Connect("Activated", function()
             Tab:Select()
         end)
 
