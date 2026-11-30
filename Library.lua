@@ -3828,6 +3828,25 @@ local Library = { } do
         return { Enabled = Config.Enabled, Disabled = Config.Disabled }
     end
 
+    local function FitControlIcon(Glyph, Parent, X, Size)
+        local function Refresh()
+            local Scale = Library:GetScreenScale()
+            local Position, Bounds = Parent.AbsolutePosition, Parent.AbsoluteSize
+            local Pixels = math.max(2, math.floor(Size * Scale / 2 + 0.5) * 2)
+            local Left = math.floor(Position.X + Bounds.X + X * Scale - Pixels + 0.5)
+            local Top = math.floor(Position.Y + (Bounds.Y - Pixels) / 2 + 0.5)
+            Glyph.Instance.AnchorPoint = Vector2.new(0, 0)
+            Glyph.Instance.Size = UDim2.fromOffset(Pixels / Scale, Pixels / Scale)
+            Glyph.Instance.Position = UDim2.fromOffset(
+                (Left - Position.X) / Scale, (Top - Position.Y) / Scale
+            )
+        end
+        Library:Connect(Parent:GetPropertyChangedSignal("AbsolutePosition"), Refresh)
+        Library:Connect(Parent:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Refresh)
+        Refresh()
+    end
+
     local function BuildStatusIcon(Parent, X, Config, Owner, HasValue)
         Config = NormalizeStatus(Config, HasValue)
         local Badge = { Config = Config, Kind = false, Visible = true }
@@ -3840,6 +3859,7 @@ local Library = { } do
             Size = UDim2.fromOffset(20, 20),
             Z = 9
         })
+        FitControlIcon(Glyph, Parent, X, 16)
         Badge.Instance = Glyph.Instance
         Badge.Items = { Icon = Glyph }
 
@@ -4946,7 +4966,7 @@ local Library = { } do
         function Toggle:StatusIcon(Config)
             -- Validate before reserving space so bad input leaves the layout intact.
             Config = NormalizeStatus(Config, true)
-            local Badge = BuildStatusIcon(Row.Instance, TakeSlot(20), Config, self, true)
+            local Badge = BuildStatusIcon(Row.Instance, TakeSlot(16), Config, self, true)
             table.insert(self.StatusIcons, Badge)
             return Badge
         end
@@ -4962,6 +4982,7 @@ local Library = { } do
                 Z = 6
             })
 
+            FitControlIcon(Glyph, Row.Instance, X, 16)
             local Hit = MakeButton({
                 Parent = Row.Instance,
                 Anchor = Vector2.new(1, 0.5),
@@ -5670,9 +5691,8 @@ local Library = { } do
 
     local function MakeFieldRow(Section, Name, SearchName, Flat)
         local RowHeight = 38
-        -- Reserve space above the row divider before centering dropdown content.
-        local BottomGap = Flat and 8 or 0
-        local CenterY = (RowHeight - BottomGap) / 2
+        -- Center between both dividers; reserve equal space above and below.
+        local CenterY = RowHeight / 2
         local Row = Section:AddRow(RowHeight, SearchName or Name)
         local Items = { Row = Row }
 
@@ -5699,6 +5719,26 @@ local Library = { } do
             Clip = true,
             Z = 5
         })
+
+        if Flat then
+            local function RefreshFieldGeometry()
+                local Scale = Library:GetScreenScale()
+                local Position, Bounds = Row.Instance.AbsolutePosition, Row.Instance.AbsoluteSize
+                local Gap = math.max(4, math.ceil(5 * Scale))
+                local Height = math.max(2, math.min(math.floor(24 * Scale + 0.5), math.floor(Bounds.Y) - Gap * 2))
+                local Left = math.floor(Position.X + math.floor(Section.Width * 0.48) * Scale + 0.5)
+                local Right = math.floor(Position.X + Bounds.X - 15 * Scale + 0.5)
+                local Top = math.floor(Position.Y + (Bounds.Y - Height) / 2 + 0.5)
+                Items.Box.Instance.AnchorPoint = Vector2.new(0, 0)
+                Items.Box.Instance.Position = UDim2.fromOffset((Left - Position.X) / Scale, (Top - Position.Y) / Scale)
+                Items.Box.Instance.Size = UDim2.fromOffset(math.max(2, Right - Left) / Scale, Height / Scale)
+                Items.Label.Instance.Position = UDim2.fromOffset(15, (Top - Position.Y + Height / 2) / Scale)
+            end
+            Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshFieldGeometry)
+            Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshFieldGeometry)
+            Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshFieldGeometry)
+            RefreshFieldGeometry()
+        end
 
         return Items
     end
@@ -7517,7 +7557,7 @@ local Library = { } do
         Body.Instance.Active = false
         SetRest(Body.Instance, "BackgroundTransparency", 0.4)
 
-        Library:Create("UIPadding", {
+        local Padding = Library:Create("UIPadding", {
             Parent = Body.Instance,
             PaddingTop = UDim.new(0, 5),
             PaddingBottom = UDim.new(0, 5),
@@ -7543,7 +7583,18 @@ local Library = { } do
 
         local function FitBody()
             if not Alive() then return end
-            -- The HUD keeps its configured size, including when text wraps.
+            local Scale = Library:GetScreenScale()
+            local function Snap(Value) return math.floor(Value * Scale + 0.5) / Scale end
+            RowHeight = Snap(23)
+            HeaderHeight = Snap(27)
+            Header.Instance.Size = UDim2.new(1, 0, 0, HeaderHeight)
+            Body.Instance.Position = UDim2.fromOffset(0, HeaderHeight)
+            Body.Instance.Size = UDim2.new(1, 0, 1, -HeaderHeight)
+            Padding.Instance.PaddingTop = UDim.new(0, Snap(5))
+            Padding.Instance.PaddingBottom = UDim.new(0, Snap(5))
+            Padding.Instance.PaddingLeft = UDim.new(0, Snap(8))
+            Padding.Instance.PaddingRight = UDim.new(0, Snap(8))
+            -- Keep the configured HUD size while snapping the inner layout to pixels.
             Root.Instance.Size = Size
             if TrimRows then TrimRows() end
         end
@@ -7551,24 +7602,35 @@ local Library = { } do
         local function FitRow(Row)
             if Row.Removing or not Row.Slot.Instance.Parent then return end
             local Label = Row.Label.Instance
-            local TextWidth = math.floor(Label.AbsoluteSize.X / Library:GetScreenScale())
+            local Scale = Library:GetScreenScale()
+            local function Snap(Value) return math.floor(Value * Scale + 0.5) / Scale end
+            local TimerWidth, TextGap = Snap(32), Snap(4)
+            local TextInset = TimerWidth + TextGap
+            Label.Size = UDim2.new(1, -TextInset, 0, Label.Size.Y.Offset)
+            Row.Timer.Instance.AnchorPoint = Vector2.new(1, 0)
+            Row.Timer.Instance.Position = UDim2.new(1, 0, 0, 0)
+            local TextWidth = math.floor(Label.AbsoluteSize.X / Scale)
             if TextWidth < 1 then return end
             local Text = Label.Text
-            if Row.MeasuredWidth == TextWidth and Row.MeasuredText == Text then return end
+            if Row.MeasuredWidth == TextWidth and Row.MeasuredText == Text and Row.MeasuredScale == Scale then return end
             local Bounds = MeasureText(Text, Label.TextSize, TextWidth, Label.FontFace)
             -- Measurement can yield; a clear or fade may have started meanwhile.
             if Row.Removing or not Row.Slot.Instance.Parent then return end
             Row.MeasuredWidth = TextWidth
             Row.MeasuredText = Text
+            Row.MeasuredScale = Scale
             local TextHeight = math.min(math.max(RowHeight - 2, math.ceil(Bounds.Y)), BodyCapacity() - 2)
-            Label.Size = UDim2.new(1, -36, 0, TextHeight)
-            local TargetHeight = TextHeight + 2
+            TextHeight = Snap(TextHeight)
+            Label.Size = UDim2.new(1, -TextInset, 0, TextHeight)
+            Row.Timer.Instance.Size = UDim2.fromOffset(TimerWidth, TextHeight)
+            local TargetHeight = Snap(TextHeight + 2)
             if Row.Height ~= TargetHeight then
                 Row.Height = TargetHeight
                 Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, TargetHeight) })
             end
         end
 
+        FitBody()
         Library:Connect(Layout.Instance:GetPropertyChangedSignal("AbsoluteContentSize"), FitBody)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), FitBody)
 
@@ -7665,7 +7727,7 @@ local Library = { } do
             local Timer = MakeText({
                 Parent = Slot.Instance,
                 Text = tostring(math.ceil(Lifetime)) .. "s",
-                TextSize = 11,
+                TextSize = 13,
                 Color = "DimText",
                 Pos = UDim2.new(1, -32, 0, 0),
                 Size = UDim2.fromOffset(32, RowHeight - 2),
@@ -7673,6 +7735,7 @@ local Library = { } do
                 Z = 68
             })
             Timer.Instance.Active = false
+            Timer.Instance.TextYAlignment = Enum.TextYAlignment.Top
             SetRest(Timer.Instance, "TextTransparency", 0)
 
             local Row = {
