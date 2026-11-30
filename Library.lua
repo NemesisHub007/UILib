@@ -1083,59 +1083,13 @@ local Library = { } do
         ZIndex = 0
     })
 
-    function Library:PauseDefaultControls()
-        local Guard = self.InputGuard
-        local Generation = Guard.Generation
-        -- Requiring PlayerModule may yield: stale workers must never disable controls
-        -- after the menu has closed or a newer opening has started.
-        self:Thread(function()
-            local Ok, Result = pcall(function()
-                local Scripts = LocalPlayer:FindFirstChild("PlayerScripts")
-                local Module = Scripts and Scripts:FindFirstChild("PlayerModule")
-                local PlayerModule = require(Module or "@rbx/PlayerModule")
-                if type(PlayerModule) ~= "table" or type(PlayerModule.GetControls) ~= "function" then return nil end
-                return PlayerModule:GetControls()
-            end)
-            if not Guard.Active or Guard.Generation ~= Generation then return end
-            if not Ok then Guard.LastControlError = tostring(Result) return end
-            local Controls = Result
-            if type(Controls) ~= "table" or type(Controls.Disable) ~= "function"
-                or type(Controls.Enable) ~= "function" or Controls.controlsEnabled == false then return end
-            local Disabled, Failure = pcall(Controls.Disable, Controls)
-            if Disabled then Guard.DisabledControls = Controls
-            else Guard.LastControlError = tostring(Failure) end
-        end)
-    end
-
-    function Library:StopHeldPlayerMovement()
-        local Held = false
-        for _, Name in { "W", "A", "S", "D", "Up", "Down", "Left", "Right", "Space" } do
-            local Ok, Down = pcall(function() return UserInputService:IsKeyDown(Enum.KeyCode[Name]) end)
-            if Ok and Down then Held = true break end
-        end
-        if not Held then return end
-        -- Clear an already held physical command once; do not overwrite later script movement.
-        local Character = LocalPlayer.Character
-        local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-        if Humanoid then
-            Humanoid:Move(Vector3.zero, true)
-            Humanoid.Jump = false
-        end
-    end
-
     function Library:ReleaseInputCapture()
         local Guard = self.InputGuard
-        if not Guard or (not Guard.Active and not Guard.Mouse and not Guard.Camera and not Guard.DisabledControls) then return end
+        if not Guard or (not Guard.Active and not Guard.Mouse and not Guard.Camera) then return end
         Guard.Active = false
         Guard.Generation = (Guard.Generation or 0) + 1
         local Generation = Guard.Generation
         pcall(function() ContextActionService:UnbindAction(Guard.Action) end)
-        local Controls = Guard.DisabledControls
-        Guard.DisabledControls = nil
-        if Controls and Controls.controlsEnabled ~= true then
-            local Ok, Failure = pcall(Controls.Enable, Controls)
-            if not Ok then Guard.LastControlError = tostring(Failure) end
-        end
         pcall(function() RunService:UnbindFromRenderStep(Guard.Render) end)
         if self.InputShield then self.InputShield.Instance.Visible = false end
         local Focused = UserInputService:GetFocusedTextBox()
@@ -1176,15 +1130,20 @@ local Library = { } do
 
         Guard.Active = true
         Guard.Generation = (Guard.Generation or 0) + 1
-        Guard.LastControlError = nil
-        self:StopHeldPlayerMovement()
-        self:PauseDefaultControls()
         self.InputShield.Instance.Visible = true
         Guard.Mouse = {
             Behavior = UserInputService.MouseBehavior,
             Icon = UserInputService.MouseIconEnabled
         }
-        local function Sink(_, State)
+        local WalkingKeys = {
+            [Enum.KeyCode.W] = true, [Enum.KeyCode.A] = true,
+            [Enum.KeyCode.S] = true, [Enum.KeyCode.D] = true,
+            [Enum.KeyCode.Up] = true, [Enum.KeyCode.Down] = true,
+            [Enum.KeyCode.Left] = true, [Enum.KeyCode.Right] = true,
+            [Enum.KeyCode.Thumbstick1] = true
+        }
+        local function Sink(_, State, Input)
+            if Input and WalkingKeys[Input.KeyCode] then return Enum.ContextActionResult.Pass end
             -- Let previous actions clear their held keys/buttons, even while their
             -- new Begin/Change events remain blocked by the menu.
             if State == Enum.UserInputState.End or State == Enum.UserInputState.Cancel then
@@ -3710,10 +3669,12 @@ local Library = { } do
             return '<font color="#' .. Color:ToHex() .. '">' .. Escape(Text) .. '</font>'
         end
         Items.Username.Instance.RichText = true
-        local Text = Colored(Window.Name, Library.Theme.Accent)
+        local Separator = Colored(" / ", Library.Theme.DimText)
+        local Text = Colored(Window.Name, Library.Theme.DimText)
         if Tab then
-            Text ..= " / " .. Colored(Tab.Name, NavigationTitleColor(Tab))
-            if Tab.Current then Text ..= " / " .. Escape(Tab.Current.Name) end
+            local SelectedColor = NavigationTitleColor(Tab)
+            Text ..= Separator .. Colored(Tab.Name, SelectedColor)
+            if Tab.Current then Text ..= Separator .. Colored(Tab.Current.Name, SelectedColor) end
             Items.SideTitle.Instance.Text = Tab.Name
             Items.SideTitle:ChangeItemTheme({ TextColor3 = function() return NavigationTitleColor(Window.Current) end })
             Items.SideTitle.Instance.TextColor3 = NavigationTitleColor(Tab)
