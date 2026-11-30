@@ -5066,7 +5066,7 @@ local Library = { } do
             }
 
             local X = TakeSlot(20)
-            local BindIcon, BindHit = SlotIcon(X, "command")
+            local BindIcon, BindHit = SlotIcon(X, "settings")
 
             local PanelW = 160
 
@@ -5252,7 +5252,7 @@ local Library = { } do
             }
 
             local X = TakeSlot(20)
-            local ExtraIcon, ExtraHit = SlotIcon(X, "settings-2")
+            local ExtraIcon, ExtraHit = SlotIcon(X, "settings")
 
             local Frame = MakeFrame({
                 Parent = Library.UnusedHolder.Instance,
@@ -5701,9 +5701,9 @@ local Library = { } do
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, math.floor(Section.Width * 0.55), 0.5, 0),
             Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * 0.55) - 15, Flat and 20 or 24),
-            Color = "Element", Alpha = Flat and 0.85 or 0,
+            Color = "Element", Alpha = Flat and 0.25 or 0,
             Round = 2,
-            Stroke = "Border", StrokeTransparency = Flat and 1 or 0.55,
+            Stroke = "Border", StrokeTransparency = Flat and 0.85 or 0.55,
             Clip = true,
             Z = 5
         })
@@ -5796,7 +5796,7 @@ local Library = { } do
             Anchor = Vector2.new(1, 0.5),
             Pos = UDim2.new(1, -10, 0.5, 0),
             Size = UDim2.fromOffset(14, 14),
-            Color = "DimText",
+            Color = "DimIcon",
             Z = 6
         })
 
@@ -5994,7 +5994,15 @@ local Library = { } do
             Pos = UDim2.fromOffset(26, 0), Size = UDim2.new(1, -28, 1, 0),
             Color = "Text", Align = Enum.TextXAlignment.Left, Truncate = true, Z = 7
         })
-        Items.Hit = MakeButton({ Parent = Items.Frame.Instance, Z = 8 })
+        Items.Pulse = MakeFrame({
+            Parent = Items.Box.Instance, Size = UDim2.fromScale(1, 1),
+            Color = "Accent", Alpha = 1, Round = 3, Z = 7
+        })
+        SetRest(Items.Pulse.Instance, "BackgroundTransparency", 1)
+        Items.Hit = MakeButton({
+            Parent = Items.Box.Instance, Size = UDim2.fromScale(1, 1), Z = 8
+        })
+        Items.Label.Instance.Active = false
         Button.Items = Items
         function Button:StatusIcon(Config)
             Config = NormalizeStatus(Config, false)
@@ -6005,13 +6013,23 @@ local Library = { } do
             Group:Reflow()
             return Badge
         end
-        -- The square is an action, not a toggle: no fill or sweep on activation.
+        -- Only the square accepts activation; its fill is momentary feedback.
         Items.Hit:OnHover(function()
             Items.Box.Stroke:Tween({ Color = Library.Theme.Accent })
         end, function()
             Items.Box.Stroke:Tween({ Color = Library.Theme.Border })
         end)
         function Button:Press()
+            self.PulseToken = (self.PulseToken or 0) + 1
+            local Token = self.PulseToken
+            if self.PulseTween then self.PulseTween:Cancel() end
+            self.PulseTween = Library:Tween({ BackgroundTransparency = 0 },
+                TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), Items.Pulse.Instance)
+            Library:Delay(0.1, function()
+                if self.PulseToken ~= Token or not Items.Pulse.Instance.Parent then return end
+                self.PulseTween = Library:Tween({ BackgroundTransparency = 1 },
+                    TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), Items.Pulse.Instance)
+            end)
             return Library:SafeCall(Button.Callback)
         end
         function Button:SetText(Text)
