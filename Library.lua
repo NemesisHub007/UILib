@@ -1006,6 +1006,14 @@ local Library = { } do
     end
 
     Library.Unload = function(Self)
+        Library.Unloaded = true
+        if Library.PendingAuth then pcall(Library.PendingAuth.Destroy, Library.PendingAuth) end
+        if Library.PendingBootBackdrop then
+            pcall(Library.PendingBootBackdrop.Destroy, Library.PendingBootBackdrop)
+        end
+        if Library.BootSession and Library.BootSession.Backdrop then
+            pcall(Library.BootSession.Backdrop.Destroy, Library.BootSession.Backdrop)
+        end
         if Library.ReleaseInputCapture then Library:ReleaseInputCapture() end
         if Library.SaveAutoSettings then pcall(Library.SaveAutoSettings, Library) end
         local CancelCapture = rawget(Library, "CancelKeyCapture")
@@ -2656,6 +2664,9 @@ local Library = { } do
 
     Library.Window = function(Self, Params)
         Params = Params or { }
+        local Session, Reason = Library:Bootstrap()
+        assert(Session, Reason or "auth.required")
+        Params.ActionsList = Session.Actions
 
         local W = Library.WindowWidth
         local H = Library.WindowHeight
@@ -3486,12 +3497,18 @@ local Library = { } do
             if Actions.OwnerWindow == Window then Window.ShowArrayList = Actions.Visible end
         end
         function Window:RefreshArrayList()
+            local Bound = rawget(self, "ActionsListPanel")
+            if Bound and Bound.Instance.Parent then
+                Bound:SetVisible(self.ShowArrayList)
+                return
+            end
             for _, Actions in Library.ActionPanels do
                 if Actions.OwnerWindow == self and Actions.Instance.Parent then
                     Actions:SetVisible(self.ShowArrayList)
                 end
             end
         end
+        if Params.ActionsList then Library.BindActionsList(Window, Params.ActionsList) end
         for _, Refresh in SettingsSwitches do Refresh() end
 
         Window.Items = Items
@@ -3551,6 +3568,7 @@ local Library = { } do
 
         function Window:SetOpen(Bool)
             Window.IsOpen = Bool
+            if Bool then Library:CompleteBootstrap() end
             Library:UpdateInputCapture()
 
             if not Bool then
@@ -3673,7 +3691,10 @@ local Library = { } do
         end
 
         task.defer(function()
-            if Params.Visible ~= false and Window.IsOpen then Window:PlayIntro() end
+            if Params.Visible ~= false and Window.IsOpen then
+                Library:CompleteBootstrap()
+                Window:PlayIntro()
+            end
         end)
 
         return setmetatable(Window, Library)
@@ -7121,7 +7142,17 @@ local Library = { } do
 
 
     -- Independent HUD; Window inherits this method through Library.__index.
-    Library.ActionsList = function(Self, Params)
+    Library.BindActionsList = function(Self, Actions)
+        assert(type(Actions) == "table" and Actions.Instance and type(Actions.SetVisible) == "function",
+            "BindActionsList expects the existing bootstrap/logging ActionsList object")
+        Self.ActionsListPanel = Actions
+        Actions.OwnerWindow = Self
+        if type(Actions.Visible) == "boolean" then Self.ShowArrayList = Actions.Visible end
+        Self:RefreshArrayList()
+        return Actions
+    end
+
+    local function BuildNativeActions(Self, Params)
         Params = Params or { }
 
         local HeaderHeight = 27
@@ -8030,6 +8061,700 @@ local Library = { } do
             Library:PreloadAll()
         end
     end)
+
+    local function RunNativeBootstrap(Params)
+        local AuthConfig = {
+            Key = "",
+            GetKeyUrl = "",
+            WebhookUrl = "",
+            MaxAttempts = 3,
+            LockSeconds = 60,
+            SuccessHold = 0.7,
+            AuthSessionFile = "Nemesis/authorization_session.json",
+            SessionFile = "Nemesis/access_session.json"
+        }
+        
+        for Key, Value in Params.Auth or {} do
+            if AuthConfig[Key] ~= nil then AuthConfig[Key] = Value end
+        end
+        if type(AuthConfig.Key) ~= "string" or not string.find(AuthConfig.Key, "%S") then
+            return nil, "auth.not_configured"
+        end
+        
+        local function DeviceTag(value)
+            local function Hash(seed, text)
+                local hash = seed
+                for index = 1, #text do
+                    hash = bit32.bxor(hash, string.byte(text, index))
+                    local low, high = hash % 65536, math.floor(hash / 65536)
+                    hash = (low * 403 + ((high * 403 + low * 256) % 65536) * 65536) % 4294967296
+                end
+                return hash
+            end
+            return string.format("%08x%08x", Hash(2166136261, value), Hash(333555777, value))
+        end
+        
+        local function ReadDeviceId()
+            if type(gethwid) ~= "function" then return nil end
+            local ok, value = pcall(gethwid)
+            if not ok or type(value) ~= "string" or value == "" then return nil end
+            return value
+        end
+        
+        local function GetClientIdentity(player)
+            local hwid = ReadDeviceId()
+            if hwid then
+                return DeviceTag("device:" .. hwid), hwid
+            end
+            return DeviceTag("user:" .. tostring(player.UserId)), nil
+        end
+        
+        local function HasReportedClient(config, env, player)
+            local clientTag = GetClientIdentity(player)
+            local keyTag = DeviceTag("key:" .. config.Key)
+            local record = env.NemesisClientReported
+            if type(record) ~= "table" and type(readfile) == "function" then
+                local ok, data = pcall(readfile, config.SessionFile)
+                if ok and type(data) == "string" then
+                    local decoded, value = pcall(function() return game:GetService("HttpService"):JSONDecode(data) end)
+                    if decoded then record = value end
+                end
+            end
+            if type(record) ~= "table" or record.KeyTag ~= keyTag or record.DeviceTag ~= clientTag then
+                return false
+            end
+            env.NemesisClientReported = record
+            return true
+        end
+        
+        local function SaveReportedClient(context, config, player)
+            local clientTag, hwid = GetClientIdentity(player)
+            context.DeviceHwid = hwid
+            local record = {
+                ReportVersion = 1,
+                UserId = player.UserId,
+                DeviceTag = clientTag,
+                KeyTag = DeviceTag("key:" .. config.Key),
+                ReportedAt = os.time()
+            }
+            local env = type(getgenv) == "function" and getgenv() or _G
+            env.NemesisClientReported = record
+            if type(writefile) == "function" then
+                if type(makefolder) == "function" then pcall(makefolder, "Nemesis") end
+                local ok = pcall(function()
+                    writefile(config.SessionFile, game:GetService("HttpService"):JSONEncode(record))
+                end)
+                context.ReportPersisted = ok
+            else
+                context.ReportPersisted = false
+            end
+            return true
+        end
+        
+        -- Authorization is persisted independently of login reporting.
+        local function HasSavedAuthorization(config, env, player)
+            local clientTag = GetClientIdentity(player)
+            local keyTag = DeviceTag("key:" .. config.Key)
+            local function Matches(record)
+                return type(record) == "table"
+                    and record.Version == 1 and record.Authorized == true
+                    and record.UserId == player.UserId
+                    and record.DeviceTag == clientTag and record.KeyTag == keyTag
+            end
+            if Matches(env.NemesisAuthSession) then return true end
+            if type(readfile) == "function" then
+                local ok, data = pcall(readfile, config.AuthSessionFile)
+                if ok and type(data) == "string" then
+                    local decoded, record = pcall(function()
+                        return game:GetService("HttpService"):JSONDecode(data)
+                    end)
+                    if decoded and Matches(record) then
+                        env.NemesisAuthSession = record
+                        return true
+                    end
+                end
+            end
+            -- Migrate a successful login saved by the previous script version.
+            if HasReportedClient(config, env, player) then
+                return env.NemesisClientReported.UserId == player.UserId
+            end
+            return false
+        end
+        
+        local function SaveAuthorization(config, env, player)
+            local record = {
+                Version = 1, Authorized = true, UserId = player.UserId,
+                DeviceTag = GetClientIdentity(player),
+                KeyTag = DeviceTag("key:" .. config.Key),
+                AuthorizedAt = os.time()
+            }
+            env.NemesisAuthSession = record
+            if type(writefile) ~= "function" then return false end
+            if type(makefolder) == "function" then pcall(makefolder, "Nemesis") end
+            return pcall(function()
+                writefile(config.AuthSessionFile, game:GetService("HttpService"):JSONEncode(record))
+            end)
+        end
+        
+        local function CreateAuthPolicy(config, store, clock)
+            local policy = { Store = store }
+            local maxAttempts = math.max(1, math.floor(tonumber(config.MaxAttempts) or 3))
+            local lockSeconds = math.max(1, tonumber(config.LockSeconds) or 60)
+            local function Trim(value) return (string.gsub(tostring(value or ""), "^%s*(.-)%s*$", "%1")) end
+            function policy:Remaining()
+                local remaining = math.max(0, math.ceil((tonumber(store.LockedUntil) or 0) - clock()))
+                if remaining == 0 and (tonumber(store.LockedUntil) or 0) > 0 then
+                    store.Attempts, store.LockedUntil = 0, 0
+                end
+                return remaining
+            end
+            function policy:Submit(value)
+                local remaining = self:Remaining()
+                if remaining > 0 then return false, "locked", remaining end
+                local expected, entered = Trim(config.Key), Trim(value)
+                if expected == "" then return false, "not_configured" end
+                if entered == "" then return false, "key_required" end
+                if entered == expected then
+                    store.Attempts, store.LockedUntil = 0, 0
+                    return true, "accepted"
+                end
+                store.Attempts = (tonumber(store.Attempts) or 0) + 1
+                if store.Attempts >= maxAttempts then
+                    store.LockedUntil = clock() + lockSeconds
+                    return false, "locked", self:Remaining()
+                end
+                return false, "invalid_key", store.Attempts
+            end
+            return policy
+        end
+        
+        local function MountHiddenGui(gui)
+            local function TryMount(getter)
+                if type(getter) ~= "function" then return false end
+                return pcall(function()
+                    local container = assert(getter(), "gui.container_missing")
+                    gui.Parent = container
+                    assert(gui.Parent == container, "gui.mount_failed")
+                end)
+            end
+            if TryMount(gethui) then return true end
+            return TryMount(getgui)
+        end
+        
+        local function Authenticate(config)
+            local players = game:GetService("Players")
+            local player = assert(players.LocalPlayer, "auth.localplayer_missing")
+            local env = type(getgenv) == "function" and getgenv() or _G
+            if type(env.NemesisAuthGate) == "table" and type(env.NemesisAuthGate.Destroy) == "function" then
+                pcall(function() env.NemesisAuthGate:Destroy() end)
+            end
+            if env.Nemesis ~= Library and type(env.Nemesis) == "table" and type(env.Nemesis.Unload) == "function" then
+                pcall(function() env.Nemesis:Unload() end)
+            end
+            if type(env.NemesisAuthState) ~= "table" then env.NemesisAuthState = {} end
+            local userKey = tostring(player.UserId)
+            if type(env.NemesisAuthState[userKey]) ~= "table" then env.NemesisAuthState[userKey] = {} end
+            local policy = CreateAuthPolicy(config, env.NemesisAuthState[userKey], os.time)
+            local context = { Connections = {}, Authorized = false, Closed = false, Policy = policy }
+            local function Connect(signal, fn)
+                context.Connections[#context.Connections + 1] = signal:Connect(fn)
+            end
+            local function Make(class, properties, parent)
+                local object = Instance.new(class)
+                for name, value in pairs(properties) do object[name] = value end
+                object.Parent = parent
+                return object
+            end
+            local function Round(object, radius)
+                Make("UICorner", { CornerRadius = UDim.new(0, radius) }, object)
+            end
+            local gui = Make("ScreenGui", {
+                Name = "NemesisKeySystem", ResetOnSpawn = false, IgnoreGuiInset = true,
+                DisplayOrder = -1, ZIndexBehavior = Enum.ZIndexBehavior.Global
+            })
+            context.Gui = gui
+            Library.PendingAuth = context
+            function context:Destroy()
+                if self.Closed then return end
+                self.Closed = true
+                for _, connection in ipairs(self.Connections) do connection:Disconnect() end
+                table.clear(self.Connections)
+                gui:Destroy()
+                if env.NemesisAuthGate == self then env.NemesisAuthGate = nil end
+                if Library.PendingAuth == self then Library.PendingAuth = nil end
+            end
+            function context:Finish()
+                if self.Closed or not self.Authorized then return end
+                local hold = math.max(0, tonumber(config.SuccessHold) or 0.7)
+                local remaining = math.max(0, hold - (os.clock() - self.AcceptedAt))
+                if remaining > 0 then task.wait(remaining) end
+                self:Destroy()
+            end
+            if not MountHiddenGui(gui) then
+                context:Destroy()
+                error("auth.gethui_and_getgui_unavailable", 0)
+            end
+            env.NemesisAuthGate = context
+            local backdrop = Make("TextButton", {
+                Name = "Backdrop", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0),
+                BorderSizePixel = 0, Text = "", Active = true, Modal = true, AutoButtonColor = false, ZIndex = 1
+            }, gui)
+            local palette = {
+                Surface = Color3.fromRGB(10, 11, 13),
+                Header = Color3.fromRGB(14, 15, 18),
+                Field = Color3.fromRGB(13, 14, 17),
+                Border = Color3.fromRGB(42, 45, 51),
+                Text = Color3.fromRGB(218, 222, 228),
+                Muted = Color3.fromRGB(126, 133, 144),
+                Dim = Color3.fromRGB(103, 110, 122),
+                Link = Color3.fromRGB(142, 172, 222),
+                Info = Color3.fromRGB(147, 166, 190),
+                Button = Color3.fromRGB(23, 25, 29),
+                Hover = Color3.fromRGB(32, 35, 40),
+                Green = Color3.fromRGB(120, 220, 165),
+                Success = Color3.fromRGB(15, 30, 23),
+                Amber = Color3.fromRGB(225, 173, 97)
+            }
+            local card = Make("Frame", {
+                Name = "KeySystem", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(448, 242), BackgroundColor3 = palette.Surface,
+                BorderSizePixel = 0, ClipsDescendants = false, ZIndex = 2
+            }, backdrop)
+            Round(card, 4)
+            Make("UIStroke", { Color = palette.Border, Thickness = 1, Transparency = 0 }, card)
+            local textService = game:GetService("TextService")
+            local header = Make("Frame", {
+                Name = "Titlebar", BackgroundColor3 = palette.Header, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 0, 35), ZIndex = 3
+            }, card)
+            Round(header, 3)
+            Make("TextLabel", {
+                Text = "KeySystem", BackgroundTransparency = 1, Font = Enum.Font.Code,
+                TextSize = 13, TextColor3 = palette.Text, TextXAlignment = Enum.TextXAlignment.Left,
+                AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 23, 0.5, 0),
+                Size = UDim2.fromOffset(350, 20), ZIndex = 4
+            }, header)
+            Make("Frame", {
+                BackgroundColor3 = palette.Border, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(0, 34), Size = UDim2.new(1, 0, 0, 1), ZIndex = 4
+            }, header)
+            local scale = Make("UIScale", { Scale = 1 }, card)
+            local function Resize()
+                local camera = workspace.CurrentCamera
+                local size = camera and camera.ViewportSize
+                if size then scale.Scale = math.min(1, size.X / 480, size.Y / 274) end
+            end
+            Resize()
+            Connect(gui:GetPropertyChangedSignal("AbsoluteSize"), Resize)
+            Make("TextLabel", {
+                Text = 'Get a key on <font color="#8EACDE">Discord</font>, then paste it below.', RichText = true,
+                BackgroundTransparency = 1, Font = Enum.Font.Code,
+                TextSize = 12, TextColor3 = palette.Muted, TextXAlignment = Enum.TextXAlignment.Left,
+                Position = UDim2.fromOffset(24, 51), Size = UDim2.fromOffset(400, 20), ZIndex = 3
+            }, card)
+            Make("TextLabel", {
+                Text = "ACCESS KEY", BackgroundTransparency = 1, Font = Enum.Font.Code,
+                TextSize = 10, TextColor3 = palette.Dim, TextXAlignment = Enum.TextXAlignment.Left,
+                Position = UDim2.fromOffset(24, 83), Size = UDim2.fromOffset(400, 14), ZIndex = 3
+            }, card)
+            local inputClip = Make("Frame", {
+                Name = "KeyField", BackgroundTransparency = 1, ClipsDescendants = true,
+                Position = UDim2.fromOffset(24, 105), Size = UDim2.fromOffset(400, 38), ZIndex = 3
+            }, card)
+            Round(inputClip, 3)
+            local fieldStroke = Make("UIStroke", { Color = palette.Border, Thickness = 1, Transparency = 0 }, inputClip)
+            local input = Make("TextBox", {
+                Name = "AccessKey", Text = "", PlaceholderText = "paste access key", ClearTextOnFocus = false,
+                Font = Enum.Font.Code, TextSize = 14, TextColor3 = palette.Text,
+                PlaceholderColor3 = palette.Muted, BackgroundColor3 = palette.Field,
+                BorderSizePixel = 0, TextEditable = true, Position = UDim2.fromScale(0, 0),
+                Size = UDim2.fromScale(1, 1), ZIndex = 4, MultiLine = false, TextWrapped = false,
+                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd
+            }, inputClip)
+            Round(input, 3)
+            Make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, input)
+            local function FitInputText()
+                if context.Closed then return end
+                local text = input.Text ~= "" and input.Text or input.PlaceholderText
+                local pixelWidth = input.AbsoluteSize and input.AbsoluteSize.X or 0
+                local width = pixelWidth > 0 and pixelWidth / math.max(scale.Scale, 0.01) or 400
+                local ok, bounds = pcall(function()
+                    return textService:GetTextSize(text, 14, Enum.Font.Code, Vector2.new(100000, 38))
+                end)
+                local measured = ok and bounds.X or #text * 14 * 0.62
+                input.TextSize = math.clamp(math.floor(14 * math.min(1, math.max(1, width - 28) / math.max(1, measured))), 6, 14)
+            end
+            Connect(input:GetPropertyChangedSignal("Text"), FitInputText)
+            Connect(input:GetPropertyChangedSignal("AbsoluteSize"), FitInputText)
+            FitInputText()
+            Connect(input.Focused, function() fieldStroke.Color = palette.Muted end)
+            Connect(input.FocusLost, function()
+                fieldStroke.Color = context.Authorized and palette.Green or palette.Border
+            end)
+            local function Button(name, label, x, width)
+                local button = Make("TextButton", {
+                    Name = name, Text = label, Font = Enum.Font.Code, TextSize = 12,
+                    BackgroundColor3 = palette.Button, TextColor3 = palette.Text,
+                    BorderSizePixel = 0, Position = UDim2.fromOffset(x, 188), Size = UDim2.fromOffset(width, 34),
+                    Active = true, AutoButtonColor = false, ZIndex = 3
+                }, card)
+                Round(button, 3)
+                Make("UIStroke", { Color = palette.Border, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, button)
+                Connect(button.MouseEnter, function()
+                    if button.Active and not context.Authorized then button.BackgroundColor3 = palette.Hover end
+                end)
+                Connect(button.MouseLeave, function()
+                    if not context.Authorized then button.BackgroundColor3 = palette.Button end
+                end)
+                return button
+            end
+            local confirm = Button("Authenticate", "[ authenticate ]", 24, 248)
+            local getKey = Button("GetKey", "Discord link", 280, 144)
+            getKey.TextColor3 = palette.Link
+            local statusTray = Make("Frame", {
+                Name = "StatusTray", BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true,
+                Position = UDim2.fromOffset(24, 151), Size = UDim2.fromOffset(400, 24), ZIndex = 3
+            }, card)
+            local status = Make("TextLabel", {
+                Name = "Status", Text = "awaiting access key_", BackgroundTransparency = 1, Font = Enum.Font.Code,
+                TextSize = 14, TextColor3 = palette.Muted, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd,
+                TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
+                AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 12, 0.5, 0),
+                Size = UDim2.fromOffset(376, 24), ZIndex = 4
+            }, statusTray)
+            local close = Make("TextButton", {
+                Name = "Close", Text = "", BackgroundTransparency = 1,
+                BackgroundColor3 = palette.Hover, BorderSizePixel = 0,
+                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
+                Size = UDim2.fromOffset(28, 28), ZIndex = 5, AutoButtonColor = false
+            }, header)
+            Round(close, 3)
+            local closeLines = {}
+            for _, angle in ipairs({45, 135}) do
+                closeLines[#closeLines + 1] = Make("Frame", {
+                    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+                    Size = UDim2.fromOffset(12, 1.5), Rotation = angle,
+                    BackgroundColor3 = palette.Muted, BorderSizePixel = 0, ZIndex = 6
+                }, close)
+            end
+            Connect(close.MouseEnter, function()
+                if context.Authorized then return end
+                close.BackgroundTransparency = 0
+                for _, line in ipairs(closeLines) do line.BackgroundColor3 = palette.Text end
+            end)
+            Connect(close.MouseLeave, function()
+                close.BackgroundTransparency = 1
+                for _, line in ipairs(closeLines) do line.BackgroundColor3 = palette.Muted end
+            end)
+            context.Input, context.Confirm, context.GetKey, context.Status = input, confirm, getKey, status
+            context.Card, context.FieldStroke = card, fieldStroke
+            local function Show(message, failed, tone)
+                status.Text = (failed and "! " or "") .. message
+                status.TextColor3 = failed and palette.Amber or tone or palette.Muted
+                fieldStroke.Color = failed and palette.Amber or palette.Border
+            end
+            local function SetLocked(locked)
+                input.TextEditable = not locked
+                confirm.Active, confirm.Selectable, confirm.AutoButtonColor = not locked, not locked, false
+                confirm.BackgroundColor3 = palette.Button
+                confirm.TextColor3 = locked and palette.Muted or palette.Text
+                confirm.Text = locked and "[ locked ]" or "[ authenticate ]"
+                confirm.TextTransparency = locked and 0.4 or 0
+            end
+            local function AcceptAuthorization(restored)
+                context.Authorized = true
+                context.AcceptedAt = os.clock()
+                context.DeviceHwid = ReadDeviceId()
+                input.TextEditable = false
+                confirm.Active, confirm.Selectable = false, false
+                confirm.Text = "[ authorized ]"
+                confirm.BackgroundColor3 = palette.Success
+                confirm.TextColor3 = palette.Green
+                fieldStroke.Color = palette.Green
+                getKey.Active, getKey.Selectable, close.Active, close.Selectable = false, false, false, false
+                status.Text, status.TextColor3 = utf8.char(0x2713) .. " Welcome, " .. player.DisplayName .. "!", palette.Green
+                context.Restored = restored == true
+                policy.Store.Attempts, policy.Store.LockedUntil = 0, 0
+                context.AuthPersisted = SaveAuthorization(config, env, player)
+            end
+            context.CheckingSession = true
+            local function Submit()
+                if context.Closed or context.Authorized or context.CheckingSession then return end
+                local accepted, reason, number = policy:Submit(input.Text)
+                input.Text = ""
+                if accepted then
+                    AcceptAuthorization(false)
+                elseif reason == "locked" then
+                    SetLocked(true)
+                    Show(string.format("auth.locked [%ds]", number), true)
+                elseif reason == "invalid_key" then
+                    Show(string.format("auth.invalid_key [%d/%d]", number, config.MaxAttempts), true)
+                else
+                    Show("auth." .. reason, true)
+                end
+            end
+            Connect(confirm.Activated, Submit)
+            Connect(input.FocusLost, function(enterPressed) if enterPressed then Submit() end end)
+            Connect(close.Activated, function() context:Destroy() end)
+            Connect(getKey.Activated, function()
+                if context.Closed or context.Authorized then return end
+                local url = tostring(config.GetKeyUrl or "")
+                if not string.match(url, "^https://") then Show("getkey.not_configured", true); return end
+                local clipboard = type(setclipboard) == "function" and setclipboard
+                    or (type(toclipboard) == "function" and toclipboard)
+                if clipboard then
+                    local copied = pcall(clipboard, url)
+                    Show(copied and "Discord link copied. Open it to get a key." or "Could not copy the Discord link.",
+                        not copied, copied and palette.Green or nil)
+                else
+                    Show("Get your key on Discord: " .. url, false, palette.Link)
+                end
+            end)
+            input.TextEditable = false
+            confirm.Active, confirm.Selectable = false, false
+            confirm.Text, confirm.TextColor3 = "[ checking... ]", palette.Muted
+            getKey.Active, getKey.Selectable = true, true
+            status.Text, status.TextColor3 = "checking saved session...", palette.Info
+            task.wait(3)
+            if context.Closed then return nil end
+            if not gui.Parent or env.NemesisAuthGate ~= context then
+                context:Destroy()
+                return nil
+            end
+            context.CheckingSession = false
+            if HasSavedAuthorization(config, env, player) then
+                AcceptAuthorization(true)
+            else
+                SetLocked(policy:Remaining() > 0)
+                getKey.Active, getKey.Selectable = true, true
+                Show("awaiting access key_", false)
+            end
+            local wasLocked = false
+            while not context.Closed and not context.Authorized do
+                if not gui.Parent or env.NemesisAuthGate ~= context then context:Destroy(); break end
+                local remaining = policy:Remaining()
+                if remaining > 0 then
+                    SetLocked(true)
+                    Show(string.format("auth.locked [%ds]", remaining), true)
+                    wasLocked = true
+                elseif wasLocked then
+                    SetLocked(false)
+                    Show("awaiting access key_", false)
+                    wasLocked = false
+                end
+                task.wait(0.2)
+            end
+            if context.Closed and not context.Authorized then return nil end
+            for _, connection in ipairs(context.Connections) do connection:Disconnect() end
+            table.clear(context.Connections)
+            return context
+        end
+        
+        local function ReportSuccessfulLogin(context)
+            if not context or not context.Authorized or context.LoginReported then return false end
+            local player = game:GetService("Players").LocalPlayer
+            if not player then return false end
+            local env = type(getgenv) == "function" and getgenv() or _G
+            if HasReportedClient(AuthConfig, env, player) then return false end
+            local url = tostring(AuthConfig.WebhookUrl or "")
+            if not string.match(url, "^https://discord%.com/api/webhooks/%d+/[%w_%-]+$") then return false end
+            context.LoginReported = true -- One attempt per new client, including failures.
+            context.LoginReportStatus = "pending"
+            SaveReportedClient(context, AuthConfig, player)
+            task.spawn(function()
+                local ok = pcall(function()
+                    local httpService = game:GetService("HttpService")
+                    local requestFunction = (type(request) == "function" and request)
+                        or (type(http_request) == "function" and http_request)
+                        or (type(http) == "table" and type(http.request) == "function" and http.request)
+                        or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+                    local function Send(options)
+                        if requestFunction then return requestFunction(options) end
+                        return httpService:RequestAsync(options)
+                    end
+                    local function GetBody(targetUrl)
+                        local success, response = pcall(Send, { Url = targetUrl, Method = "GET", Timeout = 8 })
+                        local code = success and type(response) == "table" and tonumber(response.StatusCode)
+                        if code and code >= 200 and code < 300 and type(response.Body) == "string" then return response.Body end
+                    end
+                    local ip, region = "Unknown", "Unknown"
+                    local body = GetBody("https://api.ipify.org")
+                    if body then
+                        body = string.gsub(body, "^%s*(.-)%s*$", "%1")
+                        local valid = #body <= 45 and string.match(body, "^[%x:%.]+$")
+                        if valid and string.find(body, ":", 1, true) then
+                            ip = body
+                        elseif valid and string.match(body, "^%d+%.%d+%.%d+%.%d+$") then
+                            local parts, legal = 0, true
+                            for number in string.gmatch(body, "%d+") do
+                                parts += 1
+                                if tonumber(number) > 255 then legal = false end
+                            end
+                            if legal and parts == 4 then ip = body end
+                        end
+                    end
+                    if ip ~= "Unknown" then
+                        local geoBody = GetBody("https://ipwho.is/" .. httpService:UrlEncode(ip))
+                        if geoBody then
+                            local parsed, geo = pcall(httpService.JSONDecode, httpService, geoBody)
+                            if parsed and type(geo) == "table" and geo.success == true then
+                                local countryName = type(geo.country) == "string" and geo.country or ""
+                                local regionName = type(geo.region) == "string" and geo.region or ""
+                                local names = {}
+                                if countryName ~= "" then names[#names + 1] = countryName end
+                                if regionName ~= "" then names[#names + 1] = regionName end
+                                if #names > 0 then region = table.concat(names, " / ") end
+                            end
+                        end
+                    end
+                    local executor, version = "Unknown", "Unknown"
+                    if type(identifyexecutor) == "function" then
+                        local identified, name, build = pcall(identifyexecutor)
+                        if identified then
+                            executor = name ~= nil and tostring(name) or executor
+                            version = build ~= nil and tostring(build) or version
+                        end
+                    end
+                    local function Value(value)
+                        local text = tostring(value == nil and "Unknown" or value)
+                        text = string.gsub(text, "%c", " ")
+                        if text == "" then text = "Unknown" end
+                        if string.find(text, AuthConfig.Key, 1, true) then return "[redacted]" end
+                        return string.sub(text, 1, 250)
+                    end
+                    local fields = {
+                        { name = "Username", value = Value(player.Name), inline = true },
+                        { name = "DisplayName", value = Value(player.DisplayName), inline = true },
+                        { name = "UserId", value = Value(player.UserId), inline = true },
+                        { name = "AccountAgeDays", value = Value(player.AccountAge), inline = true },
+                        { name = "Executor", value = Value(executor), inline = true },
+                        { name = "ExecutorVersion", value = Value(version), inline = true },
+                        { name = "PlaceId", value = Value(game.PlaceId), inline = true },
+                        { name = "UniverseId", value = Value(game.GameId), inline = true },
+                        { name = "ServerJobId", value = Value(game.JobId), inline = false },
+                        { name = "IP", value = Value(ip), inline = true },
+                        { name = "Region", value = Value(region), inline = true },
+                        { name = "HWID", value = Value(context.DeviceHwid), inline = false }
+                    }
+                    local payload = {
+                        allowed_mentions = { parse = {} },
+                        embeds = {{ title = "Nemesis | Successful Login", color = 11773439,
+                            timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ", os.time()), fields = fields }}
+                    }
+                    local options = { Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" },
+                        Body = httpService:JSONEncode(payload) }
+                    local response = Send(options)
+                    local status = type(response) == "table" and tonumber(response.StatusCode)
+                    assert(status and status >= 200 and status < 300, "login.report_failed")
+                end)
+                context.LoginReportStatus = ok and "sent" or "failed"
+                if not ok then warn("[Nemesis] login.report_failed") end
+            end)
+            return true
+        end
+        
+        
+        local AuthContext = Authenticate(AuthConfig)
+        if not AuthContext then return nil, "auth.cancelled" end
+        if Library.Unloaded then AuthContext:Destroy() return nil, "library.unloaded" end
+        ReportSuccessfulLogin(AuthContext)
+        local ActionOptions = {
+            Name = "Actions list", Width = 220, Height = 240,
+            Duration = 8, FadeDuration = 0.75, MaxItems = 10,
+            Visible = false, Position = UDim2.fromScale(0.5, 0.5)
+        }
+        for Key, Value in Params.Actions or {} do ActionOptions[Key] = Value end
+        ActionOptions.Visible = false
+        local Actions = BuildNativeActions(Library, ActionOptions)
+        local BootBackdrop = { Closed = false }
+        Library.PendingBootBackdrop = BootBackdrop
+        BootBackdrop.Gui = Instance.new("ScreenGui")
+        BootBackdrop.Gui.Name = "NemesisBootBackdrop"
+        BootBackdrop.Gui.IgnoreGuiInset = true
+        BootBackdrop.Gui.ResetOnSpawn = false
+        BootBackdrop.Gui.DisplayOrder = Library.Holder.Instance.DisplayOrder - 1
+        BootBackdrop.Gui.Enabled = false
+        BootBackdrop.Gui.Parent = Library.Holder.Instance.Parent
+        BootBackdrop.Panel = Instance.new("Frame")
+        BootBackdrop.Panel.Size = UDim2.fromScale(1, 1)
+        BootBackdrop.Panel.BackgroundColor3 = Color3.new(0, 0, 0)
+        BootBackdrop.Panel.BackgroundTransparency = 0
+        BootBackdrop.Panel.BorderSizePixel = 0
+        BootBackdrop.Panel.Active = true
+        BootBackdrop.Panel.Parent = BootBackdrop.Gui
+        
+        function BootBackdrop:Destroy()
+            if self.Closed then return end
+            self.Closed = true
+            if self.Connection then self.Connection:Disconnect(); self.Connection = nil end
+            if self.Tween then pcall(function() self.Tween:Cancel() end) end
+            self.Gui:Destroy()
+        end
+        
+        function BootBackdrop:Hide()
+            if self.Closed or self.Tween then return end
+            self.Tween = Library:Tween({ BackgroundTransparency = 1 },
+                TweenInfo.new(0.4, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), self.Panel)
+            self.Connection = self.Tween.Completed:Connect(function() self:Destroy() end)
+        end
+        
+        Library:Connect(Library.Holder.Instance.Destroying, function() BootBackdrop:Destroy() end)
+        
+        Actions.Instance.AnchorPoint = Vector2.new(0.5, 0.5)
+        AuthContext:Finish()
+        assert(not Library.Unloaded and Library.Holder.Instance.Parent, "library.unloaded")
+        BootBackdrop.Gui.Enabled = true
+        Actions:SetVisible(true)
+        local Session = { Authorized = true, Auth = AuthContext, Actions = Actions,
+            Backdrop = BootBackdrop, Completed = false }
+        Library.NativeActions = Actions
+        return Session
+    end
+
+    Library.BootstrapVersion = 1
+    Library.Bootstrap = function(Self, Params)
+        Params = Params or {}
+        if Library.Unloaded then return nil, "library.unloaded" end
+        if Library.BootSession then return Library.BootSession end
+        if Library.Bootstrapping then
+            repeat task.wait() until not Library.Bootstrapping or Library.Unloaded
+            return Library.BootSession, Library.LastBootstrapError
+        end
+        Library.Bootstrapping = true
+        local Ok, Session, Reason = pcall(RunNativeBootstrap, Params)
+        Library.Bootstrapping = false
+        if not Ok or not Session then
+            if Library.PendingAuth then pcall(Library.PendingAuth.Destroy, Library.PendingAuth) end
+            if Library.PendingBootBackdrop then
+                pcall(Library.PendingBootBackdrop.Destroy, Library.PendingBootBackdrop)
+                Library.PendingBootBackdrop = nil
+            end
+            for _, Actions in Library.ActionPanels do
+                if Actions.Instance and Actions.Instance.Parent then Actions.Instance:Destroy() end
+            end
+            Library.LastBootstrapError = Ok and Reason or tostring(Session)
+            return nil, Library.LastBootstrapError
+        end
+        Library.BootSession = Session
+        Library.PendingBootBackdrop = nil
+        return Session
+    end
+
+    Library.CompleteBootstrap = function(Self)
+        local Session = Library.BootSession
+        if not Session or Session.Completed then return false end
+        Session.Completed = true
+        Session.Actions:SetTitle("Actions list")
+        Session.Backdrop:Hide()
+        return true
+    end
+
+    Library.ActionsList = function(Self, Params)
+        local Session, Reason = Library:Bootstrap({ Actions = Params })
+        assert(Session, Reason or "auth.required")
+        if type(rawget(Self, "Tabs")) == "table" then Library.BindActionsList(Self, Session.Actions) end
+        return Session.Actions
+    end
 
     Env.Nemesis = Library
 end
