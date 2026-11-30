@@ -2784,7 +2784,7 @@ local Library = { } do
         local ContentH = H - ContentY - Inset
         local RootW = W
         local RootH = H
-        local ColW = math.floor((SubW - ColumnGap) / 2)
+        local ColW = math.min(340, math.floor((SubW - ColumnGap) / 2))
         local Col2X = ColW + ColumnGap
         local MaxSubW = SubW
 
@@ -5680,8 +5680,8 @@ local Library = { } do
         return setmetatable(Slider, Library)
     end
 
-    local function MakeFieldRow(Section, Name, SearchName)
-        local Row = Section:AddRow(38, SearchName or Name)
+    local function MakeFieldRow(Section, Name, SearchName, Flat)
+        local Row = Section:AddRow(Flat and 34 or 38, SearchName or Name)
         local Items = { Row = Row }
 
         Items.Label = MakeText({
@@ -5700,10 +5700,10 @@ local Library = { } do
             Parent = Row.Instance,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, math.floor(Section.Width * 0.55), 0.5, 0),
-            Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * 0.55) - 15, 24),
-            Color = "Element",
-            Round = 5,
-            Stroke = "Border", StrokeTransparency = 0.55,
+            Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * 0.55) - 15, Flat and 20 or 24),
+            Color = "Element", Alpha = Flat and 0.85 or 0,
+            Round = 2,
+            Stroke = "Border", StrokeTransparency = Flat and 1 or 0.55,
             Clip = true,
             Z = 5
         })
@@ -5777,7 +5777,7 @@ local Library = { } do
             Dropdown.Value = { }
         end
 
-        local Items = MakeFieldRow(Section, Dropdown.Name)
+        local Items = MakeFieldRow(Section, Dropdown.Name, nil, true)
 
         Items.Selected = MakeText({
             Parent = Items.Box.Instance,
@@ -5924,7 +5924,7 @@ local Library = { } do
     -- Compact actions. ButtonRow groups buttons horizontally and wraps when needed.
     Library.ButtonRow = function(Self, Params)
         Params = Params or { }
-        local Row, Data = Self:AddRow(38, Params.Name or "Actions")
+        local Row, Data = Self:AddRow(32, Params.Name or "Actions")
         local Group = {
             ButtonGroup = true, Section = Self, Row = Row, Data = Data,
             Buttons = { }, Gap = math.clamp(tonumber(Params.Gap) or 8, 4, 24),
@@ -5933,18 +5933,18 @@ local Library = { } do
 
         function Group:Reflow()
             local Available = math.max(1, self.Width - 30)
-            local X, Y = 0, 6
+            local X, Y = 0, 5
             local Names = { }
             for _, Button in self.Buttons do
-                local TextW = math.ceil(MeasureText(Button.Name, 14, 2000, UiFont).X)
-                local Width = math.clamp(Button.RequestedWidth or (TextW + 24 + Button.StatusWidth), math.min(64, Available), Available)
-                if X > 0 and X + Width > Available then X = 0; Y += 26 + self.Gap end
+                local TextW = math.ceil(MeasureText(Button.Name, 13, 2000, UiFont).X)
+                local Width = math.clamp(Button.RequestedWidth or (TextW + 36 + Button.StatusWidth), math.min(54, Available), Available)
+                if X > 0 and X + Width > Available then X = 0; Y += 22 + self.Gap end
                 Button.Items.Frame.Instance.Position = UDim2.fromOffset(15 + X, Y)
-                Button.Items.Frame.Instance.Size = UDim2.fromOffset(Width, 26)
+                Button.Items.Frame.Instance.Size = UDim2.fromOffset(Width, 22)
                 X += Width + self.Gap
                 table.insert(Names, Button.Name)
             end
-            local Height = Y + 26 + 6
+            local Height = Y + 22 + 5
             self.Row.Instance.Size = UDim2.fromOffset(self.Width, Height)
             if self.Data then
                 local Delta = Height - self.Data.Height
@@ -5981,15 +5981,18 @@ local Library = { } do
         }
         local Items = { Row = Group.Row }
         Items.Frame = MakeFrame({
-            Parent = Group.Row.Instance, Size = UDim2.fromOffset(64, 26),
-            Color = "Element", Round = 4,
-            Stroke = "Border", StrokeTransparency = 0.7, Clip = true, Z = 5
+            Parent = Group.Row.Instance, Size = UDim2.fromOffset(64, 22), Z = 5
         })
-        Items.Sweep = MakeSweep(Items.Frame.Instance, 6)
+        Items.Box = MakeFrame({
+            Parent = Items.Frame.Instance,
+            Anchor = Vector2.new(0, 0.5), Pos = UDim2.new(0, 0, 0.5, 0),
+            Size = UDim2.fromOffset(18, 18), Color = "Element", Round = 3,
+            Stroke = "Border", StrokeTransparency = 0.5, Z = 6
+        })
         Items.Label = MakeText({
-            Parent = Items.Frame.Instance, Text = Button.Name, TextSize = 14,
-            Pos = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0),
-            Color = "Text", Align = Enum.TextXAlignment.Center, Truncate = true, Z = 7
+            Parent = Items.Frame.Instance, Text = Button.Name, TextSize = 13,
+            Pos = UDim2.fromOffset(26, 0), Size = UDim2.new(1, -28, 1, 0),
+            Color = "Text", Align = Enum.TextXAlignment.Left, Truncate = true, Z = 7
         })
         Items.Hit = MakeButton({ Parent = Items.Frame.Instance, Z = 8 })
         Button.Items = Items
@@ -5997,14 +6000,18 @@ local Library = { } do
             Config = NormalizeStatus(Config, false)
             local Badge = BuildStatusIcon(Items.Frame.Instance, -10 - self.StatusWidth, Config, self, false)
             self.StatusWidth += 28
-            Items.Label.Instance.Size = UDim2.new(1, -20 - self.StatusWidth, 1, 0)
+            Items.Label.Instance.Size = UDim2.new(1, -28 - self.StatusWidth, 1, 0)
             table.insert(self.StatusIcons, Badge)
             Group:Reflow()
             return Badge
         end
-        HoverSwap(Items.Frame)
+        -- The square is an action, not a toggle: no fill or sweep on activation.
+        Items.Hit:OnHover(function()
+            Items.Box.Stroke:Tween({ Color = Library.Theme.Accent })
+        end, function()
+            Items.Box.Stroke:Tween({ Color = Library.Theme.Border })
+        end)
         function Button:Press()
-            PlaySweep(Items.Sweep.Instance)
             return Library:SafeCall(Button.Callback)
         end
         function Button:SetText(Text)
