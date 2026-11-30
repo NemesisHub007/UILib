@@ -986,7 +986,7 @@ local Library = { } do
         return false
     end
 
-    Library.MakeDraggable = function(Self, Handle, Instant)
+    Library.MakeDraggable = function(Self, Handle, Instant, Surfaces)
         local Gui = Self.Instance
         Handle = Handle or Gui
         Handle.Active = true
@@ -1018,7 +1018,9 @@ local Library = { } do
 
         local function Set(Position)
             local Scale = Library:GetScreenScale()
-            local DragDelta = (Position - DragStart) / Scale
+            local PixelDelta = Position - DragStart
+            if PixelDelta.Magnitude < 2 then return end
+            local DragDelta = PixelDelta / Scale
             local NewX = StartPosition.X + DragDelta.X
             local NewY = StartPosition.Y + DragDelta.Y
 
@@ -1038,7 +1040,7 @@ local Library = { } do
             end
         end
 
-        Library:Connect(PerFrame and UserInputService.InputBegan or Handle.InputBegan, function(Input)
+        local function BeginDrag(Input)
             local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
             local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
 
@@ -1046,7 +1048,9 @@ local Library = { } do
             if IsOverAnyPopup() then return end
             if Dragging then return end
             if PerFrame then
-                local Point = Vector2.new(Input.Position.X, Input.Position.Y) - Vector2.new(0, GuiInset)
+                -- IgnoreGuiInset is true: absolute GUI bounds and mouse position use screen pixels.
+                local Pointer = IsClick and UserInputService:GetMouseLocation() or Input.Position
+                local Point = Vector2.new(Pointer.X, Pointer.Y)
                 if not IsVisibleAt(Gui, Point) then return end
                 -- Buttons, text inputs and scrollbars retain their own gestures.
                 for _, Child in Gui:GetDescendants() do
@@ -1085,14 +1089,26 @@ local Library = { } do
                     InputChanged = nil
                 end
             end)
-        end)
+        end
+
+        Library:Connect(Handle.InputBegan, BeginDrag)
+        if PerFrame then
+            Library:Connect(UserInputService.InputBegan, BeginDrag)
+            for _, Surface in Surfaces or { } do
+                Surface.Active = true
+                Library:Connect(Surface.InputBegan, BeginDrag)
+            end
+        end
 
         Library:Connect(UserInputService.InputChanged, function(Input)
             local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
             local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
 
-            if not PerFrame and (IsMove or IsTouch) and Dragging then
-                Set(Vector2.new(Input.Position.X, Input.Position.Y))
+            if not PerFrame and Dragging and ActiveInput then
+                local MouseDrag = ActiveInput.UserInputType == Enum.UserInputType.MouseButton1
+                if not ((MouseDrag and IsMove) or (not MouseDrag and Input == ActiveInput)) then return end
+                local Pointer = MouseDrag and UserInputService:GetMouseLocation() or ActiveInput.Position
+                Set(Vector2.new(Pointer.X, Pointer.Y))
             end
         end)
 
@@ -3667,7 +3683,10 @@ local Library = { } do
             return Library.Theme.Text
         end })
 
-        Items.Root:MakeDraggable(Items.Root.Instance, "Render")
+        Items.Root:MakeDraggable(Items.Root.Instance, "Render", {
+            Items.Main.Instance, Items.TopBar.Instance, Items.Brand.Instance,
+            Items.Rail.Instance, Items.Content.Instance
+        })
 
         table.insert(Library.Windows, Window)
         Library:UpdateInputCapture()
