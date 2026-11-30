@@ -7385,7 +7385,7 @@ local Library = { } do
         })
         Body.Instance.Active = false
         local Empty = MakeText({
-            Parent = Root.Instance, Text = "No binds assigned", Color = "DimText",
+            Parent = Root.Instance, Text = "No active binds", Color = "DimText",
             Pos = UDim2.fromOffset(10, HeaderHeight + 4),
             Size = UDim2.new(1, -20, 0, 30), TextSize = 12,
             Align = Enum.TextXAlignment.Center, Z = 67
@@ -7481,7 +7481,7 @@ local Library = { } do
                 if Owner then Enabled = Owner.Value end
                 local Key = rawget(Source, "Key")
                 local Assigned = Key ~= nil and Key ~= Enum.KeyCode.Unknown and Key ~= "None" and Key ~= ""
-                if Source.ShowInList and Source.SourceInstance.Parent and Assigned then
+                if Source.ShowInList and Source.SourceInstance.Parent and Assigned and Enabled == true then
                     Count += 1
                     if Enabled then EnabledCount += 1 end
                     Active[Source] = true
