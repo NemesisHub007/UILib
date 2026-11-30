@@ -420,6 +420,11 @@ local Library = { } do
     Library.SetFlags = { }
     Library.Connections = { }
     Library.Threads = { }
+    Library.RenderBindings = { }
+    Library.LifecycleVersion = 1
+    Library.CleanupTasks = { }
+    Library.ActiveTweens = setmetatable({}, { __mode = "k" })
+    Library.ExternalInstances = setmetatable({}, { __mode = "k" })
     Library.ThemingStuff = { }
     Library.ThemeMap = { }
     Library.AccentGradients = { }
@@ -448,6 +453,7 @@ local Library = { } do
     }
 
     Library.Create = function(Self, Class, Properties)
+        assert(not Library.Unloaded, "library.unloaded")
         local Inst = Instance.new(Class)
         local Data = {
             Class = Class,
@@ -531,6 +537,21 @@ local Library = { } do
     end
 
     Library.Connect = function(Self, Signal, Callback)
+        if Library.Unloaded then return nil end
+        local OriginalCallback = Callback
+        Callback = function(...)
+            if Library.Unloaded then return end
+            local Thread = coroutine.running()
+            local AlreadyOwned = Library.Threads[Thread]
+            Library.Threads[Thread] = true
+            local Results = table.pack(pcall(OriginalCallback, ...))
+            if not AlreadyOwned then Library.Threads[Thread] = nil end
+            if not Results[1] then
+                if not Library.Unloaded then error(Results[2], 0) end
+                return
+            end
+            return table.unpack(Results, 2, Results.n)
+        end
         local Connection
 
         if type(Signal) == "string" and Self.Instance then
@@ -565,13 +586,33 @@ local Library = { } do
         return Connection
     end
 
-    Library.Thread = function(Self, Function)
-        local NewThread = task.spawn(Function)
-        table.insert(Library.Threads, NewThread)
-        return NewThread
+    local function ScheduleOwned(Mode, Seconds, Function, ...)
+        if Library.Unloaded then return nil end
+        assert(type(Function) == "function", "Expected a task callback")
+        local Thread
+        Thread = coroutine.create(function(...)
+            if not Library.Unloaded then
+                local Ok, Failure = pcall(Function, ...)
+                if not Ok and not Library.Unloaded then
+                    Library.LastThreadError = tostring(Failure)
+                    warn("[Nemesis] task: " .. tostring(Failure))
+                end
+            end
+            Library.Threads[Thread] = nil
+        end)
+        Library.Threads[Thread] = true
+        if Mode == "delay" then task.delay(Seconds, Thread, ...)
+        elseif Mode == "defer" then task.defer(Thread, ...)
+        else task.spawn(Thread, ...) end
+        return Thread
     end
 
+    Library.Thread = function(Self, Function, ...) return ScheduleOwned("spawn", 0, Function, ...) end
+    Library.Defer = function(Self, Function, ...) return ScheduleOwned("defer", 0, Function, ...) end
+    Library.Delay = function(Self, Seconds, Function, ...) return ScheduleOwned("delay", Seconds, Function, ...) end
+
     Library.SafeCall = function(Self, Function, ...)
+        if Library.Unloaded then return false, "library.unloaded" end
         if type(Function) ~= "function" then return end
 
         local Success, Result = pcall(Function, ...)
@@ -590,6 +631,7 @@ local Library = { } do
     end
 
     Library.Tween = function(Self, Properties, Info, RawItem)
+        if Library.Unloaded then return nil end
         local Object = RawItem or Self.Instance
 
         Info = Info or TweenInfo.new(
@@ -599,7 +641,10 @@ local Library = { } do
         )
 
         local NewTween = TweenService:Create(Object, Info, Properties)
-        NewTween:Play()
+        if not Library.Unloaded then
+            Library.ActiveTweens[NewTween] = true
+            NewTween:Play()
+        else NewTween:Cancel() end
 
         return NewTween
     end
@@ -779,7 +824,7 @@ local Library = { } do
             Library:Fade(Property, Visibility, Child)
         end)
 
-        task.delay(Library.Animation.Time + 0.03, function()
+        Library:Delay(Library.Animation.Time + 0.03, function()
             if Library.FadeTokens[Root] == Token then
                 Root.Visible = Visibility
                 RestoreResting(Children)
@@ -986,7 +1031,7 @@ local Library = { } do
 
             if InputChanged then return end
 
-            InputChanged = Input.Changed:Connect(function()
+            InputChanged = Library:Connect(Input.Changed, function()
                 if Input.UserInputState == Enum.UserInputState.End then
                     Dragging = false
                     InputChanged:Disconnect()
@@ -1005,50 +1050,100 @@ local Library = { } do
         end)
     end
 
+    Library.OnUnload = function(Self, Callback)
+        assert(type(Callback) == "function", "OnUnload expects a function")
+        if Library.Unloaded then
+            local Ok, Failure = pcall(Callback)
+            if not Ok then Library.LastCleanupError = tostring(Failure) end
+        else
+            table.insert(Library.CleanupTasks, Callback)
+        end
+        return Callback
+    end
+
+    Library.MountGui = function(Self, Gui)
+        if Library.Unloaded then return false end
+        local Ok, Failure = pcall(function()
+            ProtectGui(Gui)
+            Gui.Parent = SafeGuiParent
+            Library.ExternalInstances[Gui] = true
+        end)
+        return Ok, Failure
+    end
+
+    Library.BindRenderStep = function(Self, Name, Priority, Callback)
+        if Library.Unloaded then return false end
+        RunService:BindToRenderStep(Name, Priority, function(...)
+            if not Library.Unloaded then return Callback(...) end
+        end)
+        Library.RenderBindings[Name] = true
+        return true
+    end
+
+    Library.UnbindRenderStep = function(Self, Name)
+        RunService:UnbindFromRenderStep(Name)
+        Library.RenderBindings[Name] = nil
+    end
+
     Library.Unload = function(Self)
+        if Library.Unloaded then return Library.UnloadReport end
         Library.Unloaded = true
-        if Library.PendingAuth then pcall(Library.PendingAuth.Destroy, Library.PendingAuth) end
-        if Library.PendingBootBackdrop then
-            pcall(Library.PendingBootBackdrop.Destroy, Library.PendingBootBackdrop)
+        local Report = { Errors = {}, Completed = false }
+        Library.UnloadReport = Report
+        local function Clean(Name, Callback)
+            local Ok, Failure = pcall(Callback)
+            if not Ok then table.insert(Report.Errors, { Name = Name, Error = tostring(Failure) }) end
         end
-        if Library.BootSession and Library.BootSession.Backdrop then
-            pcall(Library.BootSession.Backdrop.Destroy, Library.BootSession.Backdrop)
-        end
-        if Library.ReleaseInputCapture then Library:ReleaseInputCapture() end
-        if Library.SaveAutoSettings then pcall(Library.SaveAutoSettings, Library) end
-        local CancelCapture = rawget(Library, "CancelKeyCapture")
-        if CancelCapture then CancelCapture(Library) end
-        for _, Connection in Library.Connections do
-            pcall(function()
-                Connection:Disconnect()
-            end)
-        end
-
-        for _, Thread in Library.Threads do
-            pcall(task.cancel, Thread)
-        end
-
-        for _, Root in { Library.Holder, Library.PopupHolder, Library.UnusedHolder } do
-            if Root and Root.Instance then
-                pcall(function()
-                    Root.Instance:Destroy()
-                end)
+        -- Event callbacks can yield too, including a save started on Heartbeat.
+        local Current = coroutine.running()
+        for Thread in Library.Threads do
+            if Thread ~= Current and coroutine.status(Thread) ~= "dead" then
+                Clean("thread", function() task.cancel(Thread) end)
             end
         end
-
-        table.clear(Library.Connections)
-        table.clear(Library.Threads)
-        table.clear(Library.OpenFrames)
-        table.clear(Library.TouchButtons)
-        table.clear(Library.TouchShields)
-        table.clear(Library.Windows)
-        table.clear(Library.ActionPanels)
-        table.clear(Library.KeybindSources)
-        table.clear(Library.KeybindPanels)
-
-        if Env.Nemesis == Library then
-            Env.Nemesis = nil
+        if Library.AutoSave then Library.AutoSave.Busy = false end
+        if Library.SaveAutoSettings then Clean("autosave", function() Library:SaveAutoSettings(true) end) end
+        if Library.PendingAuth then Clean("auth", function() Library.PendingAuth:Destroy() end) end
+        if Library.PendingBootBackdrop then Clean("pending-backdrop", function() Library.PendingBootBackdrop:Destroy() end) end
+        if Library.BootSession and Library.BootSession.Backdrop then
+            Clean("boot-backdrop", function() Library.BootSession.Backdrop:Destroy() end)
         end
+        if Library.ReleaseInputCapture then Clean("input", function() Library:ReleaseInputCapture() end) end
+        if Library.CancelKeyCapture then Clean("key-capture", function() Library:CancelKeyCapture() end) end
+        -- Game cleanup owns its hooks/connections and runs before shared resources vanish.
+        for Index = #Library.CleanupTasks, 1, -1 do
+            Clean("callback-" .. Index, Library.CleanupTasks[Index])
+        end
+        for _, Connection in Library.Connections do
+            Clean("connection", function() Connection:Disconnect() end)
+        end
+        for Name in Library.RenderBindings do
+            Clean("render-binding", function() Library:UnbindRenderStep(Name) end)
+        end
+        for Tween in Library.ActiveTweens do Clean("tween", function() Tween:Cancel() end) end
+        for Object in Library.ExternalInstances do Clean("external-instance", function() Object:Destroy() end) end
+        for _, Root in { Library.Holder, Library.PopupHolder, Library.UnusedHolder } do
+            if Root and Root.Instance then Clean("gui", function() Root.Instance:Destroy() end) end
+        end
+        for _, Name in { "Connections", "Threads", "CleanupTasks", "ActiveTweens", "ExternalInstances", "RenderBindings",
+            "OpenFrames", "TouchButtons", "TouchShields", "Windows", "ActionPanels", "KeybindSources",
+            "KeybindPanels", "SetFlags", "Flags", "Searchables", "ThemingStuff", "ThemeMap",
+            "AccentGradients", "AccentShadows", "Notifs", "AutoSaveVisualFlags", "AutoSaveControlSnapshots",
+            "RestingValues", "Baselines", "FadeTokens", "Preloaded", "ExperienceInfo" } do
+            local Store = rawget(Library, Name)
+            if type(Store) == "table" then table.clear(Store) end
+        end
+        Library.PendingAuth, Library.PendingBootBackdrop, Library.BootSession, Library.NativeActions = nil, nil, nil, nil
+        Library.Bootstrapping = false
+        Library.ExperienceLabel, Library.ExperienceNameLoading = nil, false
+        if Library.AutoSave then
+            Library.AutoSave.Applied, Library.AutoSave.Seen = {}, {}
+            Library.AutoSave.Decode = nil
+        end
+        if Env.Nemesis == Library then Env.Nemesis = nil end
+        Report.Completed = true
+        if #Report.Errors > 0 then warn("[Nemesis] Unload finished with " .. #Report.Errors .. " cleanup error(s)") end
+        return Report
     end
 
     Library.Holder = Library:Create("ScreenGui", {
@@ -1101,7 +1196,7 @@ local Library = { } do
         Guard.Generation = (Guard.Generation or 0) + 1
         local Generation = Guard.Generation
         pcall(function() ContextActionService:UnbindAction(Guard.Action) end)
-        pcall(function() RunService:UnbindFromRenderStep(Guard.Render) end)
+        pcall(function() Library:UnbindRenderStep(Guard.Render) end)
         if self.InputShield then self.InputShield.Instance.Visible = false end
         local Focused = UserInputService:GetFocusedTextBox()
         if Focused and (Focused:IsDescendantOf(self.Holder.Instance)
@@ -1123,7 +1218,7 @@ local Library = { } do
             end)
         end
         Guard.Camera, Guard.CameraState, Guard.Mouse = nil, nil, nil
-        task.defer(function()
+        Library:Defer(function()
             if not Guard.Active and Guard.Generation == Generation then
                 UserInputService.MouseBehavior = Enum.MouseBehavior.Default
             end
@@ -1204,7 +1299,7 @@ local Library = { } do
         end
         MaintainInputOwnership()
         local RenderOk, RenderError = pcall(function()
-            RunService:BindToRenderStep(Guard.Render, Enum.RenderPriority.Last.Value, MaintainInputOwnership)
+            Library:BindRenderStep(Guard.Render, Enum.RenderPriority.Last.Value, MaintainInputOwnership)
         end)
         if not RenderOk then Guard.LastError = tostring(RenderError) end
     end
@@ -1218,7 +1313,7 @@ local Library = { } do
             BorderSizePixel = 0
         })
 
-        task.defer(function()
+        Library:Defer(function()
             if Probe.Instance and Probe.Instance.Parent then
                 GuiInset = -Probe.Instance.AbsolutePosition.Y
                 Probe.Instance:Destroy()
@@ -1463,7 +1558,7 @@ local Library = { } do
 
         if Shown then return end
 
-        task.delay(0.28, function()
+        Library:Delay(0.28, function()
             if Library.DimCount > 0 then return end
 
             for _, Dim in Library.Dims do
@@ -1630,7 +1725,7 @@ local Library = { } do
 
             if Watcher then return end
 
-            Watcher = Input.Changed:Connect(function()
+            Watcher = Library:Connect(Input.Changed, function()
                 if Input.UserInputState ~= Enum.UserInputState.End then return end
 
                 Active = false
@@ -2342,7 +2437,7 @@ local Library = { } do
 
                 if Watcher then return end
 
-                Watcher = Input.Changed:Connect(function()
+                Watcher = Library:Connect(Input.Changed, function()
                     if Input.UserInputState == Enum.UserInputState.End then
                         if Grabbing == Mode then Grabbing = nil end
                         Watcher:Disconnect()
@@ -2452,7 +2547,7 @@ local Library = { } do
             -- Suppress this same input in other listeners for the current dispatch.
             Library:CancelKeyCapture()
             Library.BlockedInput = Input
-            task.defer(function()
+            Library:Defer(function()
                 if Library.BlockedInput == Input then Library.BlockedInput = nil end
             end)
             if Input.KeyCode == Enum.KeyCode.Escape then return end
@@ -2645,7 +2740,7 @@ local Library = { } do
             Library:Tween({ Position = Lift }, Fade, Items.Frame.Instance)
             Items.Frame:FadeDescendants(false)
 
-            task.delay(0.3, function()
+            Library:Delay(0.3, function()
                 local Index = table.find(Library.Notifs, Notif)
                 if Index then table.remove(Library.Notifs, Index) end
 
@@ -2659,7 +2754,7 @@ local Library = { } do
         local Countdown = TweenInfo.new(Duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
         Library:Tween({ Size = UDim2.new(0, 0, 1, 0) }, Countdown, Items.BarFill.Instance)
 
-        task.delay(Duration, Dismiss)
+        Library:Delay(Duration, Dismiss)
     end
 
     Library.Window = function(Self, Params)
@@ -3426,7 +3521,7 @@ local Library = { } do
         UnloadHit:Connect("MouseButton1Down", function()
             Window:SetOpen(false)
 
-            task.delay(Library.Animation.Time + 0.12, function()
+            Library:Delay(Library.Animation.Time + 0.12, function()
                 Library:Unload()
             end)
         end)
@@ -3567,6 +3662,7 @@ local Library = { } do
         end
 
         function Window:SetOpen(Bool)
+            if Library.Unloaded then return end
             Window.IsOpen = Bool
             if Bool then Library:CompleteBootstrap() end
             Library:UpdateInputCapture()
@@ -3690,7 +3786,7 @@ local Library = { } do
             Library:Tween({ Position = Base }, Rise, Items.Root.Instance)
         end
 
-        task.defer(function()
+        Library:Defer(function()
             if Params.Visible ~= false and Window.IsOpen then
                 Library:CompleteBootstrap()
                 Window:PlayIntro()
@@ -3780,6 +3876,7 @@ local Library = { } do
     end
 
     Library.SetControlFlag = function(Self, Flag, Value)
+        if Library.Unloaded then return end
         Library.Flags[Flag] = Value
         local Snapshots = Library.AutoSaveControlSnapshots or {}
         Library.AutoSaveControlSnapshots = Snapshots
@@ -4671,7 +4768,7 @@ local Library = { } do
             Items.Circle.Instance.Position = StartPos
             Toggle.GrowTween = Library:Tween({ Size = UDim2.fromOffset(InnerW, 18) }, Grow, Items.Circle.Instance)
 
-            task.delay(0.08, function()
+            Library:Delay(0.08, function()
                 if Toggle.Token ~= Token then return end
 
                 Items.Circle.Instance.AnchorPoint = EndAnchor
@@ -4679,7 +4776,7 @@ local Library = { } do
                 Toggle.SnapTween = Library:Tween({ Size = Small }, Snap, Items.Circle.Instance)
             end)
 
-            task.delay(0.3, function()
+            Library:Delay(0.3, function()
                 if Toggle.Token ~= Token then return end
                 if Items.Circle.Instance.Size == Small then return end
 
@@ -5071,7 +5168,7 @@ local Library = { } do
 
                 if Bool then return end
 
-                task.delay(0.24, function()
+                Library:Delay(0.24, function()
                     if not DimShown then ChildDim.Instance.Visible = false end
                 end)
             end
@@ -5503,7 +5600,7 @@ local Library = { } do
             BackgroundTransparency = 0.15
         }, In, Sweep)
 
-        task.delay(0.17, function()
+        Library:Delay(0.17, function()
             Library:Tween({
                 Size = UDim2.new(0, 0, 1, 0),
                 BackgroundTransparency = 1
@@ -6695,7 +6792,7 @@ local Library = { } do
                     Icon = "trash-2"
                 })
 
-                task.delay(0.3, function()
+                Library:Delay(0.3, function()
                     Slot.Instance:Destroy()
 
                     local NewHeight = #Config.Rows * 52
@@ -6826,7 +6923,7 @@ local Library = { } do
             end
 
             for Index, Block in Blocks do
-                task.delay((Index - 1) * BlockStep, function()
+                Library:Delay((Index - 1) * BlockStep, function()
                     Block.Frame.Instance.Visible = true
 
                     if Config.IntroToken ~= Token then
@@ -6853,7 +6950,7 @@ local Library = { } do
             for Index, Block in Blocks do
                 local Away = Block.Home + UDim2.fromOffset(-BlockSlide, 0)
 
-                task.delay((Index - 1) * BlockStep, function()
+                Library:Delay((Index - 1) * BlockStep, function()
                     if Config.IntroToken ~= Token then return end
 
                     Block.Frame:FadeDescendants(false)
@@ -7621,11 +7718,8 @@ local Library = { } do
         local TimeStat = Stat(os.date("%I:%M %p"))
 
         Library:Thread(function()
-            local Ok, Info = pcall(function()
-                return MarketplaceService:GetProductInfo(game.PlaceId)
-            end)
-
-            GameStat.Instance.Text = (Ok and Info and Info.Name) or "Unknown"
+            local Title = Library:GetExperienceName(GameStat.Instance)
+            if not Library.Unloaded then GameStat.Instance.Text = Title end
         end)
 
         local Frames = 0
@@ -7887,7 +7981,8 @@ local Library = { } do
             Scope = Auto.Scope, Config = Config, UI = UI }
     end
 
-    function Library:SaveAutoSettings()
+    function Library:SaveAutoSettings(AllowUnload)
+        if Library.Unloaded and not AllowUnload then return false end
         local Auto = self.AutoSave
         if not Auto.Ready or Auto.Blocked or Auto.Busy then return false end
         Auto.Busy = true
@@ -8062,70 +8157,62 @@ local Library = { } do
         end
     end)
 
-    -- Services observe the HTTP client's outbound connection, which can be a proxy.
-    -- Never present conflicting responses as a verified client/browser address.
-    local function ResolveLoginNetwork(GetBody, Service)
-        local function Address(Value)
-            if type(Value) ~= "string" then return nil end
+    -- Name belongs to this client's current place/job, not to a catalog asset.
+    -- The same localized value feeds the visible watermark and login report.
+    Library.GetExperienceName = function(Self, TextLabel)
+        if Library.Unloaded then return "Unknown" end
+        local function Name(Value)
+            if type(Value) ~= "string" or not string.find(Value, "%S") then return nil end
             Value = string.gsub(Value, "^%s*(.-)%s*$", "%1")
-            if #Value > 45 then return nil end
-            if string.find(Value, ":", 1, true) then
-                return string.match(Value, "^[%x:%.]+$") and string.lower(Value) or nil
-            end
-            if not string.match(Value, "^%d+%.%d+%.%d+%.%d+$") then return nil end
-            local Count = 0
-            for Part in string.gmatch(Value, "%d+") do
-                Count += 1
-                if tonumber(Part) > 255 or (#Part > 1 and string.sub(Part, 1, 1) == "0") then return nil end
-            end
-            return Count == 4 and Value or nil
+            if string.match(string.lower(Value), "^https?://") or Value == "..." or Value == "Unknown" then return nil end
+            return Value
         end
-        local function Json(Url)
-            local Body = GetBody(Url)
-            if type(Body) ~= "string" or #Body > 65536 then return nil end
-            local Ok, Result = pcall(Service.JSONDecode, Service, Body)
-            return Ok and type(Result) == "table" and Result or nil
+        while Library.ExperienceNameLoading and not Library.Unloaded do task.wait() end
+        if Library.Unloaded then return "Unknown" end
+        local Info = Library.ExperienceInfo
+        if not Info or Info.PlaceId ~= game.PlaceId or Info.JobId ~= game.JobId then
+            Library.ExperienceNameLoading = true
+            local Ok, PlaceName = pcall(function()
+                local Pages = game:GetService("AssetService"):GetGamePlacesAsync()
+                for _ = 1, 32 do
+                    if Library.Unloaded then return nil end
+                    for _, Place in Pages:GetCurrentPage() do
+                        if tonumber(Place.PlaceId) == game.PlaceId then return Name(Place.Name) end
+                    end
+                    if Pages.IsFinished then break end
+                    Pages:AdvanceToNextPageAsync()
+                end
+            end)
+            Library.ExperienceNameLoading = false
+            if Library.Unloaded then return "Unknown" end
+            local RawName = Ok and PlaceName or nil
+            -- A non-default DataModel name is also local client context.
+            if not RawName and game.Name ~= "Game" and game.Name ~= "DataModel" then RawName = Name(game.Name) end
+            Info = { PlaceId = game.PlaceId, JobId = game.JobId, RawName = RawName or "Unknown" }
+            Library.ExperienceInfo = Info
         end
-        local Primary = Json("https://api.ipify.org?format=json")
-        local Geo = Json("https://ipwho.is/")
-        local First = Primary and Address(Primary.ip)
-        local Second = Geo and Geo.success == true and Address(Geo.ip)
-        local Result = { IP = "Unknown", Region = "Unknown", Source = "Unavailable",
-            Status = "Unable to resolve HTTP outbound address" }
-        local DifferentRoutes = First and Second and First ~= Second
-        Result.IP = First or Second or "Unknown"
-        if Result.IP == "Unknown" then return Result end
-        if DifferentRoutes then
-            Result.Source = "ipify / HTTP egress"
-            Result.Status = "HTTP routes differ; ipify selected; browser IP unverified"
-            -- Region must belong to the selected address, not the other proxy exit.
-            local SelectedGeo = Json("https://ipwho.is/" .. First)
-            if SelectedGeo and SelectedGeo.success == true and Address(SelectedGeo.ip) == First then
-                Geo, Second = SelectedGeo, First
-            else
-                Geo, Second = nil, nil
-            end
-        else
-            Result.Source = First and Second and "ipify + ipwho.is / HTTP egress"
-                or First and "ipify / HTTP egress" or "ipwho.is / HTTP egress"
-            Result.Status = First and Second and "Sources agree; browser/proxy route may differ"
-                or "Single source; browser IP is not verified"
+        local Context = TextLabel or Library.ExperienceLabel
+        if not Context then
+            Context = Library:Create("TextLabel", {
+                Parent = Library.UnusedHolder.Instance, Name = "ExperienceName",
+                Text = Info.RawName, AutoLocalize = true, Visible = false
+            }).Instance
+            Library.ExperienceLabel = Context
         end
-        if Second == Result.IP then
-            local Names = {}
-            if type(Geo.country) == "string" and Geo.country ~= "" then table.insert(Names, Geo.country) end
-            if type(Geo.region) == "string" and Geo.region ~= "" then table.insert(Names, Geo.region) end
-            if #Names > 0 then Result.Region = table.concat(Names, " / ") end
+        Context.AutoLocalize, Context.Text = true, Info.RawName
+        local Locale = LocalPlayer.LocaleId
+        if Info.Locale ~= Locale or not Info.LocalizedName then
+            local Ok, Localized = pcall(function()
+                local Translator = game:GetService("LocalizationService"):GetTranslatorForPlayerAsync(LocalPlayer)
+                if Library.Unloaded then return nil end
+                return Translator:Translate(Context, Info.RawName)
+            end)
+            if Library.Unloaded then return "Unknown" end
+            Info.LocalizedName, Info.Locale = Ok and Name(Localized) or Info.RawName, Locale
         end
+        local Result = Info.LocalizedName or Name(Context.ContentText) or Info.RawName
+        if TextLabel then TextLabel.Text = Result end
         return Result
-    end
-
-    local function ResolveExperienceName()
-        local Ok, Info = pcall(function() return MarketplaceService:GetProductInfo(game.PlaceId) end)
-        if Ok and type(Info) == "table" and type(Info.Name) == "string" and string.find(Info.Name, "%S") then
-            return Info.Name
-        end
-        return "Unknown"
     end
 
     local function RunNativeBootstrap(Params)
@@ -8627,7 +8714,7 @@ local Library = { } do
             context.LoginReported = true -- One attempt per new client, including failures.
             context.LoginReportStatus = "pending"
             SaveReportedClient(context, AuthConfig, player)
-            task.spawn(function()
+            Library:Thread(function()
                 local ok = pcall(function()
                     local httpService = game:GetService("HttpService")
                     local requestFunction = (type(request) == "function" and request)
@@ -8638,18 +8725,8 @@ local Library = { } do
                         if requestFunction then return requestFunction(options) end
                         return httpService:RequestAsync(options)
                     end
-                    local function GetBody(targetUrl)
-                        local Separator = string.find(targetUrl, "?", 1, true) and "&" or "?"
-                        local FreshUrl = targetUrl .. Separator .. "_nemesis=" .. GenerateSafeName()
-                        local success, response = pcall(Send, { Url = FreshUrl, Method = "GET", Timeout = 8,
-                            Headers = { ["Cache-Control"] = "no-cache, no-store", Pragma = "no-cache" } })
-                        local code = success and type(response) == "table" and tonumber(response.StatusCode)
-                        if code and code >= 200 and code < 300 and type(response.Body) == "string" then return response.Body end
-                    end
-                    local Network = ResolveLoginNetwork(GetBody, httpService)
-                    context.NetworkInfo = Network
-                    local ip, region = Network.IP, Network.Region
-                    local ExperienceName = ResolveExperienceName()
+                    local ExperienceName = Library:GetExperienceName()
+                    if Library.Unloaded then return end
                     local executor, version = "Unknown", "Unknown"
                     if type(identifyexecutor) == "function" then
                         local identified, name, build = pcall(identifyexecutor)
@@ -8674,10 +8751,6 @@ local Library = { } do
                         { name = "ExecutorVersion", value = Value(version), inline = true },
                         { name = "Game", value = Value(ExperienceName), inline = true },
                         { name = "ServerJobId", value = Value(game.JobId), inline = false },
-                        { name = "IP", value = Value(ip), inline = true },
-                        { name = "IP source", value = Value(Network.Source), inline = false },
-                        { name = "IP status", value = Value(Network.Status), inline = false },
-                        { name = "Region", value = Value(region), inline = true },
                         { name = "HWID", value = Value(context.DeviceHwid), inline = false }
                     }
                     local payload = {
@@ -8739,7 +8812,7 @@ local Library = { } do
             if self.Closed or self.Tween then return end
             self.Tween = Library:Tween({ BackgroundTransparency = 1 },
                 TweenInfo.new(0.4, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), self.Panel)
-            self.Connection = self.Tween.Completed:Connect(function() self:Destroy() end)
+            self.Connection = Library:Connect(self.Tween.Completed, function() self:Destroy() end)
         end
         
         Library:Connect(Library.Holder.Instance.Destroying, function() BootBackdrop:Destroy() end)
