@@ -7429,7 +7429,7 @@ local Library = { } do
 
         local function SetRowState(Row, Enabled, Force)
             Row.Enabled = Enabled == true
-            Row.Name:ChangeItemTheme({ TextColor3 = "Text" })
+            Row.Name:ChangeItemTheme({ TextColor3 = "DimText" })
             Row.Key:ChangeItemTheme({ TextColor3 = "DimText" })
             Row.Badge:ChangeItemTheme({ BackgroundColor3 = "Element" })
             SetRest(Row.Slot.Instance, "BackgroundTransparency", 1)
@@ -7673,7 +7673,11 @@ local Library = { } do
             local Scale = Library:GetScreenScale()
             local function Snap(Value) return math.floor(Value * Scale + 0.5) / Scale end
             local TimerWidth, TextGap = Snap(32), Snap(4)
-            local TextInset = TimerWidth + TextGap
+            local RepeatWidth = Row.Count > 0 and Snap(math.max(24, #tostring(Row.Count) * 7 + 10)) or 0
+            local TextInset = TimerWidth + TextGap + (RepeatWidth > 0 and RepeatWidth + TextGap or 0)
+            Row.Repeat.Instance.Visible = Row.Count > 0
+            Row.Repeat.Instance.Text = Row.Count > 0 and "x" .. tostring(Row.Count) or ""
+            Row.Repeat.Instance.Position = UDim2.new(1, -TimerWidth - TextGap, 0, 0)
             Label.Size = UDim2.new(1, -TextInset, 0, Label.Size.Y.Offset)
             Row.Timer.Instance.AnchorPoint = Vector2.new(1, 0)
             Row.Timer.Instance.Position = UDim2.new(1, 0, 0, 0)
@@ -7691,6 +7695,7 @@ local Library = { } do
             TextHeight = Snap(TextHeight)
             Label.Size = UDim2.new(1, -TextInset, 0, TextHeight)
             Row.Timer.Instance.Size = UDim2.fromOffset(TimerWidth, TextHeight)
+            Row.Repeat.Instance.Size = UDim2.fromOffset(RepeatWidth, TextHeight)
             local TargetHeight = Snap(TextHeight + 2)
             if Row.Height ~= TargetHeight then
                 Row.Height = TargetHeight
@@ -7710,7 +7715,7 @@ local Library = { } do
 
             -- Keep the full slot height while the text dissolves in place.
             -- Parent HUD fades must also keep outgoing text invisible.
-            for _, Text in { Row.Label, Row.Timer } do
+            for _, Text in { Row.Label, Row.Timer, Row.Repeat } do
                 Library:StampResting(Text.Instance, "TextTransparency", 1)
                 Text:Tween({ TextTransparency = 1 }, FadeInfo)
             end
@@ -7719,7 +7724,7 @@ local Library = { } do
         local function DestroyRow(Index, Row)
             Row.Slot:CancelFade()
             Row.Slot.Instance:Destroy()
-            for _, Text in { Row.Label, Row.Timer } do
+            for _, Text in { Row.Label, Row.Timer, Row.Repeat } do
                 local ThemeData = Library.ThemeMap[Text.Instance]
                 Library.ThemeMap[Text.Instance] = nil
                 local ThemeIndex = table.find(Library.ThemingStuff, ThemeData)
@@ -7750,8 +7755,10 @@ local Library = { } do
                     and Row.LogName == Name and Row.Status == Status then
                     Row.Count += 1
                     Row.Expires = Now + 8
-                    Row.Label.Instance.Text = Row.Prefix .. Name .. " x" .. tostring(Row.Count)
+                    Row.Label.Instance.Text = Row.Prefix .. Name
                     Row.Timer.Instance.Text = "8s"
+                    Row.MeasuredText = nil
+                    FitRow(Row)
                     return Row
                 end
             end
@@ -7806,10 +7813,21 @@ local Library = { } do
             Timer.Instance.TextYAlignment = Enum.TextYAlignment.Top
             SetRest(Timer.Instance, "TextTransparency", 0)
 
+            local Repeat = MakeText({
+                Parent = Slot.Instance, Text = "", TextSize = 13, Color = "DimText",
+                Anchor = Vector2.new(1, 0), Size = UDim2.fromOffset(0, RowHeight - 2),
+                Align = Enum.TextXAlignment.Right, Z = 68
+            })
+            Repeat.Instance.Active = false
+            Repeat.Instance.TextYAlignment = Enum.TextYAlignment.Top
+            Repeat.Instance.Visible = false
+            SetRest(Repeat.Instance, "TextTransparency", 0)
+
             local Row = {
                 Slot = Slot,
                 Label = Label,
                 Timer = Timer,
+                Repeat = Repeat,
                 LogName = Name,
                 Status = Status,
                 Prefix = Prefix,
@@ -7824,6 +7842,7 @@ local Library = { } do
             else
                 Label.Instance.TextTransparency = 1
                 Timer.Instance.TextTransparency = 1
+                Repeat.Instance.TextTransparency = 1
             end
             Slot:Tween({ Size = UDim2.new(1, 0, 0, RowHeight) })
 
