@@ -3936,8 +3936,8 @@ local Library = { } do
             local SelectedName = Tab.Current and Tab.Current.Name or Tab.Name
             Text ..= Separator .. Colored(SelectedName, SelectedColor)
             local Page = Tab.Current and Tab.Current.CurrentPage
-            if Page and Page ~= Tab.Current then
-                Text ..= Separator .. Colored(Page.Name, SelectedColor)
+            if Page then
+                Text ..= Separator .. Colored(Page.PageName or Page.Name, SelectedColor)
             end
             Items.SideTitle.Instance.Text = Tab.Name
             Items.SideTitle:ChangeItemTheme({ TextColor3 = function() return NavigationTitleColor(Window.Current) end })
@@ -4476,6 +4476,7 @@ local Library = { } do
             })
         end
         local PageName = ParentSub and SubTab.Name or (Params.PageName or "Main")
+        SubTab.PageName = PageName
         local PageWidth = math.clamp(math.ceil(MeasureText(PageName, 14, 400, UiFont).X) + 32, 64, 220)
         Items.PageButton = MakeFrame({
             Parent = RootSub.Items.PageTabs.Instance,
@@ -4705,7 +4706,7 @@ local Library = { } do
                 Parent = Frame.Instance,
                 Pos = UDim2.fromOffset(15, Height - 1),
                 Size = UDim2.fromOffset(Section.Width - 30, 1),
-                Color = "Line", Alpha = 0.4, Z = 4
+                Color = "Border", Alpha = 0.5, Z = 4
             })
 
             local Data = {
@@ -4796,11 +4797,21 @@ local Library = { } do
 
         Toggle.Items = Items
 
-        local Pad = 2
-        local InnerW = 34 - Pad * 2
-        local LeftPos = UDim2.new(0, Pad, 0.5, 0)
-        local RightPos = UDim2.new(1, -Pad, 0.5, 0)
-        local Small = UDim2.fromOffset(16, 16)
+        local Pad, InnerW, KnobSize, LeftPos, RightPos, Small
+        local function RefreshGeometry()
+            -- Snap to physical pixels so both margins match at fractional UI scales.
+            local Scale = Library:GetScreenScale()
+            local function Snap(Value) return math.floor(Value * Scale + 0.5) / Scale end
+            Pad = Snap(2)
+            local BoxW, BoxH = Snap(34), Snap(20)
+            KnobSize = BoxH - Pad * 2
+            InnerW = BoxW - Pad * 2
+            LeftPos = UDim2.new(0, Pad, 0, Pad)
+            RightPos = UDim2.new(1, -Pad, 0, Pad)
+            Small = UDim2.fromOffset(KnobSize, KnobSize)
+            Items.Box.Instance.Size = UDim2.fromOffset(BoxW, BoxH)
+        end
+        RefreshGeometry()
 
         function Toggle.SetVisual(State, Instant)
             State = State and true or false
@@ -4830,9 +4841,9 @@ local Library = { } do
             local CircleColor = Library.Theme[CircleKey]
             local LabelColor = State and "Text" or "DimText"
 
-            local StartAnchor = State and Vector2.new(0, 0.5) or Vector2.new(1, 0.5)
+            local StartAnchor = State and Vector2.new(0, 0) or Vector2.new(1, 0)
             local StartPos = State and LeftPos or RightPos
-            local EndAnchor = State and Vector2.new(1, 0.5) or Vector2.new(0, 0.5)
+            local EndAnchor = State and Vector2.new(1, 0) or Vector2.new(0, 0)
             local EndPos = State and RightPos or LeftPos
 
             Items.Box:ChangeItemTheme({ BackgroundColor3 = BoxColor })
@@ -4859,7 +4870,7 @@ local Library = { } do
 
             Items.Circle.Instance.AnchorPoint = StartAnchor
             Items.Circle.Instance.Position = StartPos
-            Toggle.GrowTween = Library:Tween({ Size = UDim2.fromOffset(InnerW, 18) }, Grow, Items.Circle.Instance)
+            Toggle.GrowTween = Library:Tween({ Size = UDim2.fromOffset(InnerW, KnobSize) }, Grow, Items.Circle.Instance)
 
             Library:Delay(0.08, function()
                 if Toggle.Token ~= Token then return end
@@ -4878,6 +4889,12 @@ local Library = { } do
                 Items.Circle.Instance.Size = Small
             end)
         end
+
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), function()
+            RefreshGeometry()
+            Toggle.Visual = nil
+            Toggle.SetVisual(Toggle.Value, true)
+        end)
 
         function Toggle:Set(Bool)
             Toggle.Value = Bool and true or false
