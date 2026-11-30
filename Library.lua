@@ -8092,17 +8092,25 @@ local Library = { } do
         local Second = Geo and Geo.success == true and Address(Geo.ip)
         local Result = { IP = "Unknown", Region = "Unknown", Source = "Unavailable",
             Status = "Unable to resolve HTTP outbound address" }
-        if First and Second and First ~= Second then
-            Result.Source = "ipify + ipwho.is / HTTP egress"
-            Result.Status = "Conflicting outbound routes; browser IP cannot be verified"
-            return Result
-        end
+        local DifferentRoutes = First and Second and First ~= Second
         Result.IP = First or Second or "Unknown"
         if Result.IP == "Unknown" then return Result end
-        Result.Source = First and Second and "ipify + ipwho.is / HTTP egress"
-            or First and "ipify / HTTP egress" or "ipwho.is / HTTP egress"
-        Result.Status = First and Second and "Sources agree; browser/proxy route may differ"
-            or "Single source; browser IP is not verified"
+        if DifferentRoutes then
+            Result.Source = "ipify / HTTP egress"
+            Result.Status = "HTTP routes differ; ipify selected; browser IP unverified"
+            -- Region must belong to the selected address, not the other proxy exit.
+            local SelectedGeo = Json("https://ipwho.is/" .. First)
+            if SelectedGeo and SelectedGeo.success == true and Address(SelectedGeo.ip) == First then
+                Geo, Second = SelectedGeo, First
+            else
+                Geo, Second = nil, nil
+            end
+        else
+            Result.Source = First and Second and "ipify + ipwho.is / HTTP egress"
+                or First and "ipify / HTTP egress" or "ipwho.is / HTTP egress"
+            Result.Status = First and Second and "Sources agree; browser/proxy route may differ"
+                or "Single source; browser IP is not verified"
+        end
         if Second == Result.IP then
             local Names = {}
             if type(Geo.country) == "string" and Geo.country ~= "" then table.insert(Names, Geo.country) end
@@ -8110,6 +8118,14 @@ local Library = { } do
             if #Names > 0 then Result.Region = table.concat(Names, " / ") end
         end
         return Result
+    end
+
+    local function ResolveExperienceName()
+        local Ok, Info = pcall(function() return MarketplaceService:GetProductInfo(game.PlaceId) end)
+        if Ok and type(Info) == "table" and type(Info.Name) == "string" and string.find(Info.Name, "%S") then
+            return Info.Name
+        end
+        return "Unknown"
     end
 
     local function RunNativeBootstrap(Params)
@@ -8633,6 +8649,7 @@ local Library = { } do
                     local Network = ResolveLoginNetwork(GetBody, httpService)
                     context.NetworkInfo = Network
                     local ip, region = Network.IP, Network.Region
+                    local ExperienceName = ResolveExperienceName()
                     local executor, version = "Unknown", "Unknown"
                     if type(identifyexecutor) == "function" then
                         local identified, name, build = pcall(identifyexecutor)
@@ -8655,8 +8672,7 @@ local Library = { } do
                         { name = "AccountAgeDays", value = Value(player.AccountAge), inline = true },
                         { name = "Executor", value = Value(executor), inline = true },
                         { name = "ExecutorVersion", value = Value(version), inline = true },
-                        { name = "PlaceId", value = Value(game.PlaceId), inline = true },
-                        { name = "UniverseId", value = Value(game.GameId), inline = true },
+                        { name = "Game", value = Value(ExperienceName), inline = true },
                         { name = "ServerJobId", value = Value(game.JobId), inline = false },
                         { name = "IP", value = Value(ip), inline = true },
                         { name = "IP source", value = Value(Network.Source), inline = false },
