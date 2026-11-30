@@ -49,6 +49,7 @@ local Library = { } do
     local UserInputService = cloneref(game:GetService("UserInputService"))
     local RunService = cloneref(game:GetService("RunService"))
     local TweenService = cloneref(game:GetService("TweenService"))
+    local ContextActionService = cloneref(game:GetService("ContextActionService"))
     local HttpService = cloneref(game:GetService("HttpService"))
     local GuiService = cloneref(game:GetService("GuiService"))
     local TextService = cloneref(game:GetService("TextService"))
@@ -1003,6 +1004,7 @@ local Library = { } do
     end
 
     Library.Unload = function(Self)
+        if Library.ReleaseInputCapture then Library:ReleaseInputCapture() end
         if Library.SaveAutoSettings then pcall(Library.SaveAutoSettings, Library) end
         local CancelCapture = rawget(Library, "CancelKeyCapture")
         if CancelCapture then CancelCapture(Library) end
@@ -1059,6 +1061,129 @@ local Library = { } do
         Enabled = false,
         ResetOnSpawn = false
     })
+
+    -- Modal input ownership uses public engine APIs; it does not hide UIS events.
+    Library.InputGuard = {
+        Active = false,
+        Action = GenerateSafeName(),
+        Render = GenerateSafeName()
+    }
+
+    Library.InputShield = Library:Create("TextButton", {
+        Parent = Library.Holder.Instance,
+        Size = UDim2.fromScale(1, 1),
+        Position = UDim2.fromOffset(0, 0),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Text = "",
+        AutoButtonColor = false,
+        Active = true,
+        Modal = true,
+        Visible = false,
+        ZIndex = 0
+    })
+
+    function Library:ReleaseInputCapture()
+        local Guard = self.InputGuard
+        if not Guard then return end
+        Guard.Active = false
+        pcall(function() ContextActionService:UnbindAction(Guard.Action) end)
+        pcall(function() RunService:UnbindFromRenderStep(Guard.Render) end)
+        if self.InputShield then self.InputShield.Instance.Visible = false end
+        local Focused = UserInputService:GetFocusedTextBox()
+        if Focused and (Focused:IsDescendantOf(self.Holder.Instance)
+            or Focused:IsDescendantOf(self.PopupHolder.Instance)) then
+            pcall(function() Focused:ReleaseFocus(false) end)
+        end
+        if Guard.Camera then
+            local Camera, Saved = Guard.Camera, Guard.CameraState
+            pcall(function()
+                Camera.CameraType = Saved.Type
+                Camera.CameraSubject = Saved.Subject
+            end)
+        end
+        if Guard.Mouse then
+            pcall(function()
+                UserInputService.MouseBehavior = Guard.Mouse.Behavior
+                UserInputService.MouseIconEnabled = Guard.Mouse.Icon
+            end)
+        end
+        Guard.Camera, Guard.CameraState, Guard.Mouse = nil, nil, nil
+    end
+
+    function Library:UpdateInputCapture()
+        local Guard = self.InputGuard
+        local Open = false
+        for _, Window in self.Windows do
+            if Window.IsOpen then Open = true break end
+        end
+        if Open == Guard.Active then return end
+        if not Open then self:ReleaseInputCapture() return end
+
+        Guard.Active = true
+        self.InputShield.Instance.Visible = true
+        Guard.Mouse = {
+            Behavior = UserInputService.MouseBehavior,
+            Icon = UserInputService.MouseIconEnabled
+        }
+        local function Sink()
+            return Guard.Active and Enum.ContextActionResult.Sink or Enum.ContextActionResult.Pass
+        end
+        local Ok, Failure = pcall(function()
+            ContextActionService:BindActionAtPriority(
+                Guard.Action, Sink, false, Enum.ContextActionPriority.High.Value + 10000,
+                Enum.UserInputType.Keyboard,
+                Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseButton2,
+                Enum.UserInputType.MouseButton3, Enum.UserInputType.MouseWheel,
+                Enum.UserInputType.MouseMovement, Enum.UserInputType.Touch,
+                Enum.UserInputType.Gamepad1, Enum.UserInputType.Gamepad2,
+                Enum.UserInputType.Gamepad3, Enum.UserInputType.Gamepad4,
+                Enum.UserInputType.Gamepad5, Enum.UserInputType.Gamepad6,
+                Enum.UserInputType.Gamepad7, Enum.UserInputType.Gamepad8
+            )
+        end)
+        Guard.LastError = not Ok and tostring(Failure) or nil
+
+        local function LockCamera()
+            if not Guard.Active then return end
+            local Camera = Workspace.CurrentCamera
+            if Camera ~= Guard.Camera then
+                -- A game may replace CurrentCamera while its menu is open.
+                if Guard.Camera then
+                    local Previous, Saved = Guard.Camera, Guard.CameraState
+                    pcall(function()
+                        Previous.CameraType = Saved.Type
+                        Previous.CameraSubject = Saved.Subject
+                    end)
+                end
+                Guard.Camera = Camera
+                Guard.CameraState = Camera and {
+                    Type = Camera.CameraType, Subject = Camera.CameraSubject,
+                    CFrame = Camera.CFrame, Focus = Camera.Focus,
+                    FieldOfView = Camera.FieldOfView
+                } or nil
+            end
+            if Camera then
+                Camera.CameraType = Enum.CameraType.Scriptable
+                Camera.CFrame = Guard.CameraState.CFrame
+                Camera.Focus = Guard.CameraState.Focus
+                Camera.FieldOfView = Guard.CameraState.FieldOfView
+            end
+            UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+            UserInputService.MouseIconEnabled = true
+            local Character = LocalPlayer.Character
+            local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+            if Humanoid then
+                Humanoid:Move(Vector3.zero, true)
+                Humanoid.Jump = false
+            end
+        end
+        LockCamera()
+        local RenderOk, RenderError = pcall(function()
+            RunService:BindToRenderStep(Guard.Render, Enum.RenderPriority.Last.Value, LockCamera)
+        end)
+        if not RenderOk then Guard.LastError = tostring(RenderError) end
+    end
 
     do
         local Probe = Library:Create("Frame", {
@@ -3251,6 +3376,7 @@ local Library = { } do
         Items.Root:MakeDraggable(Items.Brand.Instance)
 
         table.insert(Library.Windows, Window)
+        Library:UpdateInputCapture()
 
         function Window:Center()
             local CScale = Library:GetScreenScale()
@@ -3297,6 +3423,7 @@ local Library = { } do
 
         function Window:SetOpen(Bool)
             Window.IsOpen = Bool
+            Library:UpdateInputCapture()
 
             if not Bool then
                 Library:CloseAllPopups()
@@ -4623,7 +4750,7 @@ local Library = { } do
             end)
 
             Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-                if Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
+                if Library.InputGuard.Active or Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
                 if Processed and (Keybind.RespectProcessed or Input.UserInputType ~= Enum.UserInputType.Keyboard) then return end
                 if UserInputService:GetFocusedTextBox() then return end
                 if not KeyMatches(Input, Keybind.Key) then return end
@@ -5645,7 +5772,7 @@ local Library = { } do
         end)
 
         Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-            if Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
+            if Library.InputGuard.Active or Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
                 if Processed and (Keybind.RespectProcessed or Input.UserInputType ~= Enum.UserInputType.Keyboard) then return end
                 if UserInputService:GetFocusedTextBox() then return end
             if not KeyMatches(Input, Keybind.Key) then return end
