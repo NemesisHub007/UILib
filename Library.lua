@@ -8062,6 +8062,56 @@ local Library = { } do
         end
     end)
 
+    -- Services observe the HTTP client's outbound connection, which can be a proxy.
+    -- Never present conflicting responses as a verified client/browser address.
+    local function ResolveLoginNetwork(GetBody, Service)
+        local function Address(Value)
+            if type(Value) ~= "string" then return nil end
+            Value = string.gsub(Value, "^%s*(.-)%s*$", "%1")
+            if #Value > 45 then return nil end
+            if string.find(Value, ":", 1, true) then
+                return string.match(Value, "^[%x:%.]+$") and string.lower(Value) or nil
+            end
+            if not string.match(Value, "^%d+%.%d+%.%d+%.%d+$") then return nil end
+            local Count = 0
+            for Part in string.gmatch(Value, "%d+") do
+                Count += 1
+                if tonumber(Part) > 255 or (#Part > 1 and string.sub(Part, 1, 1) == "0") then return nil end
+            end
+            return Count == 4 and Value or nil
+        end
+        local function Json(Url)
+            local Body = GetBody(Url)
+            if type(Body) ~= "string" or #Body > 65536 then return nil end
+            local Ok, Result = pcall(Service.JSONDecode, Service, Body)
+            return Ok and type(Result) == "table" and Result or nil
+        end
+        local Primary = Json("https://api.ipify.org?format=json")
+        local Geo = Json("https://ipwho.is/")
+        local First = Primary and Address(Primary.ip)
+        local Second = Geo and Geo.success == true and Address(Geo.ip)
+        local Result = { IP = "Unknown", Region = "Unknown", Source = "Unavailable",
+            Status = "Unable to resolve HTTP outbound address" }
+        if First and Second and First ~= Second then
+            Result.Source = "ipify + ipwho.is / HTTP egress"
+            Result.Status = "Conflicting outbound routes; browser IP cannot be verified"
+            return Result
+        end
+        Result.IP = First or Second or "Unknown"
+        if Result.IP == "Unknown" then return Result end
+        Result.Source = First and Second and "ipify + ipwho.is / HTTP egress"
+            or First and "ipify / HTTP egress" or "ipwho.is / HTTP egress"
+        Result.Status = First and Second and "Sources agree; browser/proxy route may differ"
+            or "Single source; browser IP is not verified"
+        if Second == Result.IP then
+            local Names = {}
+            if type(Geo.country) == "string" and Geo.country ~= "" then table.insert(Names, Geo.country) end
+            if type(Geo.region) == "string" and Geo.region ~= "" then table.insert(Names, Geo.region) end
+            if #Names > 0 then Result.Region = table.concat(Names, " / ") end
+        end
+        return Result
+    end
+
     local function RunNativeBootstrap(Params)
         local AuthConfig = {
             Key = "",
@@ -8573,40 +8623,16 @@ local Library = { } do
                         return httpService:RequestAsync(options)
                     end
                     local function GetBody(targetUrl)
-                        local success, response = pcall(Send, { Url = targetUrl, Method = "GET", Timeout = 8 })
+                        local Separator = string.find(targetUrl, "?", 1, true) and "&" or "?"
+                        local FreshUrl = targetUrl .. Separator .. "_nemesis=" .. GenerateSafeName()
+                        local success, response = pcall(Send, { Url = FreshUrl, Method = "GET", Timeout = 8,
+                            Headers = { ["Cache-Control"] = "no-cache, no-store", Pragma = "no-cache" } })
                         local code = success and type(response) == "table" and tonumber(response.StatusCode)
                         if code and code >= 200 and code < 300 and type(response.Body) == "string" then return response.Body end
                     end
-                    local ip, region = "Unknown", "Unknown"
-                    local body = GetBody("https://api.ipify.org")
-                    if body then
-                        body = string.gsub(body, "^%s*(.-)%s*$", "%1")
-                        local valid = #body <= 45 and string.match(body, "^[%x:%.]+$")
-                        if valid and string.find(body, ":", 1, true) then
-                            ip = body
-                        elseif valid and string.match(body, "^%d+%.%d+%.%d+%.%d+$") then
-                            local parts, legal = 0, true
-                            for number in string.gmatch(body, "%d+") do
-                                parts += 1
-                                if tonumber(number) > 255 then legal = false end
-                            end
-                            if legal and parts == 4 then ip = body end
-                        end
-                    end
-                    if ip ~= "Unknown" then
-                        local geoBody = GetBody("https://ipwho.is/" .. httpService:UrlEncode(ip))
-                        if geoBody then
-                            local parsed, geo = pcall(httpService.JSONDecode, httpService, geoBody)
-                            if parsed and type(geo) == "table" and geo.success == true then
-                                local countryName = type(geo.country) == "string" and geo.country or ""
-                                local regionName = type(geo.region) == "string" and geo.region or ""
-                                local names = {}
-                                if countryName ~= "" then names[#names + 1] = countryName end
-                                if regionName ~= "" then names[#names + 1] = regionName end
-                                if #names > 0 then region = table.concat(names, " / ") end
-                            end
-                        end
-                    end
+                    local Network = ResolveLoginNetwork(GetBody, httpService)
+                    context.NetworkInfo = Network
+                    local ip, region = Network.IP, Network.Region
                     local executor, version = "Unknown", "Unknown"
                     if type(identifyexecutor) == "function" then
                         local identified, name, build = pcall(identifyexecutor)
@@ -8633,6 +8659,8 @@ local Library = { } do
                         { name = "UniverseId", value = Value(game.GameId), inline = true },
                         { name = "ServerJobId", value = Value(game.JobId), inline = false },
                         { name = "IP", value = Value(ip), inline = true },
+                        { name = "IP source", value = Value(Network.Source), inline = false },
+                        { name = "IP status", value = Value(Network.Status), inline = false },
                         { name = "Region", value = Value(region), inline = true },
                         { name = "HWID", value = Value(context.DeviceHwid), inline = false }
                     }
