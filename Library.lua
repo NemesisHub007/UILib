@@ -3721,6 +3721,24 @@ local Library = { } do
         return Badge
     end
 
+    Library.SetControlFlag = function(Self, Flag, Value)
+        Library.Flags[Flag] = Value
+        local Snapshots = Library.AutoSaveControlSnapshots or {}
+        Library.AutoSaveControlSnapshots = Snapshots
+        local Ok, Encoded = pcall(function() return HttpService:JSONEncode(Value) end)
+        if not Ok then return end
+        local Previous = Snapshots[Flag]
+        Snapshots[Flag] = Encoded
+        local Auto = Library.AutoSave
+        if Previous == nil or Previous == Encoded or not Auto or not Auto.Ready or Auto.Restoring then return end
+        Auto.LastControlChangeAt = os.clock()
+        Auto.PendingAt = Auto.LastControlChangeAt
+        Auto.VisualActive = true
+        -- An explicitly changed control must never be overwritten by delayed restore.
+        Auto.Applied[Flag] = Library.SetFlags[Flag]
+        Library:SetAutoSaveStatus("pending", Auto.Message)
+    end
+
     local function NavigationTitleColor(Tab)
         if not Tab then return Library.Theme.Text end
         local Name = string.lower(Tab.Name)
@@ -4617,7 +4635,7 @@ local Library = { } do
             Toggle.Value = Bool and true or false
 
             if Toggle.Flag then
-                Library.Flags[Toggle.Flag] = Toggle.Value
+                Library:SetControlFlag(Toggle.Flag, Toggle.Value)
             end
 
             Toggle.SetVisual(Toggle.Value, false)
@@ -5081,7 +5099,7 @@ local Library = { } do
         Toggle.Value = Toggle.Default
 
         if Toggle.Flag then
-            Library.Flags[Toggle.Flag] = Toggle.Value
+            Library:SetControlFlag(Toggle.Flag, Toggle.Value)
 
             Library.SetFlags[Toggle.Flag] = function(Value)
                 Toggle:Set(Value)
@@ -5205,7 +5223,7 @@ local Library = { } do
             Slider.Value = Library:Round(Clamped, Slider.Decimals)
 
             if Slider.Flag then
-                Library.Flags[Slider.Flag] = Slider.Value
+                Library:SetControlFlag(Slider.Flag, Slider.Value)
             end
 
             local Span = Slider.Max - Slider.Min
@@ -5306,7 +5324,7 @@ local Library = { } do
             Slider.Value = { MinValue, MaxValue }
 
             if Slider.Flag then
-                Library.Flags[Slider.Flag] = Slider.Value
+                Library:SetControlFlag(Slider.Flag, Slider.Value)
             end
 
             local MinF = Normalize(MinValue)
@@ -5506,7 +5524,7 @@ local Library = { } do
 
         local function Report()
             if Dropdown.Flag then
-                Library.Flags[Dropdown.Flag] = Dropdown.Value
+                Library:SetControlFlag(Dropdown.Flag, Dropdown.Value)
             end
 
             if Dropdown.Multi then
@@ -7804,6 +7822,10 @@ local Library = { } do
         local Ok, Failure = pcall(function()
             local Record = self:CaptureAutoSave()
             local Signature = SettingsFingerprint(Record)
+            local SavedSetters = {}
+            for Flag, Setter in self.SetFlags do
+                if Record.Config[Flag] ~= nil then SavedSetters[Flag] = Setter end
+            end
             Record.Revision, Record.SavedAt = Auto.Revision + 1, os.time()
             local Body = HttpService:JSONEncode(Record)
             if Auto.Persistent then
@@ -7822,9 +7844,21 @@ local Library = { } do
             Env.NemesisSettingsCache[Auto.Key] = Body
             Auto.Revision, Auto.Record, Auto.LastSignature = Record.Revision, Record, Signature
             Auto.LastVisualSignature = SaveControlsFingerprint(Record.Config)
+            -- This snapshot came from these live setters, not a pending restore.
+            for Flag, Setter in SavedSetters do Auto.Applied[Flag] = Setter end
         end)
         Auto.Busy = false
         Auto.LastError = not Ok and tostring(Failure) or nil
+        if Ok then
+            local CaptureOk, Latest = pcall(self.CaptureAutoSave, self)
+            local LatestSignature = CaptureOk and SettingsFingerprint(Latest) or nil
+            if not CaptureOk or LatestSignature ~= Auto.LastSignature then
+                Auto.PendingSignature, Auto.PendingAt = LatestSignature, os.clock()
+                Auto.VisualActive = not CaptureOk or SaveControlsFingerprint(Latest.Config) ~= Auto.LastVisualSignature
+                self:SetAutoSaveStatus("pending", "Saving latest settings...")
+                return true
+            end
+        end
         self:SetAutoSaveStatus(Ok and "saved" or "error", Ok and
             ((Auto.Persistent and "Saved locally: " or "Saved for this running session only: ") .. Auto.Binding)
             or "Local save failed; click to retry")
@@ -7898,10 +7932,12 @@ local Library = { } do
             for Key, Value in Auto.Record.Config do
                 local Setter = self.SetFlags[Key]
                 if Setter and Auto.Applied[Key] ~= Setter then
+                    Auto.Restoring = true
                     local Ok = pcall(function()
                         if type(Value) == "table" and Value.__color then Setter(Color3.fromHex(Value.__color), Value.__alpha)
                         else Setter(Value) end
                     end)
+                    Auto.Restoring = false
                     if Ok then Auto.Applied[Key] = Setter end
                 end
             end
@@ -7920,7 +7956,7 @@ local Library = { } do
             Auto.PendingSignature, Auto.PendingAt = Signature, os.clock()
             self:SetAutoSaveStatus("pending", Auto.Message)
         end
-        if os.clock() - (Auto.PendingAt or 0) >= 0.75 then
+        if os.clock() - math.max(Auto.PendingAt or 0, Auto.LastControlChangeAt or 0) >= 0.75 then
             self:SaveAutoSettings()
             Auto.PendingAt = os.clock() + (Auto.LastError and 4 or 0)
         end
