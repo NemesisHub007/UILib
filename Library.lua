@@ -5681,7 +5681,7 @@ local Library = { } do
     end
 
     local function MakeFieldRow(Section, Name, SearchName, Flat)
-        local Row = Section:AddRow(Flat and 34 or 38, SearchName or Name)
+        local Row = Section:AddRow(38, SearchName or Name)
         local Items = { Row = Row }
 
         Items.Label = MakeText({
@@ -5690,7 +5690,7 @@ local Library = { } do
             TextSize = 14,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 15, 0.5, 0),
-            Size = UDim2.fromOffset(math.floor(Section.Width * 0.53) - 15, 20),
+            Size = UDim2.fromOffset(math.floor(Section.Width * (Flat and 0.46 or 0.53)) - 15, 20),
             Color = "DimText",
             Truncate = true,
             Z = 5
@@ -5699,9 +5699,9 @@ local Library = { } do
         Items.Box = MakeFrame({
             Parent = Row.Instance,
             Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, math.floor(Section.Width * 0.55), 0.5, 0),
-            Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * 0.55) - 15, Flat and 20 or 24),
-            Color = "Element", Alpha = Flat and 0.25 or 0,
+            Pos = UDim2.new(0, math.floor(Section.Width * (Flat and 0.48 or 0.55)), 0.5, 0),
+            Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * (Flat and 0.48 or 0.55)) - 15, Flat and 28 or 24),
+            Color = "Element", Alpha = Flat and 0.15 or 0,
             Round = 2,
             Stroke = "Border", StrokeTransparency = Flat and 0.85 or 0.55,
             Clip = true,
@@ -5795,7 +5795,7 @@ local Library = { } do
             Icon = "chevron-down",
             Anchor = Vector2.new(0.5, 0.5),
             Pos = UDim2.new(1, -17, 0.5, 0),
-            Size = UDim2.fromOffset(14, 14),
+            Size = UDim2.fromOffset(20, 20),
             Color = "DimIcon",
             Z = 6
         })
@@ -5805,7 +5805,7 @@ local Library = { } do
             local Box = Items.Box.Instance
             local Position, Size = Box.AbsolutePosition, Box.AbsoluteSize
             -- An even physical size and integer center keep the icon's edges on pixels.
-            local Pixels = math.max(2, math.floor(14 * Scale / 2 + 0.5) * 2)
+            local Pixels = math.max(2, math.floor(20 * Scale / 2 + 0.5) * 2)
             local CenterX = math.floor(Position.X + Size.X - 17 * Scale + 0.5)
             local CenterY = math.floor(Position.Y + Size.Y / 2 + 0.5)
             Items.Arrow.Instance.Size = UDim2.fromOffset(Pixels / Scale, Pixels / Scale)
