@@ -4479,7 +4479,7 @@ local Library = { } do
         local PageWidth = math.clamp(math.ceil(MeasureText(PageName, 14, 400, UiFont).X) + 32, 64, 220)
         Items.PageButton = MakeFrame({
             Parent = RootSub.Items.PageTabs.Instance,
-            Size = UDim2.fromOffset(PageWidth, 34), Color = "Light", Round = 3, Z = 22
+            Size = UDim2.fromOffset(PageWidth, 34), Z = 22
         })
         Items.PageButton.Instance.LayoutOrder = ParentSub and #RootSub.Pages or 0
         Items.PageLabel = MakeText({
@@ -4492,7 +4492,7 @@ local Library = { } do
             local Color = Active and "Accent" or "DimText"
             Items.PageLabel:ChangeItemTheme({ TextColor3 = Color })
             Items.PageLabel:Tween({ TextColor3 = Library.Theme[Color] })
-            SetRest(Items.PageButton.Instance, "BackgroundTransparency", Active and 0 or 1)
+            SetRest(Items.PageButton.Instance, "BackgroundTransparency", 1)
         end
         Items.PageHit:Connect("Activated", function()
             RootSub.CurrentPage = SubTab
@@ -4628,7 +4628,7 @@ local Library = { } do
             Parent = Column.Scroll.Instance,
             Size = UDim2.fromOffset(Column.Width, 40),
             Color = "Section",
-            Round = 4,
+            Round = 2,
             Stroke = "Border", StrokeTransparency = 0.92,
             Z = 3
         })
@@ -4705,7 +4705,7 @@ local Library = { } do
                 Parent = Frame.Instance,
                 Pos = UDim2.fromOffset(15, Height - 1),
                 Size = UDim2.fromOffset(Section.Width - 30, 1),
-                Color = "Line", Alpha = 0.72, Z = 4
+                Color = "Line", Alpha = 0.4, Z = 4
             })
 
             local Data = {
@@ -7425,20 +7425,24 @@ local Library = { } do
             return Root.Instance.Parent ~= nil
         end
 
+        local TrimRows
+        local function BodyCapacity()
+            local ParentHeight = Library.Holder.Instance.AbsoluteSize.Y / Library:GetScreenScale()
+            return math.max(RowHeight, Size.Y.Scale * ParentHeight + Size.Y.Offset - HeaderHeight - 10)
+        end
+
         local function FitBody()
             if not Alive() then return end
-            local Scale = Library:GetScreenScale()
-            local ParentHeight = Library.Holder.Instance.AbsoluteSize.Y / Scale
-            local BaseHeight = Size.Y.Scale * ParentHeight + Size.Y.Offset
-            local ContentHeight = Layout.Instance.AbsoluteContentSize.Y / Scale + HeaderHeight + 10
-            local Extra = math.max(0, ContentHeight - BaseHeight)
-            Root.Instance.Size = UDim2.new(Size.X.Scale, Size.X.Offset, Size.Y.Scale, Size.Y.Offset + Extra)
+            -- The HUD keeps its configured size, including when text wraps.
+            Root.Instance.Size = Size
+            if TrimRows then TrimRows() end
         end
 
         local function FitRow(Row)
             if Row.Removing or not Row.Slot.Instance.Parent then return end
             local Label = Row.Label.Instance
-            local TextWidth = math.max(1, math.floor(Label.AbsoluteSize.X / Library:GetScreenScale()))
+            local TextWidth = math.floor(Label.AbsoluteSize.X / Library:GetScreenScale())
+            if TextWidth < 1 then return end
             local Text = Label.Text
             if Row.MeasuredWidth == TextWidth and Row.MeasuredText == Text then return end
             local Bounds = MeasureText(Text, Label.TextSize, TextWidth, Label.FontFace)
@@ -7446,7 +7450,7 @@ local Library = { } do
             if Row.Removing or not Row.Slot.Instance.Parent then return end
             Row.MeasuredWidth = TextWidth
             Row.MeasuredText = Text
-            local TextHeight = math.max(RowHeight - 2, math.ceil(Bounds.Y))
+            local TextHeight = math.min(math.max(RowHeight - 2, math.ceil(Bounds.Y)), BodyCapacity() - 2)
             Label.Size = UDim2.new(1, -36, 0, TextHeight)
             local TargetHeight = TextHeight + 2
             if Row.Height ~= TargetHeight then
@@ -7473,6 +7477,7 @@ local Library = { } do
         end
 
         local function DestroyRow(Index, Row)
+            Row.Slot:CancelFade()
             Row.Slot.Instance:Destroy()
             for _, Text in { Row.Label, Row.Timer } do
                 local ThemeData = Library.ThemeMap[Text.Instance]
@@ -7481,6 +7486,19 @@ local Library = { } do
                 if ThemeIndex then table.remove(Library.ThemingStuff, ThemeIndex) end
             end
             table.remove(Rows, Index)
+        end
+
+        TrimRows = function()
+            local TotalHeight = 0
+            for _, Row in Rows do TotalHeight += Row.Height end
+            local Capacity = BodyCapacity()
+            while #Rows > 1 and (#Rows > MaxItems or TotalHeight > Capacity) do
+                -- Retain the upper history and replace the lowest previous log.
+                -- Overflow is removed immediately so fading slots cannot accumulate.
+                local Index = #Rows - 1
+                TotalHeight -= Rows[Index].Height
+                DestroyRow(Index, Rows[Index])
+            end
         end
 
         local function AddRow(Name, Status, Duration)
@@ -7552,17 +7570,7 @@ local Library = { } do
             end
             Slot:Tween({ Size = UDim2.new(1, 0, 0, RowHeight) })
 
-            local Count = 0
-            for _, Entry in Rows do
-                if not Entry.Removing then Count += 1 end
-            end
-            for _, Entry in Rows do
-                if Count <= MaxItems then break end
-                if not Entry.Removing then
-                    Remove(Entry)
-                    Count -= 1
-                end
-            end
+            TrimRows()
             return Row
         end
 
@@ -7695,6 +7703,7 @@ local Library = { } do
                 local Now = os.clock()
                 for Index = #Rows, 1, -1 do
                     local Row = Rows[Index]
+                    if not Row then continue end
                     if not Row.Slot.Instance.Parent then
                         DestroyRow(Index, Row)
                     elseif not Row.Removing then
@@ -7711,6 +7720,7 @@ local Library = { } do
                         Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, 0) }, CollapseInfo)
                     end
                 end
+                TrimRows()
                 task.wait(0.05)
             end
         end)
