@@ -2508,6 +2508,8 @@ local Library = { } do
         local Inset = 18
         local ColumnGap = 16
         local BodyW = W - RailW
+        local SearchW = math.clamp(math.floor(BodyW * 0.36), 200, 300)
+        local SearchX = BodyW - 24 - SearchW
         local SubW = BodyW - Inset * 2
         local SubH = 34
         local SubX = RailW + Inset
@@ -2596,7 +2598,7 @@ local Library = { } do
         Items.RailScroll = Library:Create("ScrollingFrame", {
             Parent = Items.Rail.Instance,
             Position = UDim2.fromOffset(0, 62),
-            Size = UDim2.new(0, 48, 1, -74),
+            Size = UDim2.new(0, 48, 1, -124),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
             ScrollBarThickness = 0,
@@ -2691,7 +2693,7 @@ local Library = { } do
 
         Items.SaveIcon = MakeImage({
             Parent = Items.TopBar.Instance, Icon = "cloud",
-            Pos = UDim2.fromOffset(math.floor(BodyW * 0.49) - 32, 21),
+            Pos = UDim2.fromOffset(SearchX - 32, 21),
             Size = UDim2.fromOffset(20, 20), Color = "DimIcon", Z = 4
         })
         Items.SaveHint = MakeText({
@@ -2702,7 +2704,7 @@ local Library = { } do
         Items.SaveHint.Instance.Visible = false
         Items.SaveHit = MakeButton({
             Parent = Items.TopBar.Instance,
-            Pos = UDim2.fromOffset(math.floor(BodyW * 0.49) - 38, 14),
+            Pos = UDim2.fromOffset(SearchX - 38, 14),
             Size = UDim2.fromOffset(32, 34), Z = 6
         })
         Items.SaveHit:OnHover(function()
@@ -2716,8 +2718,8 @@ local Library = { } do
 
         Items.Search = MakeFrame({
             Parent = Items.TopBar.Instance,
-            Pos = UDim2.fromOffset(math.floor(BodyW * 0.49), 16),
-            Size = UDim2.fromOffset(math.floor(BodyW * 0.40), 30),
+            Pos = UDim2.fromOffset(SearchX, 16),
+            Size = UDim2.fromOffset(SearchW, 30),
             Color = "Element",
             Round = 5,
             Z = 3
@@ -2747,7 +2749,7 @@ local Library = { } do
             TextSize = 16,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, Inset, 0.5, 0),
-            Size = UDim2.fromOffset(math.floor(BodyW * 0.29), 18),
+            Size = UDim2.fromOffset(SearchX - Inset - 48, 18),
             Color = "Text",
             Align = Enum.TextXAlignment.Left,
             Truncate = true,
@@ -2772,9 +2774,9 @@ local Library = { } do
             return Avatar
         end
 
-        Items.Avatar = MakeAvatar(Items.TopBar.Instance, {
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -10, 0.5, 0),
+        Items.Avatar = MakeAvatar(Items.Rail.Instance, {
+            Anchor = Vector2.new(0.5, 1),
+            Pos = UDim2.new(0, 24, 1, -16),
             Size = 30,
             Res = 60,
             Round = 20,
@@ -2782,10 +2784,10 @@ local Library = { } do
         })
 
         Items.ProfileHit = MakeButton({
-            Parent = Items.TopBar.Instance,
-            Anchor = Vector2.new(1, 0),
-            Pos = UDim2.new(1, -4, 0, 8),
-            Size = UDim2.fromOffset(42, 36),
+            Parent = Items.Rail.Instance,
+            Anchor = Vector2.new(0.5, 1),
+            Pos = UDim2.new(0, 24, 1, -10),
+            Size = UDim2.fromOffset(42, 42),
             Z = 5
         })
 
@@ -3175,10 +3177,14 @@ local Library = { } do
             local Anchor = Items.Avatar.Instance
             local PScale = Library:GetScreenScale()
             local Right = Anchor.AbsolutePosition.X + Anchor.AbsoluteSize.X
-            local X = Right / PScale - ProfileW
-            local Y = Anchor.AbsolutePosition.Y + Anchor.AbsoluteSize.Y + GuiInset
-
-            return UDim2.fromOffset(X, Y / PScale + (Extra or 0))
+            local Viewport = Workspace.CurrentCamera.ViewportSize / PScale
+            local PanelH = ProfilePanel.Instance.Size.Y.Offset
+            local X = Right / PScale + 12
+            local Y = (Anchor.AbsolutePosition.Y + Anchor.AbsoluteSize.Y + GuiInset) / PScale - PanelH + (Extra or 0)
+            return UDim2.fromOffset(
+                math.clamp(X, 0, math.max(Viewport.X - ProfileW, 0)),
+                math.clamp(Y, 0, math.max(Viewport.Y - PanelH, 0))
+            )
         end
 
         RefreshProfilePos = function()
@@ -3246,7 +3252,7 @@ local Library = { } do
             local Scroll = Items.RailScroll.Instance
             local Height = #Window.Tabs * 42
             Scroll.CanvasSize = UDim2.fromOffset(0, Height)
-            Scroll.ScrollBarThickness = Height > H - 74 and 3 or 0
+            Scroll.ScrollBarThickness = Height > H - 124 and 3 or 0
         end
 
         function Window:FitSubBar(Instant)
@@ -3270,6 +3276,7 @@ local Library = { } do
             Items.Content.Instance.Size = UDim2.fromOffset(SubW, Window.ContentH)
             for _, PageTab in Window.Tabs do
                 PageTab.Items.Page.Instance.Size = UDim2.fromOffset(SubW, Window.ContentH)
+                PageTab:ReflowContent()
             end
             Window:FitSubBar(Instant)
         end
@@ -3512,7 +3519,11 @@ local Library = { } do
             Size = UDim2.fromOffset(Window.ContentW, Window.ContentH),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
-            ScrollBarThickness = 3,
+            ScrollBarThickness = 0,
+            Active = true,
+            ScrollingEnabled = true,
+            ElasticBehavior = Enum.ElasticBehavior.Never,
+            VerticalScrollBarPosition = Enum.VerticalScrollBarPosition.Right,
             ScrollBarImageColor3 = Library.Theme.Accent,
             ScrollingDirection = Enum.ScrollingDirection.Y,
             CanvasSize = UDim2.fromOffset(0, 0),
@@ -3536,7 +3547,14 @@ local Library = { } do
                 Sub.Active = Window.Current == Tab and Selected
                 if Selected then Y = Height end
             end
-            Items.Page.Instance.CanvasSize = UDim2.fromOffset(0, math.max(Y, 0))
+            local Scroll = Items.Page.Instance
+            local CanvasHeight = math.max(Y, 0)
+            local ViewHeight = Scroll.Size.Y.Offset
+            local MaxScroll = math.max(CanvasHeight - ViewHeight, 0)
+            Scroll.CanvasSize = UDim2.fromOffset(0, CanvasHeight)
+            Scroll.ScrollingEnabled = MaxScroll > 0
+            Scroll.ScrollBarThickness = MaxScroll > 0 and 5 or 0
+            Scroll.CanvasPosition = Vector2.new(0, math.clamp(Scroll.CanvasPosition.Y, 0, MaxScroll))
         end
 
         Items.Row = MakeFrame({
@@ -3689,6 +3707,7 @@ local Library = { } do
                     Tab.StatusKind = Kind
                     ApplyIcon(Items.Icon.Instance, Preset and Preset.Icon or Tab.Icon)
                     ApplyIcon(Items.DockIcon.Instance, Preset and Preset.Icon or Tab.Icon)
+                    if Tab.RefreshDock then Tab:RefreshDock() end
                     Items.Icon:ChangeItemTheme({ ImageColor3 = RestingIconColor })
                     local Color = RestingIconColor()
                     -- Cancel any in-flight selection/hover color animation.
@@ -3709,14 +3728,25 @@ local Library = { } do
         end
 
         local DockHovered = false
+        local function DockIconColor()
+            if DockHovered then return Color3.fromRGB(255, 255, 255) end
+            local Preset = StatusPresets[Tab.StatusKind]
+            if Preset then return Preset.Color end
+            local Name = string.lower(Tab.Name)
+            if Name == "unsafe" then return StatusPresets.Warning.Color end
+            if Name == "safe" or Name == "save" then return StatusPresets.Shield.Color end
+            return Tab.Active and Library.Theme.Accent or Library.Theme.DimIcon
+        end
         local function RefreshDock()
-            local DockColor = Tab.Active and "Accent" or (DockHovered and "Text" or "DimIcon")
-            Items.DockIcon:ChangeItemTheme({ ImageColor3 = DockColor })
-            Items.DockIcon:Tween({ ImageColor3 = Library.Theme[DockColor] })
+            Items.DockIcon:ChangeItemTheme({ ImageColor3 = DockIconColor })
+            Items.DockIcon:Tween({ ImageColor3 = DockIconColor() })
             Library:StampResting(Items.DockRow.Instance, "BackgroundTransparency", Tab.Active and 0 or 1)
-            Items.DockRow:Tween({ BackgroundTransparency = Tab.Active and 0 or (DockHovered and 0.55 or 1) })
+            Items.DockRow:Tween({ BackgroundTransparency = Tab.Active and 0 or 1 })
             Items.DockBar:Tween({ Size = UDim2.fromOffset(3, Tab.Active and 18 or 0) })
         end
+
+        Tab.RefreshDock = RefreshDock
+        RefreshDock()
 
         Items.DockHit:OnHover(function()
             DockHovered = true
