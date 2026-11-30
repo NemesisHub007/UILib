@@ -5680,14 +5680,15 @@ local Library = { } do
     end
 
     local function MakeFieldRow(Section, Name, SearchName)
-        local Row = Section:AddRow(34, SearchName or Name)
+        local Row = Section:AddRow(38, SearchName or Name)
         local Items = { Row = Row }
 
         Items.Label = MakeText({
             Parent = Row.Instance,
             Text = Name,
             TextSize = 14,
-            Pos = UDim2.fromOffset(15, 7),
+            Anchor = Vector2.new(0, 0.5),
+            Pos = UDim2.new(0, 15, 0.5, 0),
             Size = UDim2.fromOffset(math.floor(Section.Width * 0.53) - 15, 20),
             Color = "DimText",
             Truncate = true,
@@ -5696,7 +5697,8 @@ local Library = { } do
 
         Items.Box = MakeFrame({
             Parent = Row.Instance,
-            Pos = UDim2.fromOffset(math.floor(Section.Width * 0.55), 5),
+            Anchor = Vector2.new(0, 0.5),
+            Pos = UDim2.new(0, math.floor(Section.Width * 0.55), 0.5, 0),
             Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * 0.55) - 15, 24),
             Color = "Element",
             Round = 5,
@@ -7577,7 +7579,7 @@ local Library = { } do
 
             local Label = MakeText({
                 Parent = Slot.Instance,
-                Text = Prefix .. Name .. " x1",
+                Text = Prefix .. Name,
                 TextSize = 13,
                 Size = UDim2.new(1, -36, 0, RowHeight - 2),
                 Wrap = true,
@@ -7616,7 +7618,7 @@ local Library = { } do
                 LogName = Name,
                 Status = Status,
                 Prefix = Prefix,
-                Count = 1,
+                Count = 0,
                 Height = RowHeight,
                 Expires = Now + Lifetime
             }
