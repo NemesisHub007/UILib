@@ -5793,12 +5793,32 @@ local Library = { } do
         Items.Arrow = MakeImage({
             Parent = Items.Box.Instance,
             Icon = "chevron-down",
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -10, 0.5, 0),
+            Anchor = Vector2.new(0.5, 0.5),
+            Pos = UDim2.new(1, -17, 0.5, 0),
             Size = UDim2.fromOffset(14, 14),
             Color = "DimIcon",
             Z = 6
         })
+
+        local function RefreshArrowGeometry()
+            local Scale = Library:GetScreenScale()
+            local Box = Items.Box.Instance
+            local Position, Size = Box.AbsolutePosition, Box.AbsoluteSize
+            -- An even physical size and integer center keep the icon's edges on pixels.
+            local Pixels = math.max(2, math.floor(14 * Scale / 2 + 0.5) * 2)
+            local CenterX = math.floor(Position.X + Size.X - 17 * Scale + 0.5)
+            local CenterY = math.floor(Position.Y + Size.Y / 2 + 0.5)
+            Items.Arrow.Instance.Size = UDim2.fromOffset(Pixels / Scale, Pixels / Scale)
+            Items.Arrow.Instance.Position = UDim2.fromOffset(
+                (CenterX - Position.X) / Scale,
+                (CenterY - Position.Y) / Scale
+            )
+        end
+
+        Library:Connect(Items.Box.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshArrowGeometry)
+        Library:Connect(Items.Box.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshArrowGeometry)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshArrowGeometry)
+        RefreshArrowGeometry()
 
         Items.Hit = MakeButton({
             Parent = Items.Box.Instance,
