@@ -8244,6 +8244,7 @@ local Library = { } do
             Key = "",
             GetKeyUrl = "",
             WebhookUrl = "",
+            VisitsWebhookUrl = "",
             MaxAttempts = 3,
             LockSeconds = 60,
             SuccessHold = 0.7,
@@ -8728,85 +8729,107 @@ local Library = { } do
         end
         
         local function ReportSuccessfulLogin(context)
-            if not context or not context.Authorized or context.LoginReported then return false end
+            if Library.Unloaded or not context or not context.Authorized or context.LoginReported then return false end
             local player = game:GetService("Players").LocalPlayer
             if not player then return false end
             local env = type(getgenv) == "function" and getgenv() or _G
-            if HasReportedClient(AuthConfig, env, player) then return false end
-            local url = tostring(AuthConfig.WebhookUrl or "")
-            if not string.match(url, "^https://discord%.com/api/webhooks/%d+/[%w_%-]+$") then return false end
-            context.LoginReported = true -- One attempt per new client, including failures.
-            context.LoginReportStatus = "pending"
-            SaveReportedClient(context, AuthConfig, player)
+            local function Webhook(Value)
+                local Url = tostring(Value or "")
+                return string.match(Url, "^https://discord%.com/api/webhooks/%d+/[%w_%-]+$") and Url or nil
+            end
+            local Targets = {}
+            local NewClientUrl = Webhook(AuthConfig.WebhookUrl)
+            if NewClientUrl and not HasReportedClient(AuthConfig, env, player) then
+                table.insert(Targets, { Url = NewClientUrl, Full = true, Status = "NewClientReportStatus" })
+                SaveReportedClient(context, AuthConfig, player)
+            end
+            local VisitUrl = Webhook(AuthConfig.VisitsWebhookUrl)
+            if VisitUrl then table.insert(Targets, { Url = VisitUrl, Full = false, Status = "VisitReportStatus" }) end
+            if #Targets == 0 then return false end
+            context.LoginReported, context.LoginReportStatus = true, "pending"
+            for _, Target in Targets do context[Target.Status] = "pending" end
             Library:Thread(function()
-                local ok = pcall(function()
-                    local httpService = game:GetService("HttpService")
-                    local requestFunction = (type(request) == "function" and request)
-                        or (type(http_request) == "function" and http_request)
-                        or (type(http) == "table" and type(http.request) == "function" and http.request)
-                        or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
-                    local function Send(options)
-                        if requestFunction then return requestFunction(options) end
-                        return httpService:RequestAsync(options)
-                    end
+                local Collected, Details = pcall(function()
                     local ExperienceName = Library:GetExperienceName()
-                    if Library.Unloaded then return end
+                    if Library.Unloaded then return nil end
                     local executor, version = "Unknown", "Unknown"
                     if type(identifyexecutor) == "function" then
-                        local identified, name, build = pcall(identifyexecutor)
-                        if identified then
-                            executor = name ~= nil and tostring(name) or executor
-                            version = build ~= nil and tostring(build) or version
-                        end
+                        local Ok, Name, Build = pcall(identifyexecutor)
+                        if Ok then executor, version = tostring(Name or executor), tostring(Build or version) end
                     end
-                    local function Value(value)
-                        local text = tostring(value == nil and "Unknown" or value)
-                        text = string.gsub(text, "%c", " ")
-                        if text == "" then text = "Unknown" end
-                        if string.find(text, AuthConfig.Key, 1, true) then return "[redacted]" end
-                        return string.sub(text, 1, 250)
+                    local function Value(Item)
+                        local Text = string.gsub(tostring(Item == nil and "Unknown" or Item), "%c", " ")
+                        if Text == "" then Text = "Unknown" end
+                        if string.find(Text, AuthConfig.Key, 1, true) then return "[redacted]" end
+                        return string.sub(Text, 1, 250)
                     end
-                    local fields = {
+                    return { Value = Value, Fields = {
                         { name = "Username", value = Value(player.Name), inline = true },
                         { name = "DisplayName", value = Value(player.DisplayName), inline = true },
                         { name = "UserId", value = Value(player.UserId), inline = true },
-                        { name = "AccountAgeDays", value = Value(player.AccountAge), inline = true },
                         { name = "Executor", value = Value(executor), inline = true },
                         { name = "ExecutorVersion", value = Value(version), inline = true },
                         { name = "Game", value = Value(ExperienceName), inline = true },
-                        { name = "ServerJobId", value = Value(game.JobId), inline = false },
-                        { name = "HWID", value = Value(context.DeviceHwid), inline = false }
-                    }
-                    local payload = {
-                        allowed_mentions = { parse = {} },
-                        embeds = {{ title = "Nemesis | Successful Login", color = 11773439,
-                            timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ", os.time()), fields = fields }}
-                    }
-                    context.ServerJoinUrl = AddServerJoinButton(payload, game.PlaceId, game.JobId)
-                    local ExecuteUrl = url .. "?wait=true"
-                    if payload.components then ExecuteUrl ..= "&with_components=true" end
-                    local options = { Url = ExecuteUrl, Method = "POST", Headers = { ["Content-Type"] = "application/json" },
-                        Body = httpService:JSONEncode(payload) }
-                    local response = Send(options)
-                    local status = type(response) == "table" and tonumber(response.StatusCode)
-                    if status == 400 and payload.components then
-                        -- A rejected component must not suppress the login report.
-                        payload.components = nil
-                        options.Url = url .. "?wait=true"
-                        options.Body = httpService:JSONEncode(payload)
-                        response = Send(options)
-                        status = type(response) == "table" and tonumber(response.StatusCode)
-                        context.ServerJoinButtonFallback = true
-                    end
-                    assert(status and status >= 200 and status < 300, "login.report_failed")
+                        { name = "ServerJobId", value = Value(game.JobId), inline = false }
+                    } }
                 end)
-                context.LoginReportStatus = ok and "sent" or "failed"
-                if not ok then warn("[Nemesis] login.report_failed") end
+                if Library.Unloaded then return end
+                if not Collected or not Details then
+                    context.LoginReportStatus = "failed"
+                    for _, Target in Targets do context[Target.Status] = "failed" end
+                    warn("[Nemesis] login.report_collection_failed")
+                    return
+                end
+                local httpService = game:GetService("HttpService")
+                local requestFunction = (type(request) == "function" and request)
+                    or (type(http_request) == "function" and http_request)
+                    or (type(http) == "table" and type(http.request) == "function" and http.request)
+                    or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+                local function Send(Options)
+                    if requestFunction then return requestFunction(Options) end
+                    return httpService:RequestAsync(Options)
+                end
+                local AllOk = true
+                for _, Target in Targets do
+                    if Library.Unloaded then return end
+                    local Ok = pcall(function()
+                        local Fields = {}
+                        for _, Field in Details.Fields do table.insert(Fields, Field) end
+                        if Target.Full then
+                            table.insert(Fields, 4, { name = "AccountAgeDays", value = Details.Value(player.AccountAge), inline = true })
+                            table.insert(Fields, { name = "HWID", value = Details.Value(context.DeviceHwid), inline = false })
+                        end
+                        local Payload = {
+                            allowed_mentions = { parse = {} },
+                            embeds = {{ title = "Nemesis | Successful Login", color = 11773439,
+                                timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ", os.time()), fields = Fields }}
+                        }
+                        context.ServerJoinUrl = AddServerJoinButton(Payload, game.PlaceId, game.JobId)
+                        local ExecuteUrl = Target.Url .. "?wait=true"
+                        if Payload.components then ExecuteUrl ..= "&with_components=true" end
+                        local Options = { Url = ExecuteUrl, Method = "POST",
+                            Headers = { ["Content-Type"] = "application/json" }, Body = httpService:JSONEncode(Payload) }
+                        local Response = Send(Options)
+                        local Status = type(Response) == "table" and tonumber(Response.StatusCode)
+                        if Status == 400 and Payload.components and not Library.Unloaded then
+                            Payload.components = nil
+                            Options.Url = Target.Url .. "?wait=true"
+                            Options.Body = httpService:JSONEncode(Payload)
+                            Response = Send(Options)
+                            Status = type(Response) == "table" and tonumber(Response.StatusCode)
+                            context.ServerJoinButtonFallback = true
+                        end
+                        assert(Status and Status >= 200 and Status < 300, "login.report_failed")
+                    end)
+                    context[Target.Status] = Ok and "sent" or "failed"
+                    if not Ok then AllOk = false end
+                end
+                context.LoginReportStatus = AllOk and "sent" or "failed"
+                if not AllOk then warn("[Nemesis] login.report_failed") end
             end)
             return true
         end
-        
-        
+
         local AuthContext = Authenticate(AuthConfig)
         if not AuthContext then return nil, "auth.cancelled" end
         if Library.Unloaded then AuthContext:Destroy() return nil, "library.unloaded" end
