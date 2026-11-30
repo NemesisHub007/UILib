@@ -409,6 +409,7 @@ local Library = { } do
         T.AccentDeep = T.Accent:Lerp(Color3.new(0, 0, 0), 0.24)
         T.Ripple = T.Accent:Lerp(Color3.new(1, 1, 1), 0.12)
         T.AccentSoft = T.Accent:Lerp(T.Background, 0.72)
+        T.Border = T.Line:Lerp(T.DimIcon, 0.18)
     end
 
     DeriveTheme()
@@ -1103,7 +1104,7 @@ local Library = { } do
             Position = Params.Pos or UDim2.fromOffset(0, 0),
             Size = Params.Size or UDim2.fromOffset(0, 0),
             AnchorPoint = Params.Anchor or Vector2.new(0, 0),
-            BackgroundTransparency = Params.Color and 0 or 1,
+            BackgroundTransparency = Params.Color and (Params.Alpha or 0) or 1,
             ZIndex = Params.Z or 1,
             ClipsDescendants = Params.Clip or false,
             BorderSizePixel = 0,
@@ -1122,6 +1123,17 @@ local Library = { } do
 
         if Params.Round then
             Corner(Frame.Instance, Params.Round)
+        end
+
+        if Params.Stroke then
+            Frame.Stroke = Library:Create("UIStroke", {
+                Parent = Frame.Instance,
+                ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+                LineJoinMode = Enum.LineJoinMode.Round,
+                Thickness = 1,
+                Transparency = Params.StrokeTransparency or 0.45,
+                Color = Library.Theme[Params.Stroke]
+            }):AddToTheme({ Color = Params.Stroke })
         end
 
         return Frame
@@ -2561,6 +2573,7 @@ local Library = { } do
             Size = UDim2.fromOffset(W, H),
             Color = "Background",
             Round = 14,
+            Stroke = "Border", StrokeTransparency = 0.30,
             Clip = true,
             Z = 1
         })
@@ -2721,7 +2734,8 @@ local Library = { } do
             Pos = UDim2.fromOffset(SearchX, 16),
             Size = UDim2.fromOffset(SearchW, 30),
             Color = "Element",
-            Round = 5,
+            Round = 9,
+            Stroke = "Border", StrokeTransparency = 0.55,
             Z = 3
         })
 
@@ -3880,7 +3894,8 @@ local Library = { } do
             Parent = Tab.Items.SubRow.Instance,
             Size = UDim2.fromOffset(PillW, 36),
             Color = "Light",
-            Round = 3,
+            Round = 10,
+            Stroke = "Border", StrokeTransparency = 1,
             Clip = true,
             Z = 22
         })
@@ -3974,6 +3989,11 @@ local Library = { } do
         SubTab.Items = Items
 
         function SubTab:SetVisual(Active, Instant)
+            if Items.Pill.Stroke then
+                local Alpha = Active and 0.4 or 1
+                Library:StampResting(Items.Pill.Stroke.Instance, "Transparency", Alpha)
+                Items.Pill.Stroke:Tween({ Transparency = Alpha }, Instant and TweenInfo.new(0) or nil)
+            end
             Items.Bar:Tween({ Size = UDim2.fromOffset(3, Active and 16 or 0) }, Instant and TweenInfo.new(0) or nil)
             Library:StampResting(Items.Pill.Instance, "BackgroundTransparency", Active and 0 or 1)
 
@@ -4086,7 +4106,8 @@ local Library = { } do
             Parent = Column.Scroll.Instance,
             Size = UDim2.fromOffset(Column.Width, 40),
             Color = "Section",
-            Round = 3,
+            Round = 10,
+            Stroke = "Border", StrokeTransparency = 0.65,
             Z = 3
         })
 
@@ -4218,7 +4239,8 @@ local Library = { } do
             Pos = UDim2.new(1, -15, 0.5, 0),
             Size = UDim2.fromOffset(38, 22),
             Color = "Element",
-            Round = 10,
+            Round = 11,
+            Stroke = "Border", StrokeTransparency = 0.55,
             Clip = true,
             Z = 5
         })
@@ -4862,6 +4884,7 @@ local Library = { } do
             Size = UDim2.fromOffset(TrackW, 10),
             Color = "Element",
             Round = 20,
+            Stroke = "Border", StrokeTransparency = 0.7,
             Z = 5
         })
 
@@ -5098,7 +5121,8 @@ local Library = { } do
             Pos = UDim2.fromOffset(math.floor(Section.Width * 0.55), 5),
             Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * 0.55) - 15, 30),
             Color = "Element",
-            Round = 3,
+            Round = 8,
+            Stroke = "Border", StrokeTransparency = 0.55,
             Clip = true,
             Z = 5
         })
@@ -5334,7 +5358,8 @@ local Library = { } do
             Pos = UDim2.fromOffset(15, 3),
             Size = UDim2.fromOffset(Section.Width - 30, 30),
             Color = "Element",
-            Round = 6,
+            Round = 8,
+            Stroke = "Border", StrokeTransparency = 0.55,
             Clip = true,
             Z = 5
         })
