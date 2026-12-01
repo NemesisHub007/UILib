@@ -5389,15 +5389,16 @@ local Library = { } do
         return { Enabled = Config.Enabled, Disabled = Config.Disabled }
     end
 
-    local function FitControlIcon(Glyph, Parent, X, Size, FromLeft)
+    local function FitControlIcon(Glyph, Parent, X, Size, FromLeft, CenterObject)
         local function Refresh()
             local Scale = Library:GetScreenScale()
             local Bounds, Origin = Parent.AbsoluteSize, Parent.AbsolutePosition
             local Pixels = math.max(2, math.floor(Size * Scale / 2 + 0.5) * 2)
             local Edge = FromLeft and X * Scale or (Bounds.X + X * Scale - Pixels)
             local Left = math.floor(Origin.X + Edge + 0.5) - Origin.X
-            -- Share a screen-pixel baseline across toggle badges and page icons.
-            local Top = math.floor(Origin.Y + (Bounds.Y - Pixels) / 2 + 0.5) + 1 - Origin.Y
+            local CenterY = CenterObject and (CenterObject.AbsolutePosition.Y + CenterObject.AbsoluteSize.Y / 2)
+                or (Origin.Y + Bounds.Y / 2 + 1)
+            local Top = math.floor(CenterY - Pixels / 2 + 0.5) - Origin.Y
             Glyph.Instance.AnchorPoint = Vector2.new(0, 0)
             Glyph.Instance.Size = UDim2.fromOffset(Pixels / Scale, Pixels / Scale)
             Glyph.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
@@ -5405,6 +5406,10 @@ local Library = { } do
         Library:Connect(Parent:GetPropertyChangedSignal("AbsolutePosition"), Refresh)
         Library:Connect(Parent:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Refresh)
+        if CenterObject then
+            Library:Connect(CenterObject:GetPropertyChangedSignal("AbsolutePosition"), Refresh)
+            Library:Connect(CenterObject:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
+        end
         Refresh()
     end
     local function BuildStatusIcon(Parent, X, Config, Owner, HasValue)
@@ -5419,7 +5424,7 @@ local Library = { } do
             Size = UDim2.fromOffset(20, 20),
             Z = 9
         })
-        FitControlIcon(Glyph, Parent, X, 16)
+        FitControlIcon(Glyph, Parent, X, 16, false, HasValue and Owner.Items.Box.Instance or nil)
         Badge.Instance = Glyph.Instance
         Badge.Items = { Icon = Glyph }
 
@@ -6591,7 +6596,7 @@ local Library = { } do
                 Z = 6
             })
 
-            FitControlIcon(Glyph, Row.Instance, X, 16)
+            FitControlIcon(Glyph, Row.Instance, X, 16, false, Items.Box.Instance)
             local Hit = MakeButton({
                 Parent = Row.Instance,
                 Anchor = Vector2.new(1, 0.5),
@@ -7344,11 +7349,16 @@ local Library = { } do
             local Height = math.max(2, math.min(math.floor(24 * Scale + 0.5), math.floor(Bounds.Y) - Gap * 2))
             local Left = math.floor(Origin.X + FieldLeft * Scale + 0.5)
             local Right = math.floor(Origin.X + Bounds.X - 15 * Scale + 0.5)
+            if Items.FieldWidth then Right = math.min(Right, Left + math.floor(Items.FieldWidth * Scale + 0.5)) end
             local Top = math.floor(Origin.Y + (Bounds.Y - Height) / 2 + 0.5)
             Items.Box.Instance.AnchorPoint = Vector2.new(0, 0)
             Items.Box.Instance.Position = UDim2.fromOffset((Left - Origin.X) / Scale, (Top - Origin.Y) / Scale)
             Items.Box.Instance.Size = UDim2.fromOffset(math.max(2, Right - Left) / Scale, Height / Scale)
             Items.Label.Instance.Position = UDim2.fromOffset(15, (Top + Height / 2 - Origin.Y) / Scale)
+        end
+        function Items:SetFieldWidth(Width)
+            self.FieldWidth = Width
+            RefreshFieldGeometry()
         end
         Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshFieldGeometry)
         Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshFieldGeometry)
@@ -7424,6 +7434,17 @@ local Library = { } do
         end
 
         local Items = MakeFieldRow(Section, Dropdown.Name, nil, true)
+        local function RefreshWidth()
+            local Widest = MeasureText("None", 15, 2000, UiFont).X
+            for _, Option in Dropdown.Options do
+                Widest = math.max(Widest, MeasureText(tostring(Option), 15, 2000, UiFont).X)
+            end
+            if Items.Selected then
+                Widest = math.max(Widest, MeasureText(Items.Selected.Instance.Text, 15, 2000, UiFont).X)
+            end
+            Items:SetFieldWidth(tonumber(Params.Width) or math.clamp(math.ceil(Widest) + 44, 84, 156))
+        end
+        RefreshWidth()
 
         Items.Selected = MakeText({
             Parent = Items.Box.Instance,
@@ -7497,6 +7518,7 @@ local Library = { } do
                 or "None"
             end
 
+            RefreshWidth()
             Library:SafeCall(Dropdown.Callback, Dropdown.Value)
         end
 
@@ -7525,6 +7547,7 @@ local Library = { } do
         function Dropdown:Refresh(List)
             Popup:Clear()
             Dropdown.Options = List
+            RefreshWidth()
 
             for _, Option in List do
                 Popup:AddRow(tostring(Option))
