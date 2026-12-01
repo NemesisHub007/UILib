@@ -2705,7 +2705,7 @@ local Library = { } do
         return nil
     end
 
-    local function MakeNemesisTree(Parent)
+    local function MakeNemesisTree(Parent, Rail)
         local Asset = GetNemesisTreeAsset()
         local Tree
         if not Asset then
@@ -2727,12 +2727,18 @@ local Library = { } do
             local Width, Height = math.floor(38 * Scale + 0.5), math.floor(44 * Scale + 0.5)
             local PixelAsset = GetNemesisTreeAsset(Width, Height)
             if PixelAsset and Tree.Instance.Image ~= PixelAsset then Tree.Instance.Image = PixelAsset end
-            local X, Y = math.floor(Origin.X + 5 * Scale + 0.5), math.floor(Origin.Y + 8 * Scale + 0.5)
+            local RailLeft = Rail and Rail.AbsolutePosition.X or Origin.X
+            local RailWidth = Rail and Rail.AbsoluteSize.X or 48 * Scale
+            -- The trunk sits ~3.25% left of the texture center; compensate
+            -- optically so it lines up with the column's icons and avatar.
+            local X = math.floor(RailLeft + (RailWidth - Width) * 0.5 + Width * 0.0325 + 0.5)
+            local Y = math.floor(Origin.Y + 8 * Scale + 0.5)
             Tree.Instance.Size = UDim2.fromOffset(Width / Scale, Height / Scale)
             Tree.Instance.Position = UDim2.fromOffset((X - Origin.X) / Scale, (Y - Origin.Y) / Scale)
         end
         RefreshLogoGeometry()
         Library:Connect(Parent:GetPropertyChangedSignal("AbsolutePosition"), RefreshLogoGeometry)
+        if Rail then Library:Connect(Rail:GetPropertyChangedSignal("AbsoluteSize"), RefreshLogoGeometry) end
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshLogoGeometry)
         return Tree
     end
@@ -4301,7 +4307,7 @@ local Library = { } do
             Z = 3
         })
 
-        Items.HubIcon = MakeNemesisTree(Items.Brand.Instance)
+        Items.HubIcon = MakeNemesisTree(Items.Brand.Instance, Items.IconRailBackdrop.Instance)
 
         Items.SideTitle = MakeText({
             Parent = Items.Brand.Instance,
