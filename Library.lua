@@ -316,7 +316,7 @@ local Library = { } do
     Library.WindowWidth = 960
     Library.WindowHeight = 620
 
-    Library.Theme = {
+    local HudTheme = {
         Background = Color3.fromRGB(15, 17, 20),
         Section = Color3.fromRGB(18, 20, 23),
         Element = Color3.fromRGB(23, 26, 29),
@@ -327,6 +327,20 @@ local Library = { } do
         DimText = Color3.fromRGB(139, 143, 150),
         DimIcon = Color3.fromRGB(153, 158, 166),
         Accent = Color3.fromRGB(210, 48, 53)
+    }
+
+    -- Charcoal/burgundy surfaces and the coral-rose Nemesis tree accent.
+    Library.Theme = {
+        Background = Color3.fromRGB(17, 15, 17),
+        Section = Color3.fromRGB(23, 17, 21),
+        Element = Color3.fromRGB(34, 21, 28),
+        Light = Color3.fromRGB(43, 25, 34),
+        Hover = Color3.fromRGB(57, 30, 42),
+        Line = Color3.fromRGB(46, 29, 38),
+        Text = Color3.fromRGB(242, 233, 238),
+        DimText = Color3.fromRGB(153, 133, 144),
+        DimIcon = Color3.fromRGB(171, 143, 156),
+        Accent = Color3.fromRGB(255, 113, 151)
     }
 
     Library.AccentPresets = {
@@ -418,7 +432,7 @@ local Library = { } do
         T.AccentDark = T.Accent:Lerp(Color3.new(0, 0, 0), 0.44)
         T.AccentDeep = T.Accent:Lerp(Color3.new(0, 0, 0), 0.24)
         T.Ripple = T.Accent:Lerp(Color3.new(1, 1, 1), 0.12)
-        T.AccentSoft = T.Accent:Lerp(T.Background, 0.72)
+        T.AccentSoft = T.Accent:Lerp(T.Background, 0.78)
         T.Border = T.Line:Lerp(T.DimIcon, 0.18)
     end
 
@@ -876,9 +890,31 @@ local Library = { } do
         RestoreResting(CollectFadeable(Root))
     end
 
+    -- These independent HUDs retain their original palette.
+    local function ScopedThemeProperties(Object, Properties)
+        local Root = Object
+        while Root do
+            if Root:GetAttribute("NemesisPreservePalette") then
+                local Scoped = {}
+                for Property, Value in Properties do
+                    if type(Value) == "string" and HudTheme[Value] then
+                        local Color = HudTheme[Value]
+                        Scoped[Property] = function() return Color end
+                    else
+                        Scoped[Property] = Value
+                    end
+                end
+                return Scoped
+            end
+            Root = Root.Parent
+        end
+        return Properties
+    end
+
     Library.AddToTheme = function(Self, Properties)
         local Object = Self.Instance
 
+        Properties = ScopedThemeProperties(Object, Properties)
         local ThemeData = {
             Item = Object,
             Properties = Properties
@@ -901,7 +937,7 @@ local Library = { } do
     Library.ChangeItemTheme = function(Self, Properties)
         local Object = Self.Instance
         if not Library.ThemeMap[Object] then return end
-        Library.ThemeMap[Object].Properties = Properties
+        Library.ThemeMap[Object].Properties = ScopedThemeProperties(Object, Properties)
     end
 
     local function AccentSequence()
@@ -1837,6 +1873,10 @@ local Library = { } do
             BackgroundColor3 = Params.Color and Library.Theme[Params.Color] or Color3.new(1, 1, 1)
         })
 
+        if Params.PreservePalette then
+            Frame.Instance:SetAttribute("NemesisPreservePalette", true)
+        end
+
         if Params.Color then
             Frame:AddToTheme({ BackgroundColor3 = Params.Color })
         end
@@ -1905,6 +1945,213 @@ local Library = { } do
 
         ApplyIcon(Image.Instance, Params.Icon)
         return Image
+    end
+
+    -- Native silhouette traced from the supplied Nemesis logo; no remote asset dependency.
+    local function MakeNemesisTree(Parent)
+        local Tree = MakeFrame({
+            Parent = Parent, Pos = UDim2.fromOffset(11, 14),
+            Size = UDim2.fromOffset(26, 32), Z = 4
+        })
+        local Silhouette = {
+            {42, 1, 1, 1},
+            {51, 1, 3, 1},
+            {41, 2, 1, 1},
+            {49, 2, 3, 1},
+            {40, 3, 2, 1},
+            {47, 3, 3, 1},
+            {40, 4, 1, 2},
+            {45, 4, 3, 1},
+            {19, 5, 1, 1},
+            {27, 5, 1, 8},
+            {43, 5, 3, 1},
+            {19, 6, 2, 1},
+            {39, 6, 6, 1},
+            {20, 7, 2, 2},
+            {33, 7, 1, 3},
+            {39, 7, 4, 1},
+            {10, 8, 1, 1},
+            {38, 8, 3, 1},
+            {11, 9, 2, 1},
+            {21, 9, 1, 1},
+            {38, 9, 2, 1},
+            {47, 9, 1, 1},
+            {53, 9, 1, 1},
+            {13, 10, 3, 1},
+            {20, 10, 2, 1},
+            {32, 10, 2, 1},
+            {37, 10, 2, 2},
+            {46, 10, 1, 1},
+            {52, 10, 1, 1},
+            {15, 11, 7, 1},
+            {32, 11, 1, 2},
+            {44, 11, 2, 1},
+            {51, 11, 1, 1},
+            {18, 12, 4, 1},
+            {36, 12, 2, 3},
+            {43, 12, 2, 1},
+            {50, 12, 4, 1},
+            {20, 13, 3, 1},
+            {25, 13, 1, 3},
+            {27, 13, 2, 1},
+            {31, 13, 2, 1},
+            {41, 13, 3, 1},
+            {49, 13, 3, 1},
+            {21, 14, 2, 1},
+            {27, 14, 5, 1},
+            {39, 14, 4, 1},
+            {48, 14, 3, 1},
+            {22, 15, 2, 2},
+            {28, 15, 4, 1},
+            {35, 15, 7, 1},
+            {47, 15, 3, 1},
+            {26, 16, 1, 2},
+            {28, 16, 3, 1},
+            {35, 16, 6, 1},
+            {46, 16, 3, 1},
+            {16, 17, 2, 1},
+            {23, 17, 2, 1},
+            {29, 17, 2, 2},
+            {34, 17, 4, 1},
+            {39, 17, 1, 1},
+            {45, 17, 3, 1},
+            {56, 17, 1, 1},
+            {7, 18, 1, 1},
+            {17, 18, 2, 1},
+            {24, 18, 3, 2},
+            {34, 18, 3, 1},
+            {38, 18, 2, 1},
+            {45, 18, 2, 1},
+            {55, 18, 1, 1},
+            {8, 19, 1, 1},
+            {18, 19, 1, 1},
+            {29, 19, 3, 1},
+            {33, 19, 3, 1},
+            {37, 19, 1, 1},
+            {44, 19, 2, 1},
+            {53, 19, 2, 1},
+            {8, 20, 2, 1},
+            {18, 20, 2, 2},
+            {25, 20, 3, 1},
+            {30, 20, 2, 1},
+            {33, 20, 2, 1},
+            {43, 20, 3, 1},
+            {49, 20, 5, 1},
+            {9, 21, 2, 1},
+            {26, 21, 2, 1},
+            {30, 21, 5, 1},
+            {43, 21, 8, 1},
+            {10, 22, 1, 1},
+            {19, 22, 2, 2},
+            {27, 22, 2, 1},
+            {30, 22, 4, 1},
+            {42, 22, 6, 1},
+            {61, 22, 1, 1},
+            {10, 23, 2, 1},
+            {14, 23, 1, 1},
+            {27, 23, 7, 1},
+            {41, 23, 5, 1},
+            {59, 23, 2, 1},
+            {2, 24, 1, 1},
+            {11, 24, 2, 2},
+            {14, 24, 2, 1},
+            {19, 24, 3, 1},
+            {28, 24, 6, 1},
+            {40, 24, 4, 1},
+            {57, 24, 2, 2},
+            {3, 25, 2, 1},
+            {15, 25, 2, 1},
+            {20, 25, 3, 1},
+            {28, 25, 5, 1},
+            {40, 25, 2, 1},
+            {4, 26, 3, 1},
+            {12, 26, 2, 1},
+            {16, 26, 1, 2},
+            {22, 26, 2, 1},
+            {29, 26, 4, 3},
+            {39, 26, 2, 1},
+            {56, 26, 2, 1},
+            {6, 27, 3, 1},
+            {12, 27, 3, 1},
+            {23, 27, 3, 1},
+            {38, 27, 2, 1},
+            {47, 27, 1, 1},
+            {55, 27, 2, 2},
+            {2, 28, 16, 1},
+            {24, 28, 4, 1},
+            {36, 28, 3, 1},
+            {41, 28, 1, 2},
+            {45, 28, 1, 1},
+            {12, 29, 6, 1},
+            {25, 29, 7, 1},
+            {35, 29, 3, 1},
+            {44, 29, 1, 1},
+            {53, 29, 3, 1},
+            {14, 30, 4, 1},
+            {21, 30, 1, 4},
+            {27, 30, 5, 1},
+            {33, 30, 4, 1},
+            {40, 30, 2, 1},
+            {43, 30, 1, 1},
+            {50, 30, 7, 1},
+            {15, 31, 3, 1},
+            {28, 31, 8, 1},
+            {40, 31, 1, 1},
+            {42, 31, 1, 1},
+            {49, 31, 13, 1},
+            {16, 32, 3, 1},
+            {29, 32, 6, 1},
+            {40, 32, 3, 1},
+            {47, 32, 4, 1},
+            {58, 32, 2, 1},
+            {17, 33, 3, 1},
+            {30, 33, 3, 1},
+            {39, 33, 3, 1},
+            {46, 33, 3, 1},
+            {18, 34, 5, 1},
+            {30, 34, 2, 3},
+            {38, 34, 3, 1},
+            {44, 34, 4, 1},
+            {13, 35, 1, 1},
+            {19, 35, 4, 1},
+            {36, 35, 11, 1},
+            {14, 36, 10, 1},
+            {34, 36, 10, 1},
+            {18, 37, 7, 1},
+            {30, 37, 8, 1},
+            {22, 38, 4, 1},
+            {30, 38, 6, 1},
+            {24, 39, 4, 1},
+            {29, 39, 6, 1},
+            {25, 40, 9, 1},
+            {26, 41, 7, 1},
+            {27, 42, 5, 1},
+            {28, 43, 4, 1},
+            {29, 44, 3, 2},
+            {33, 45, 1, 1},
+            {29, 46, 4, 1},
+            {28, 47, 5, 1},
+            {28, 48, 4, 2},
+            {28, 50, 3, 8},
+            {27, 58, 5, 5},
+            {27, 63, 6, 2},
+            {26, 65, 8, 1},
+            {25, 66, 10, 2},
+            {24, 68, 12, 1},
+            {23, 69, 4, 1},
+            {32, 69, 5, 1},
+            {22, 70, 2, 1},
+            {35, 70, 3, 1},
+        }
+        for _, Rect in Silhouette do
+            MakeFrame({
+                Parent = Tree.Instance,
+                Pos = UDim2.fromScale(Rect[1] / 64, Rect[2] / 72),
+                Size = UDim2.fromScale(Rect[3] / 64, Rect[4] / 72),
+                Color = "Accent", Z = 4
+            })
+        end
+        return Tree
     end
 
     local function MakeButton(Params)
@@ -3300,7 +3547,8 @@ local Library = { } do
         }
 
         if Params.Accent then
-            Library:SetAccent(Params.Accent)
+            local LegacyAccent = Color3.fromRGB(179, 165, 255)
+            Library:SetAccent(Params.Accent == LegacyAccent and Color3.fromRGB(255, 113, 151) or Params.Accent)
         end
 
         local Items = { }
@@ -3432,15 +3680,7 @@ local Library = { } do
             Z = 3
         })
 
-        Items.HubIcon = MakeImage({
-            Parent = Items.Brand.Instance,
-            Icon = Window.Icon,
-            Pos = UDim2.fromOffset(12, 19),
-            Size = UDim2.fromOffset(22, 22),
-            Color = "Accent",
-            Fit = true,
-            Z = 4
-        })
+        Items.HubIcon = MakeNemesisTree(Items.Brand.Instance)
 
         Items.SideTitle = MakeText({
             Parent = Items.Brand.Instance,
@@ -5399,7 +5639,7 @@ local Library = { } do
             Toggle.SnapTween = nil
 
             local BoxColor = State and "AccentSoft" or "Element"
-            local CircleKey = State and "Accent" or "Hover"
+            local CircleKey = State and "Accent" or "Light"
             local CircleColor = Library.Theme[CircleKey]
             local LabelColor = State and "Text" or "DimText"
 
@@ -7753,7 +7993,7 @@ local Library = { } do
             Parent = Library.Holder.Instance,
             Pos = Params.Position or UDim2.fromOffset(20, 480),
             Size = UDim2.fromOffset(Width, HeaderHeight + 38),
-            Color = "Background", Round = 6, Clip = true, Z = 65
+            Color = "Background", Round = 6, Clip = true, Z = 65, PreservePalette = true
         })
         Root.Instance.Active = false
         Root.Instance.Visible = false
@@ -8003,6 +8243,7 @@ local Library = { } do
         local Root = MakeFrame({
             Parent = Library.Holder.Instance,
             Pos = Position + UDim2.fromOffset(0, 6),
+            PreservePalette = true,
             Size = Size,
             Z = 65
         })
