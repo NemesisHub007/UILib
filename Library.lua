@@ -316,6 +316,7 @@ local Library = { } do
     Library.ButtonRowsVersion = 1
     Library.WindowWidth = 960
     Library.WindowHeight = 620
+    local RailMetrics = { IconCenter = 26, IconBarX = 6, NavStart = 56, NavInset = 10, NavBarX = 6 }
 
     local HudTheme = {
         Background = Color3.fromRGB(15, 17, 20),
@@ -2731,7 +2732,8 @@ local Library = { } do
             local RailWidth = Rail and Rail.AbsoluteSize.X or 48 * Scale
             -- The trunk sits ~3.25% left of the texture center; compensate
             -- optically so it lines up with the column's icons and avatar.
-            local X = math.floor(RailLeft + (RailWidth - Width) * 0.5 + Width * 0.0325 + 0.5)
+            local CenterX = RailLeft + RailWidth * 0.5 + (RailMetrics.IconCenter - 24) * Scale
+            local X = math.floor(CenterX - Width * 0.5 + Width * 0.0325 + 0.5)
             local Y = math.floor(Origin.Y + 8 * Scale + 0.5)
             Tree.Instance.Size = UDim2.fromOffset(Width / Scale, Height / Scale)
             Tree.Instance.Position = UDim2.fromOffset((X - Origin.X) / Scale, (Y - Origin.Y) / Scale)
@@ -4315,8 +4317,8 @@ local Library = { } do
             TextSize = 15,
             Bold = true,
             Truncate = true,
-            Pos = UDim2.fromOffset(64, 9),
-            Size = UDim2.new(1, -74, 1, -22),
+            Pos = UDim2.fromOffset(RailMetrics.NavStart + RailMetrics.NavInset, 9),
+            Size = UDim2.new(1, -(RailMetrics.NavStart + RailMetrics.NavInset + 10), 1, -22),
             Z = 4
         })
 
@@ -4510,7 +4512,7 @@ local Library = { } do
 
         Items.Avatar = MakeAvatar(Items.Rail.Instance, {
             Anchor = Vector2.new(0.5, 1),
-            Pos = UDim2.new(0, 24, 1, -16),
+            Pos = UDim2.new(0, RailMetrics.IconCenter, 1, -16),
             Size = 30,
             Res = 60,
             Round = 20,
@@ -4520,7 +4522,7 @@ local Library = { } do
         Items.ProfileHit = MakeButton({
             Parent = Items.Rail.Instance,
             Anchor = Vector2.new(0.5, 1),
-            Pos = UDim2.new(0, 24, 1, -10),
+            Pos = UDim2.new(0, RailMetrics.IconCenter, 1, -10),
             Size = UDim2.fromOffset(42, 42),
             Z = 5
         })
@@ -5495,7 +5497,7 @@ local Library = { } do
 
         Items.DockRow = MakeFrame({
             Parent = Window.Items.RailScroll.Instance,
-            Pos = UDim2.fromOffset(10, RowY + 2),
+            Pos = UDim2.fromOffset(RailMetrics.IconCenter - 16, RowY + 2),
             Size = UDim2.fromOffset(32, 32),
             Color = "Light", Round = 4, Z = 3
         })
@@ -5503,7 +5505,7 @@ local Library = { } do
         Items.DockBar = MakeFrame({
             Parent = Window.Items.RailScroll.Instance,
             Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 0, 0, RowY + 18),
+            Pos = UDim2.new(0, RailMetrics.IconBarX, 0, RowY + 18),
             Size = UDim2.fromOffset(2, 0),
             Color = "Accent", Round = 1, Z = 4
         })
@@ -5571,7 +5573,7 @@ local Library = { } do
 
         Items.SubRow = Library:Create("ScrollingFrame", {
             Parent = Window.Items.Rail.Instance,
-            Position = UDim2.fromOffset(56, 62),
+            Position = UDim2.fromOffset(RailMetrics.NavStart, 62),
             BackgroundTransparency = 1,
             ScrollBarThickness = 0,
             ScrollBarImageColor3 = Library.Theme.Accent,
@@ -5807,7 +5809,7 @@ local Library = { } do
         local TextW = math.clamp(math.ceil(MeasureText(SubTab.Name, 13, 300, UiFont).X), 24, 160)
         -- The list already has outer margins; avoid adding a second inset.
         local RowW = Window.NavigationW
-        local PillW = RowW - 8
+        local PillW = RowW - RailMetrics.NavInset
 
         SubTab.CollapsedW = PillW
         SubTab.ExpandedW = PillW
@@ -5821,7 +5823,7 @@ local Library = { } do
 
         Items.Pill = MakeFrame({
             Parent = Items.NavRow.Instance,
-            Pos = UDim2.fromOffset(8, 0),
+            Pos = UDim2.fromOffset(RailMetrics.NavInset, 0),
             Size = UDim2.fromOffset(PillW, 34),
             Color = "Light",
             Round = 6,
@@ -5858,7 +5860,7 @@ local Library = { } do
 
         Items.Bar = MakeFrame({
             Parent = Items.NavRow.Instance,
-            Anchor = Vector2.new(0, 0.5), Pos = UDim2.new(0, 0, 0.5, 0),
+            Anchor = Vector2.new(0, 0.5), Pos = UDim2.new(0, RailMetrics.NavBarX, 0.5, 0),
             Size = UDim2.fromOffset(2, 0), Color = "Accent", Round = 1, Z = 23
         })
 
