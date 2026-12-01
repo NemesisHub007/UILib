@@ -2249,6 +2249,9 @@ local Library = { } do
     end
 
     function Library.MenuGlass:ApplyWindow(Window, Instant)
+        local Gradient = Window.Items and Window.Items.GlassGradient
+        if Gradient then Gradient.Instance.Enabled = Window.BlurEnabled end
+        if Window.RefreshMainOutline then Window:RefreshMainOutline() end
         for Object, Data in self.Surfaces do
             if Data.Owner ~= Window or not Object.Parent then continue end
             local Alpha = Window.BlurEnabled and Data.Glass or Data.Solid
@@ -4004,13 +4007,36 @@ local Library = { } do
             Size = UDim2.fromOffset(W, H),
             Color = "Background", GlassSurface = 1,
             Round = 14,
-            Stroke = "Border", StrokeThickness = 1.5, StrokeTransparency = 0.45,
+            Stroke = "Border", StrokeThickness = 1, StrokeTransparency = 1,
             Clip = true,
             Z = 1
         })
 
         Library.MenuGlass.Roots[Items.Main.Instance] = Window
-        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.14, 0)
+        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.22, 0)
+        -- Let the actual scene colors pass through a subtle vertical variation
+        -- in the single tint layer. Text/icons/controls retain their own opacity.
+        Items.GlassGradient = Library:Create("UIGradient", {
+            Parent = Items.Main.Instance, Rotation = 90, Enabled = Window.BlurEnabled,
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.11),
+                NumberSequenceKeypoint.new(0.18, 0.035),
+                NumberSequenceKeypoint.new(0.55, 0),
+                NumberSequenceKeypoint.new(0.86, 0.025),
+                NumberSequenceKeypoint.new(1, 0.075)
+            })
+        })
+        function Window:RefreshMainOutline()
+            local Stroke = Items.Main.Stroke.Instance
+            Stroke.Thickness = 1 / Library:GetScreenScale()
+            local Alpha = self.BlurEnabled and 0.90 or 1
+            Library:StampResting(Stroke, "Transparency", Alpha)
+            Stroke.Transparency = Alpha
+        end
+        Window:RefreshMainOutline()
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), function()
+            Window:RefreshMainOutline()
+        end)
 
         Items.Rail = MakeFrame({
             Parent = Items.Main.Instance,
@@ -4240,7 +4266,7 @@ local Library = { } do
             Z = 3
         })
 
-        MakeImage({
+        Items.SearchIcon = MakeImage({
             Parent = Items.Search.Instance,
             Icon = "search",
             Pos = UDim2.fromOffset(7, 7),
@@ -4252,11 +4278,38 @@ local Library = { } do
         Items.SearchBox = MakeInput({
             Parent = Items.Search.Instance,
             Placeholder = "Search",
-            Pos = UDim2.fromOffset(30, -1),
+            Pos = UDim2.fromOffset(30, 0),
             Size = UDim2.new(1, -38, 1, 0),
             TextSize = 15,
             Z = 4
         })
+
+        local function RefreshSearchGeometry()
+            local Scale = Library:GetScreenScale()
+            local function Even(Value) return math.max(2, math.floor(Value * Scale / 2 + 0.5) * 2) end
+            local WidthPixels = math.max(2, math.floor(SearchW * Scale + 0.5))
+            local HeightPixels, IconPixels = Even(30), Even(16)
+            local Origin = Items.TopBar.Instance.AbsolutePosition
+            local Bounds = Items.TopBar.Instance.AbsoluteSize
+            local Left = math.floor(Origin.X + SearchX * Scale + 0.5) - Origin.X
+            local Top = math.floor(Origin.Y + (Bounds.Y - HeightPixels) / 2 + 0.5) - Origin.Y
+            Items.Search.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
+            Items.Search.Instance.Size = UDim2.fromOffset(WidthPixels / Scale, HeightPixels / Scale)
+            if Items.Search.Stroke then Items.Search.Stroke.Instance.Thickness = 1 / Scale end
+            Items.SearchIcon.Instance.Position = UDim2.fromOffset(
+                math.floor(7 * Scale + 0.5) / Scale, (HeightPixels - IconPixels) / (2 * Scale))
+            Items.SearchIcon.Instance.Size = UDim2.fromOffset(IconPixels / Scale, IconPixels / Scale)
+            local TextLeft = math.floor(30 * Scale + 0.5)
+            local TextRight = math.floor(8 * Scale + 0.5)
+            Items.SearchBox.Instance.Position = UDim2.fromOffset(TextLeft / Scale, 0)
+            Items.SearchBox.Instance.Size = UDim2.fromOffset(
+                (WidthPixels - TextLeft - TextRight) / Scale, HeightPixels / Scale)
+            Items.SearchBox.Instance.TextYAlignment = Enum.TextYAlignment.Center
+        end
+        RefreshSearchGeometry()
+        Library:Connect(Items.TopBar.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshSearchGeometry)
+        Library:Connect(Items.TopBar.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshSearchGeometry)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshSearchGeometry)
 
         Items.Username = MakeText({
             Parent = Items.TopBar.Instance,
@@ -5886,7 +5939,7 @@ local Library = { } do
         Items.Holder = MakeFrame({
             Parent = Column.Scroll.Instance,
             Size = UDim2.fromOffset(Column.Width, 40),
-            Color = "Section", GlassSurface = 0.86,
+            Color = "Section", GlassSurface = 0.10,
             Round = 5,
             Stroke = "Border", StrokeTransparency = 0.42,
             Z = 3
