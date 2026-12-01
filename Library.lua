@@ -4199,11 +4199,13 @@ local Library = { } do
             ImageColor3 = Color3.fromRGB(61, 64, 72),
             ScaleType = Enum.ScaleType.Crop, Active = false, ZIndex = 1
         })
+        -- UICorner on the outer frame does not round its image descendants.
+        Corner(Items.Wallpaper.Instance, 14)
         -- Two crossed gradients make a soft vignette without extra assets.
         for _, Rotation in { 0, 90 } do
             local Shade = MakeFrame({
                 Parent = Items.WallpaperClip.Instance, Size = UDim2.fromScale(1, 1),
-                Raw = Color3.new(0, 0, 0), OutlineFree = true, Z = 1
+                Raw = Color3.new(0, 0, 0), Round = 14, OutlineFree = true, Z = 1
             })
             Library:Create("UIGradient", {
                 Parent = Shade.Instance, Rotation = Rotation,
@@ -6189,7 +6191,7 @@ local Library = { } do
         })
         Items.Surface = MakeFrame({
             Parent = Items.Holder.Instance, Size = UDim2.fromScale(1, 1),
-            Color = "Section", Alpha = 0.82, GlassSurface = 0.82,
+            Color = "Section", Alpha = 0.18, GlassSurface = 0.18,
             Round = 5, OutlineFree = true, Z = 3
         })
         Library:Create("UIGradient", {
