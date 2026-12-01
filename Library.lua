@@ -1341,7 +1341,7 @@ local Library = { } do
             -- Scale the arrow around its top-left hotspot, not its screen position.
             local PointerScale = Instance.new("UIScale")
             self.PointerScale = PointerScale
-            PointerScale.Scale = Library:GetScreenScale()
+            PointerScale.Scale = Library:GetScreenScale() * 0.7
             PointerScale.Parent = Pointer
             -- Native GUI pixels avoid depending on the game's cursor image/assets.
             local Glyph = {
@@ -1405,6 +1405,15 @@ local Library = { } do
         end
     end
 
+    function Library.CursorSupport:UpdatePosition()
+        if not self.Ready or not self.Active or not self.Pointer or not self.Pointer.Parent
+            or not self.Pointer.Visible then return end
+        local Point = UserInputService:GetMouseLocation()
+        local Position = UDim2.fromOffset(math.floor(Point.X + 0.5), math.floor(Point.Y + 0.5))
+        -- Direct assignment: no tween, interpolation or trailing position buffer.
+        if self.Pointer.Position ~= Position then self.Pointer.Position = Position end
+    end
+
     function Library.CursorSupport:Update()
         if not self.Ready then return end
         local Guard = rawget(Library, "InputGuard")
@@ -1425,7 +1434,7 @@ local Library = { } do
             UserInputService.MouseIconEnabled = true
             return
         end
-        local Scale = Library:GetScreenScale()
+        local Scale = Library:GetScreenScale() * 0.7
         if self.PointerScale.Scale ~= Scale then self.PointerScale.Scale = Scale end
         local Mouse = UserInputService.MouseEnabled
         local CameraGesture = Mouse and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
@@ -1436,11 +1445,7 @@ local Library = { } do
         if Mouse then UserInputService.MouseIconEnabled = false end
         self.Gui.Enabled = Mouse
         self.Pointer.Visible = Mouse and not CameraGesture
-        if self.Pointer.Visible then
-            local Point = UserInputService:GetMouseLocation()
-            local Position = UDim2.fromOffset(math.floor(Point.X + 0.5), math.floor(Point.Y + 0.5))
-            if self.Pointer.Position ~= Position then self.Pointer.Position = Position end
-        end
+        self:UpdatePosition()
     end
 
     Library.PrepareCursor = function(Self)
@@ -1458,6 +1463,13 @@ local Library = { } do
         if not Bound or Failure == false then
             Cursor.LastError = tostring(not Bound and Failure or "cursor.render_binding_failed")
             error(Cursor.LastError, 0)
+        end
+        if not Cursor.MoveConnection then
+            Cursor.MoveConnection = Library:Connect(UserInputService.InputChanged, function(Input)
+                if Input.UserInputType == Enum.UserInputType.MouseMovement then
+                    Cursor:UpdatePosition()
+                end
+            end)
         end
         Cursor.Ready = true
         Cursor:Update()
