@@ -5,9 +5,10 @@ end
 local Env = GetEnv()
 
 if Env.Nemesis and Env.Nemesis.Unload then
-    pcall(function()
-        Env.Nemesis:Unload()
-    end)
+    local Ok, Report = pcall(function() return Env.Nemesis:Unload() end)
+    if not Ok or (type(Report) == "table" and Report.Completed == false) then
+        error("[Nemesis] Previous unload is incomplete; retry its Unload before loading another copy.", 0)
+    end
 end
 
 local Library = { } do
@@ -285,14 +286,20 @@ local Library = { } do
     end
 
     local function MeasureText(Text, Size, Width, FontFace)
+        local Params
         local Ok, Bounds = pcall(function()
-            local Params = Instance.new("GetTextBoundsParams")
+            Params = Instance.new("GetTextBoundsParams")
+            Library.ExternalInstances[Params] = true
             Params.Text = Text
             Params.Font = FontFace or UiFont
             Params.Size = Size
             Params.Width = Width
             return TextService:GetTextBoundsAsync(Params)
         end)
+        if Params then
+            Params:Destroy()
+            Library.ExternalInstances[Params] = nil
+        end
 
         if Ok and Bounds then
             return Bounds
@@ -425,8 +432,8 @@ local Library = { } do
     Library.RenderBindings = { }
     Library.LifecycleVersion = 1
     Library.CleanupTasks = { }
-    Library.ActiveTweens = setmetatable({}, { __mode = "k" })
-    Library.ExternalInstances = setmetatable({}, { __mode = "k" })
+    Library.ActiveTweens = { }
+    Library.ExternalInstances = { }
     Library.ThemingStuff = { }
     Library.ThemeMap = { }
     Library.AccentGradients = { }
@@ -538,22 +545,22 @@ local Library = { } do
         end)
     end
 
-    Library.Connect = function(Self, Signal, Callback)
-        if Library.Unloaded then return nil end
-        local OriginalCallback = Callback
-        Callback = function(...)
+    local function OwnedCallback(Callback)
+        return function(...)
             if Library.Unloaded then return end
             local Thread = coroutine.running()
             local AlreadyOwned = Library.Threads[Thread]
             Library.Threads[Thread] = true
-            local Results = table.pack(pcall(OriginalCallback, ...))
+            -- Engine signals ignore return values; avoid an allocation on every event/frame.
+            local Ok, Failure = pcall(Callback, ...)
             if not AlreadyOwned then Library.Threads[Thread] = nil end
-            if not Results[1] then
-                if not Library.Unloaded then error(Results[2], 0) end
-                return
-            end
-            return table.unpack(Results, 2, Results.n)
+            if not Ok and not Library.Unloaded then error(Failure, 0) end
         end
+    end
+
+    Library.Connect = function(Self, Signal, Callback)
+        if Library.Unloaded then return nil end
+        Callback = OwnedCallback(Callback)
         local Connection
 
         if type(Signal) == "string" and Self.Instance then
@@ -613,6 +620,17 @@ local Library = { } do
     Library.Defer = function(Self, Function, ...) return ScheduleOwned("defer", 0, Function, ...) end
     Library.Delay = function(Self, Seconds, Function, ...) return ScheduleOwned("delay", Seconds, Function, ...) end
 
+    Library.RunOwned = function(Self, Function, ...)
+        if Library.Unloaded then return nil end
+        local Thread = coroutine.running()
+        local AlreadyOwned = Library.Threads[Thread]
+        Library.Threads[Thread] = true
+        local Results = table.pack(pcall(Function, ...))
+        if not AlreadyOwned then Library.Threads[Thread] = nil end
+        if not Results[1] then error(Results[2], 0) end
+        return table.unpack(Results, 2, Results.n)
+    end
+
     Library.SafeCall = function(Self, Function, ...)
         if Library.Unloaded then return false, "library.unloaded" end
         if type(Function) ~= "function" then return end
@@ -645,6 +663,9 @@ local Library = { } do
         local NewTween = TweenService:Create(Object, Info, Properties)
         if not Library.Unloaded then
             Library.ActiveTweens[NewTween] = true
+            NewTween.Completed:Once(function()
+                Library.ActiveTweens[NewTween] = nil
+            end)
             NewTween:Play()
         else NewTween:Cancel() end
 
@@ -1218,9 +1239,7 @@ local Library = { } do
 
     Library.BindRenderStep = function(Self, Name, Priority, Callback)
         if Library.Unloaded then return false end
-        RunService:BindToRenderStep(Name, Priority, function(...)
-            if not Library.Unloaded then return Callback(...) end
-        end)
+        RunService:BindToRenderStep(Name, Priority, OwnedCallback(Callback))
         Library.RenderBindings[Name] = true
         return true
     end
@@ -1231,63 +1250,142 @@ local Library = { } do
     end
 
     Library.Unload = function(Self)
-        if Library.Unloaded then return Library.UnloadReport end
-        Library.Unloaded = true
-        local Report = { Errors = {}, Completed = false }
+        if Library.UnloadReport and Library.UnloadReport.Completed then return Library.UnloadReport end
+        if Library.Unloading then return Library.UnloadReport end
+        Library.Unloaded, Library.Unloading = true, true
+        local Previous = Library.UnloadReport
+        local Report = { Errors = {}, Completed = false, Attempts = (Previous and Previous.Attempts or 0) + 1,
+            Stopped = { Threads = 0, Connections = 0, RenderBindings = 0, Tweens = 0, Instances = 0 }, Remaining = {} }
         Library.UnloadReport = Report
         local function Clean(Name, Callback)
             local Ok, Failure = pcall(Callback)
             if not Ok then table.insert(Report.Errors, { Name = Name, Error = tostring(Failure) }) end
+            return Ok
         end
-        -- Event callbacks can yield too, including a save started on Heartbeat.
+        -- Detach future event/frame dispatch before cancelling callbacks already in progress.
+        local Retained = { }
+        for _, Connection in Library.Connections do
+            if Clean("connection", function() Connection:Disconnect() end) then
+                Report.Stopped.Connections += 1
+            else table.insert(Retained, Connection) end
+        end
+        Library.Connections = Retained
+        for Name in Library.RenderBindings do
+            if Clean("render-binding:" .. Name, function() Library:UnbindRenderStep(Name) end) then
+                Report.Stopped.RenderBindings += 1
+            end
+        end
         local Current = coroutine.running()
         for Thread in Library.Threads do
-            if Thread ~= Current and coroutine.status(Thread) ~= "dead" then
-                Clean("thread", function() task.cancel(Thread) end)
+            if Thread == Current or coroutine.status(Thread) == "dead" then
+                Library.Threads[Thread] = nil
+            elseif Clean("thread", function() task.cancel(Thread) end) then
+                if coroutine.status(Thread) == "dead" then
+                    Library.Threads[Thread] = nil
+                    Report.Stopped.Threads += 1
+                else
+                    table.insert(Report.Errors, { Name = "thread", Error = "Task remained alive after cancellation" })
+                end
             end
         end
         if Library.AutoSave then Library.AutoSave.Busy = false end
-        if Library.SaveAutoSettings then Clean("autosave", function() Library:SaveAutoSettings(true) end) end
-        if Library.PendingAuth then Clean("auth", function() Library.PendingAuth:Destroy() end) end
-        if Library.PendingBootBackdrop then Clean("pending-backdrop", function() Library.PendingBootBackdrop:Destroy() end) end
-        if Library.BootSession and Library.BootSession.Backdrop then
-            Clean("boot-backdrop", function() Library.BootSession.Backdrop:Destroy() end)
+        if Library.ReleaseInputCapture then
+            Clean("input", function()
+                local Ok, Failure = Library:ReleaseInputCapture()
+                if Ok == false then error(Failure, 0) end
+            end)
         end
-        if Library.ReleaseInputCapture then Clean("input", function() Library:ReleaseInputCapture() end) end
         if Library.CancelKeyCapture then Clean("key-capture", function() Library:CancelKeyCapture() end) end
-        -- Game cleanup owns its hooks/connections and runs before shared resources vanish.
+        if Library.PendingAuth and Clean("auth", function() Library.PendingAuth:Destroy() end) then Library.PendingAuth = nil end
+        if Library.PendingBootBackdrop and Clean("pending-backdrop", function() Library.PendingBootBackdrop:Destroy() end) then
+            Library.PendingBootBackdrop = nil
+        end
+        if Library.BootSession and Library.BootSession.Backdrop then
+            if Clean("boot-backdrop", function() Library.BootSession.Backdrop:Destroy() end) then Library.BootSession.Backdrop = nil end
+        end
+        -- Keep failed cleanup callbacks (including hook restoration) available for a retry.
+        local FailedCallbacks = { }
         for Index = #Library.CleanupTasks, 1, -1 do
-            Clean("callback-" .. Index, Library.CleanupTasks[Index])
+            if not Clean("callback-" .. Index, Library.CleanupTasks[Index]) then
+                table.insert(FailedCallbacks, 1, Library.CleanupTasks[Index])
+            end
         end
-        for _, Connection in Library.Connections do
-            Clean("connection", function() Connection:Disconnect() end)
+        Library.CleanupTasks = FailedCallbacks
+        -- Saving may touch disk; do it only after all ongoing activity has stopped.
+        if Library.SaveAutoSettings and Library.AutoSave and Library.AutoSave.Ready then
+            Clean("autosave", function()
+                if not Library.SettingsMatchSaved or not Library:SettingsMatchSaved() then Library:SaveAutoSettings(true) end
+            end)
         end
-        for Name in Library.RenderBindings do
-            Clean("render-binding", function() Library:UnbindRenderStep(Name) end)
+        for Tween in Library.ActiveTweens do
+            if Clean("tween", function() Tween:Cancel(); Tween:Destroy() end) then
+                Library.ActiveTweens[Tween] = nil
+                Report.Stopped.Tweens += 1
+            else Library.ActiveTweens[Tween] = true end
         end
-        for Tween in Library.ActiveTweens do Clean("tween", function() Tween:Cancel() end) end
-        for Object in Library.ExternalInstances do Clean("external-instance", function() Object:Destroy() end) end
-        for _, Root in { Library.Holder, Library.PopupHolder, Library.UnusedHolder, Library.InputShieldHolder } do
-            if Root and Root.Instance then Clean("gui", function() Root.Instance:Destroy() end) end
+        for Object in Library.ExternalInstances do
+            if Clean("external-instance", function() Object:Destroy() end) then
+                Library.ExternalInstances[Object] = nil
+                Report.Stopped.Instances += 1
+            end
         end
-        for _, Name in { "Connections", "Threads", "CleanupTasks", "ActiveTweens", "ExternalInstances", "RenderBindings",
-            "OpenFrames", "TouchButtons", "TouchShields", "Windows", "ActionPanels", "KeybindSources",
-            "KeybindPanels", "SetFlags", "Flags", "Searchables", "ThemingStuff", "ThemeMap",
-            "AccentGradients", "AccentShadows", "Notifs", "AutoSaveVisualFlags", "AutoSaveControlSnapshots",
-            "RestingValues", "Baselines", "FadeTokens", "FadeOwners", "ActiveMenuDrags", "Preloaded", "ExperienceInfo", "StartupActions" } do
-            local Store = rawget(Library, Name)
-            if type(Store) == "table" then table.clear(Store) end
+        local RootNames = { "Holder", "PopupHolder", "UnusedHolder", "InputShieldHolder" }
+        for _, Name in RootNames do
+            local Root = rawget(Library, Name)
+            if Root and Root.Instance then
+                if Clean("gui:" .. Name, function() Root.Instance:Destroy() end) then
+                    Library[Name] = nil
+                    Report.Stopped.Instances += 1
+                end
+            end
         end
-        Library.PendingAuth, Library.PendingBootBackdrop, Library.BootSession, Library.NativeActions = nil, nil, nil, nil
-        Library.Bootstrapping = false
-        Library.ExperienceLabel, Library.ExperienceNameLoading = nil, false
-        if Library.AutoSave then
-            Library.AutoSave.Applied, Library.AutoSave.Seen = {}, {}
-            Library.AutoSave.Decode = nil
+        local function Count(Store)
+            local Total = 0
+            for _ in Store do Total += 1 end
+            return Total
         end
-        if Env.Nemesis == Library then Env.Nemesis = nil end
-        Report.Completed = true
-        if #Report.Errors > 0 then warn("[Nemesis] Unload finished with " .. #Report.Errors .. " cleanup error(s)") end
+        for Thread in Library.Threads do
+            if coroutine.status(Thread) == "dead" then Library.Threads[Thread] = nil end
+        end
+        Report.Remaining.Threads = Count(Library.Threads)
+        Report.Remaining.Connections = #Library.Connections
+        Report.Remaining.RenderBindings = Count(Library.RenderBindings)
+        Report.Remaining.Tweens = Count(Library.ActiveTweens)
+        Report.Remaining.Instances = Count(Library.ExternalInstances)
+        for _, Name in RootNames do if rawget(Library, Name) then Report.Remaining.Instances += 1 end end
+        Report.Remaining.CleanupTasks = #Library.CleanupTasks
+        local Guard = rawget(Library, "InputGuard")
+        Report.Remaining.Input = (Guard and (Guard.Active or Guard.ActionBound or Guard.Mouse)) and 1 or 0
+        local Cursor = rawget(Library, "CursorSupport")
+        if Cursor and (Cursor.Active or Cursor.SavedMouse) then Report.Remaining.Input += 1 end
+        Report.Remaining.Boot = (Library.PendingAuth and 1 or 0) + (Library.PendingBootBackdrop and 1 or 0)
+            + (Library.BootSession and Library.BootSession.Backdrop and 1 or 0)
+        local Remaining = 0
+        for _, Total in Report.Remaining do Remaining += Total end
+        Report.Completed = #Report.Errors == 0 and Remaining == 0
+        if Report.Completed then
+            for _, Name in { "OpenFrames", "TouchButtons", "TouchShields", "Windows", "ActionPanels", "KeybindSources",
+                "KeybindPanels", "SetFlags", "Flags", "Searchables", "ThemingStuff", "ThemeMap", "AccentGradients",
+                "AccentShadows", "Notifs", "AutoSaveVisualFlags", "AutoSaveControlSnapshots", "RestingValues", "Baselines",
+                "FadeTokens", "FadeOwners", "ActiveMenuDrags", "Preloaded", "ExperienceInfo", "StartupActions" } do
+                local Store = rawget(Library, Name)
+                if type(Store) == "table" then table.clear(Store) end
+            end
+            Library.PendingAuth, Library.PendingBootBackdrop, Library.BootSession, Library.NativeActions = nil, nil, nil, nil
+            Library.Bootstrapping, Library.ExperienceNameLoading = false, false
+            Library.ExperienceLabel, Library.WatermarkBar, Library.InputShield = nil, nil, nil
+            if Cursor then
+                Cursor.Gui, Cursor.Pointer, Cursor.Visual, Cursor.MoveConnection = nil, nil, nil, nil
+                Cursor.Ready = false
+            end
+            if Library.AutoSave then
+                Library.AutoSave.Applied, Library.AutoSave.Seen, Library.AutoSave.Decode = {}, {}, nil
+            end
+            if Env.Nemesis == Library then Env.Nemesis = nil end
+        else
+            warn("[Nemesis] Unload incomplete: " .. #Report.Errors .. " error(s), " .. Remaining .. " remaining resource(s). Retry Unload; inspect UnloadReport.")
+        end
+        Library.Unloading = false
         return Report
     end
 
@@ -1434,15 +1532,15 @@ local Library = { } do
 
     function Library.CursorSupport:Release()
         if self.Gui then self.Gui.Enabled = false end
-        if not self.Active then return end
+        if not self.Active and not self.SavedMouse then return end
         self.Active = false
         self.LatestPointer, self.CameraGesture = nil, nil
         local Saved = self.SavedMouse
-        self.SavedMouse = nil
         if Saved then
             UserInputService.MouseBehavior = Saved.Behavior
             UserInputService.MouseIconEnabled = Saved.Icon
         end
+        self.SavedMouse = nil
     end
 
     function Library.CursorSupport:UpdatePosition()
@@ -1487,9 +1585,10 @@ local Library = { } do
             UserInputService.MouseBehavior = Enum.MouseBehavior.Default
         end
         -- Own the visible pointer only while the menu/authentication is active.
-        if Mouse then UserInputService.MouseIconEnabled = false end
-        self.Gui.Enabled = Mouse
-        self.Pointer.Visible = Mouse and not CameraGesture
+        if Mouse and UserInputService.MouseIconEnabled then UserInputService.MouseIconEnabled = false end
+        if self.Gui.Enabled ~= Mouse then self.Gui.Enabled = Mouse end
+        local Visible = Mouse and not CameraGesture
+        if self.Pointer.Visible ~= Visible then self.Pointer.Visible = Visible end
         self:UpdatePosition()
     end
 
@@ -1584,30 +1683,36 @@ local Library = { } do
 
     function Library:ReleaseInputCapture()
         local Guard = self.InputGuard
-        if not Guard or (not Guard.Active and not Guard.Mouse) then return end
+        if not Guard or (not Guard.Active and not Guard.Mouse and not Guard.ActionBound) then return true end
         Guard.Active = false
         Guard.Generation = (Guard.Generation or 0) + 1
         local Generation = Guard.Generation
-        pcall(function() ContextActionService:UnbindAction(Guard.Action) end)
+        local Unbound, UnbindFailure = pcall(function() ContextActionService:UnbindAction(Guard.Action) end)
+        Guard.ActionBound = not Unbound
         if self.InputShield then self.InputShield.Instance.Visible = false end
         if self.InputShieldHolder then self.InputShieldHolder.Instance.Enabled = false end
+        local MouseRestored, MouseFailure = true, nil
         if Guard.Mouse then
-            pcall(function()
+            MouseRestored, MouseFailure = pcall(function()
                 UserInputService.MouseBehavior = Guard.Mouse.Behavior
                 UserInputService.MouseIconEnabled = Guard.Mouse.Icon
             end)
         end
-        Guard.Mouse = nil
+        if MouseRestored then Guard.Mouse = nil end
         -- Restore the game cursor before focus callbacks or any closing animation work.
         Library.CursorSupport:Release()
         local Focused = UserInputService:GetFocusedTextBox()
-        if Focused and (Focused:IsDescendantOf(self.Holder.Instance)
-            or Focused:IsDescendantOf(self.PopupHolder.Instance)) then
+        local Holder, PopupHolder = rawget(self, "Holder"), rawget(self, "PopupHolder")
+        if Focused and ((Holder and Focused:IsDescendantOf(Holder.Instance))
+            or (PopupHolder and Focused:IsDescendantOf(PopupHolder.Instance))) then
             Library:Defer(function()
                 if Guard.Active or Guard.Generation ~= Generation then return end
                 pcall(function() Focused:ReleaseFocus(false) end)
             end)
         end
+        local Ok = Unbound and MouseRestored
+        Guard.ReleaseError = not Ok and tostring(UnbindFailure or MouseFailure) or nil
+        return Ok, Guard.ReleaseError
     end
 
     function Library:UpdateInputCapture()
@@ -1676,6 +1781,7 @@ local Library = { } do
                 Enum.UserInputType.Touch
             )
         end)
+        Guard.ActionBound = Ok
         Guard.LastError = not Ok and tostring(Failure) or nil
         Library.CursorSupport:Update()
     end
@@ -3400,6 +3506,7 @@ local Library = { } do
             table.insert(Items.SaveLoaderSegments, Part)
         end
         function Window:UpdateSaveAnimation()
+            if not Window.IsOpen then return end
             local Now = os.clock()
             local Auto = Library.AutoSave
             local State = Auto and Auto.State or "loading"
@@ -3418,18 +3525,21 @@ local Library = { } do
                     Items.SaveSuccessUntil = State == "saved" and (Now + 0.9) or nil
                 end
             end
-            Items.SaveIcon.Instance.Rotation = 0
             local Loading = Items.SaveLoadingStarted ~= nil
+            local Head = Loading and math.floor(Now * 10) % 8 or -1
+            local Check = Auto ~= nil and Auto.VisualActive == true and State == "saved"
+                and not Loading and Items.SaveSuccessUntil ~= nil and Now < Items.SaveSuccessUntil
+            if Items.SaveDrawLoading == Loading and Items.SaveDrawHead == Head and Items.SaveDrawCheck == Check then return end
+            Items.SaveDrawLoading, Items.SaveDrawHead, Items.SaveDrawCheck = Loading, Head, Check
+            Items.SaveIcon.Instance.Rotation = 0
             Items.SaveLoader.Instance.Visible = Loading
             for _, Part in Items.SaveCloudParts do Part.Instance.Visible = not Loading end
             if Loading then
-                local Head = math.floor(Now * 10) % 8
                 for Index, Part in Items.SaveLoaderSegments do
                     Part.Instance.BackgroundTransparency = 0.18 + ((Head - Index + 1) % 8) * 0.09
                 end
             end
-            Items.SaveCheck.Instance.Visible = Auto ~= nil and Auto.VisualActive == true and State == "saved"
-                and not Loading and Items.SaveSuccessUntil ~= nil and Now < Items.SaveSuccessUntil
+            Items.SaveCheck.Instance.Visible = Check
         end
         function Window:RefreshSaveIndicator()
             local Color = SaveCloudColor()
@@ -7832,7 +7942,9 @@ local Library = { } do
         Library:Thread(function()
             while Alive() do
                 local Now = os.clock()
+                local Removing = false
                 for Source, Row in Rows do
+                    if Row.CollapseAt or Row.DestroyAt then Removing = true end
                     if Row.DestroyAt and Now >= Row.DestroyAt then
                         DestroyRow(Source, Row)
                         Fit()
@@ -7842,7 +7954,7 @@ local Library = { } do
                             TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out))
                     end
                 end
-                task.wait(0.05)
+                task.wait(Removing and 0.05 or 0.25)
             end
         end)
         return Panel
@@ -7965,12 +8077,17 @@ local Library = { } do
             -- Keep the configured HUD size while snapping the inner layout to pixels.
             Root.Instance.Size = Size
             if TrimRows then TrimRows() end
+            for _, Row in Rows do Row.LayoutWidth = nil end
         end
 
         local function FitRow(Row)
             if Row.Removing or not Row.Slot.Instance.Parent then return end
             local Label = Row.Label.Instance
             local Scale = Library:GetScreenScale()
+            local SlotWidth = Row.Slot.Instance.AbsoluteSize.X
+            local Capacity = BodyCapacity()
+            if Row.LayoutWidth == SlotWidth and Row.LayoutScale == Scale and Row.LayoutText == Label.Text
+                and Row.LayoutCount == Row.Count and Row.LayoutCapacity == Capacity then return end
             local function Snap(Value) return math.floor(Value * Scale + 0.5) / Scale end
             local TimerWidth, TextGap = Snap(32), Snap(4)
             local RepeatWidth = Row.Count > 0 and Snap(math.max(24, #tostring(Row.Count) * 7 + 10)) or 0
@@ -7984,6 +8101,8 @@ local Library = { } do
             local TextWidth = math.floor(Label.AbsoluteSize.X / Scale)
             if TextWidth < 1 then return end
             local Text = Label.Text
+            Row.LayoutWidth, Row.LayoutScale, Row.LayoutText = SlotWidth, Scale, Text
+            Row.LayoutCount, Row.LayoutCapacity = Row.Count, Capacity
             if Row.MeasuredWidth == TextWidth and Row.MeasuredText == Text and Row.MeasuredScale == Scale then return end
             local Bounds = MeasureText(Text, Label.TextSize, TextWidth, Label.FontFace)
             -- Measurement can yield; a clear or fade may have started meanwhile.
@@ -8283,11 +8402,19 @@ local Library = { } do
                     if not Row.Slot.Instance.Parent then
                         DestroyRow(Index, Row)
                     elseif not Row.Removing then
-                        FitRow(Row)
                         local Remaining = math.max(0, Row.Expires - Now)
-                        Row.Timer.Instance.Text = Remaining < 1 and string.format("%.1fs", Remaining)
-                            or tostring(math.ceil(Remaining)) .. "s"
-                        if Remaining <= 0 then Remove(Row) end
+                        if Visible then
+                            FitRow(Row)
+                            local Text = Remaining < 1 and string.format("%.1fs", Remaining)
+                                or tostring(math.ceil(Remaining)) .. "s"
+                            if Row.TimerText ~= Text then
+                                Row.TimerText = Text
+                                Row.Timer.Instance.Text = Text
+                            end
+                        end
+                        if Remaining <= 0 then
+                            if Visible then Remove(Row) else DestroyRow(Index, Row) end
+                        end
                     elseif Row.DestroyAt and Now >= Row.DestroyAt then
                         DestroyRow(Index, Row)
                     elseif not Row.DestroyAt and Now >= Row.CollapseAt then
@@ -8297,7 +8424,7 @@ local Library = { } do
                     end
                 end
                 TrimRows()
-                task.wait(0.05)
+                task.wait(#Rows > 0 and 0.05 or 0.25)
             end
         end)
 
@@ -8550,6 +8677,7 @@ local Library = { } do
 
     function Library:SetAutoSaveStatus(State, Message)
         local Auto = self.AutoSave
+        if Auto.State == State and Auto.Message == Message then return end
         Auto.State, Auto.Message = State, Message
         for _, Window in self.Windows do
             local Items = Window.Items
@@ -8716,6 +8844,54 @@ local Library = { } do
         return Ok
     end
 
+    local function SameSavedValue(Value, Saved)
+        if typeof(Value) == "Color3" then
+            return type(Saved) == "table" and Saved.__color == Value:ToHex()
+        end
+        if type(Value) ~= "table" then return Value == Saved end
+        if type(Saved) ~= "table" then return false end
+        for Key, Item in Value do
+            if not SameSavedValue(Item, Saved[Key]) then return false end
+        end
+        for Key in Saved do if Value[Key] == nil then return false end end
+        return true
+    end
+
+    local function MatchesSavedSettings(Self, Record)
+        if not Record or type(Record.Config) ~= "table" or type(Record.UI) ~= "table" then return false end
+        local Config, UI = Record.Config, Record.UI
+        for Flag, Value in Self.Flags do
+            if not SameSavedValue(Value, Config[Flag]) then return false end
+        end
+        if Config.__version ~= Self.Version or Config.__creator ~= LocalPlayer.DisplayName then return false end
+        if Config.__accent ~= Self.Theme.Accent:ToHex() or type(Config.__theme) ~= "table" then return false end
+        for _, Key in Self.ThemeKeys do
+            if Config.__theme[Key] ~= Self.Theme[Key]:ToHex() then return false end
+        end
+        if UI.Scale ~= Self.UserScale or UI.MenuKey ~= tostring(Self.MenuKeybind) or type(UI.Windows) ~= "table" then return false end
+        local Count = 0
+        for _ in UI.Windows do Count += 1 end
+        if Count ~= #Self.Windows then return false end
+        for Index, Window in Self.Windows do
+            local Saved = UI.Windows[tostring(Index)]
+            if not Saved then return false end
+            local Pos = Window.Items.Root.Instance.Position
+            local Tab = Window.Current
+            local Sub = Tab and Tab.Current
+            local Page = Sub and Sub.CurrentPage
+            if Saved.Name ~= Window.Name or Saved.ShowKeybinds ~= Window.ShowKeybinds
+                or Saved.ShowArrayList ~= Window.ShowArrayList or Saved.X ~= Pos.X.Offset
+                or Saved.Y ~= Pos.Y.Offset or Saved.XScale ~= Pos.X.Scale or Saved.YScale ~= Pos.Y.Scale
+                or Saved.Tab ~= (Tab and Tab.Name) or Saved.SubTab ~= (Sub and Sub.Name)
+                or Saved.PageTab ~= (Page and Page.Name) then return false end
+        end
+        return true
+    end
+
+    Library.SettingsMatchSaved = function(Self)
+        return MatchesSavedSettings(Self, Self.AutoSave.Record)
+    end
+
     function Library:TickAutoSave(Delta, Immediate)
         local Auto = self.AutoSave
         if #self.Windows == 0 or Auto.Busy then return end
@@ -8806,6 +8982,12 @@ local Library = { } do
                     if Ok then Auto.Applied[Key] = Setter end
                 end
             end
+        end
+        -- Idle polling only compares live values; JSON/sorting is reserved for actual changes.
+        if not Immediate and not Changed and Auto.LastSignature and Auto.State == "saved"
+            and MatchesSavedSettings(self, Auto.Record) then
+            Auto.PendingAt, Auto.PendingSignature = nil, nil
+            return
         end
         local Ok, Snapshot = pcall(self.CaptureAutoSave, self)
         if not Ok then self:SetAutoSaveStatus("error", "Cannot serialize local settings") return end
@@ -9183,10 +9365,11 @@ local Library = { } do
             local policy = CreateAuthPolicy(config, env.NemesisAuthState[userKey], os.time)
             local context = { Connections = {}, Authorized = false, Closed = false, Policy = policy }
             local function Connect(signal, fn)
-                context.Connections[#context.Connections + 1] = signal:Connect(fn)
+                context.Connections[#context.Connections + 1] = Library:Connect(signal, fn)
             end
             local function Make(class, properties, parent)
                 local object = Instance.new(class)
+                if class == "ScreenGui" then Library.ExternalInstances[object] = true end
                 for name, value in pairs(properties) do object[name] = value end
                 object.Parent = parent
                 return object
@@ -9206,6 +9389,7 @@ local Library = { } do
                 for _, connection in ipairs(self.Connections) do connection:Disconnect() end
                 table.clear(self.Connections)
                 gui:Destroy()
+                Library.ExternalInstances[gui] = nil
                 if env.NemesisAuthGate == self then env.NemesisAuthGate = nil end
                 if Library.PendingAuth == self then Library.PendingAuth = nil end
             end
@@ -9598,6 +9782,7 @@ local Library = { } do
         local BootBackdrop = { Closed = false }
         Library.PendingBootBackdrop = BootBackdrop
         BootBackdrop.Gui = Instance.new("ScreenGui")
+        Library.ExternalInstances[BootBackdrop.Gui] = true
         BootBackdrop.Gui.Name = "NemesisBootBackdrop"
         BootBackdrop.Gui.IgnoreGuiInset = true
         BootBackdrop.Gui.ResetOnSpawn = false
@@ -9618,6 +9803,7 @@ local Library = { } do
             if self.Connection then self.Connection:Disconnect(); self.Connection = nil end
             if self.Tween then pcall(function() self.Tween:Cancel() end) end
             self.Gui:Destroy()
+            Library.ExternalInstances[self.Gui] = nil
         end
         
         function BootBackdrop:Hide()
@@ -9658,6 +9844,7 @@ local Library = { } do
     Library.Bootstrap = function(Self, Params)
         Params = Params or {}
         if Library.Unloaded then return nil, "library.unloaded" end
+        return Library:RunOwned(function()
         if Library.BootSession then return Library.BootSession end
         if Library.Bootstrapping then
             repeat task.wait() until not Library.Bootstrapping or Library.Unloaded
@@ -9682,6 +9869,7 @@ local Library = { } do
         Library.BootSession = Session
         Library.PendingBootBackdrop = nil
         return Session
+        end)
     end
 
     Library.CompleteBootstrap = function(Self)
