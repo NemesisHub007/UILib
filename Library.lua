@@ -1790,6 +1790,7 @@ local Library = { } do
     -- Explicitly follow Roblox Settings > Camera Sensitivity.
     -- Cache updates rather than reading services for every mouse movement.
     Library.CursorSupport.CameraSensitivity = 1
+    Library.CursorSupport.UIMovementMultiplier = 1
     do
         local Cursor = Library.CursorSupport
         local Ok, Settings = pcall(function() return UserSettings():GetService("UserGameSettings") end)
@@ -1812,7 +1813,9 @@ local Library = { } do
 
     function Library.CursorSupport:GetVirtualMouseDelta(Input)
         local Engine = self.EngineSensitivity or 1
-        local Gain = (self.CameraSensitivity or 1) / (Engine > 0 and Engine or 1)
+        -- Camera sensitivity remains the source; convert it to a usable UI speed.
+        local Gain = (self.CameraSensitivity or 1) * (self.UIMovementMultiplier or 1)
+            / (Engine > 0 and Engine or 1)
         return Vector2.new(Input.Delta.X * Gain, Input.Delta.Y * Gain)
     end
     local MoveMouseRelative = SafeClone(mousemoverel)
