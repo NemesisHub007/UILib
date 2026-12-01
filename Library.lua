@@ -476,6 +476,12 @@ local Library = { } do
         Direction = Enum.EasingDirection.Out
     }
 
+    Library.VirtualInput = {
+        Objects = setmetatable({}, { __mode = "k" }),
+        Signals = setmetatable({}, { __mode = "k" }),
+        Pressed = {}, Hovered = setmetatable({}, { __mode = "k" })
+    }
+
     Library.Create = function(Self, Class, Properties)
         assert(not Library.Unloaded, "library.unloaded")
         local Inst = Instance.new(Class)
@@ -522,6 +528,19 @@ local Library = { } do
             Inst.Parent = TargetParent
         end
 
+        if Inst:IsA("GuiObject") then
+            local Entry = { Events = {} }
+            Library.VirtualInput.Objects[Inst] = Entry
+            local Names = { "InputBegan", "InputEnded", "MouseEnter", "MouseLeave" }
+            if Inst:IsA("GuiButton") then
+                for _, Name in { "Activated", "MouseButton1Down", "MouseButton1Up", "MouseButton1Click" } do
+                    table.insert(Names, Name)
+                end
+            end
+            for _, Name in Names do
+                Library.VirtualInput.Signals[Inst[Name]] = { Object = Inst, Name = Name, Entry = Entry }
+            end
+        end
         return setmetatable(Data, Library)
     end
 
@@ -576,6 +595,23 @@ local Library = { } do
     Library.Connect = function(Self, Signal, Callback)
         if Library.Unloaded then return nil end
         Callback = OwnedCallback(Callback)
+        local VirtualSignal = type(Signal) == "string" and Self.Instance
+            and Library.VirtualInput.Signals[Self.Instance[Signal]] or Library.VirtualInput.Signals[Signal]
+        local VirtualCallback = Callback
+        if VirtualSignal then
+            Callback = function(...)
+                local Cursor = Library.CursorSupport
+                if Cursor and Cursor.Virtual and Cursor.Active then
+                    local Input = ...
+                    local PointerEvent = VirtualSignal.Name ~= "InputBegan" and VirtualSignal.Name ~= "InputEnded"
+                    if PointerEvent or (Input and (Input.UserInputType == Enum.UserInputType.MouseButton1
+                        or Input.UserInputType == Enum.UserInputType.MouseButton2
+                        or Input.UserInputType == Enum.UserInputType.MouseButton3
+                        or Input.UserInputType == Enum.UserInputType.MouseMovement)) then return end
+                end
+                return VirtualCallback(...)
+            end
+        end
         local Connection
 
         if type(Signal) == "string" and Self.Instance then
@@ -606,6 +642,11 @@ local Library = { } do
             Connection = Signal:Connect(Callback)
         end
 
+        if VirtualSignal then
+            local Events = VirtualSignal.Entry.Events
+            Events[VirtualSignal.Name] = Events[VirtualSignal.Name] or {}
+            table.insert(Events[VirtualSignal.Name], { Callback = VirtualCallback, Connection = Connection })
+        end
         table.insert(Library.Connections, Connection)
         return Connection
     end
@@ -1015,6 +1056,156 @@ local Library = { } do
         Library.ThemeDirty = true
     end
 
+    function Library:GetPointerLocation()
+        local Cursor = self.CursorSupport
+        if Cursor and Cursor.Active and Cursor.Virtual and Cursor.LatestPointer then
+            return Cursor.LatestPointer
+        end
+        return UserInputService:GetMouseLocation()
+    end
+
+    function Library:GetPointerPosition(Input)
+        local Cursor = self.CursorSupport
+        local Kind = Input.UserInputType
+        if Cursor and Cursor.Active and Cursor.Virtual and (Kind == Enum.UserInputType.MouseMovement
+            or Kind == Enum.UserInputType.MouseButton1 or Kind == Enum.UserInputType.MouseButton2
+            or Kind == Enum.UserInputType.MouseButton3) then
+            local Point = self:GetPointerLocation()
+
+            return Vector3.new(Point.X, Point.Y, 0)
+        end
+        return Input.Position
+    end
+
+    function Library.VirtualInput:Bounds(Object, Point)
+        local Pos, Size = Object.AbsolutePosition, Object.AbsoluteSize
+        return Point.X >= Pos.X and Point.Y >= Pos.Y
+            and Point.X < Pos.X + Size.X and Point.Y < Pos.Y + Size.Y
+    end
+
+    function Library.VirtualInput:Layer(Object, Point)
+        if not Object.Parent or not self:Bounds(Object, Point) then return nil end
+        local Current, Depth, Root = Object, 0, nil
+        while Current do
+            if Current:IsA("GuiObject") then
+                if not Current.Visible then return nil end
+                if Current.ClipsDescendants and not self:Bounds(Current, Point) then return nil end
+                Depth += 1
+            elseif Current:IsA("ScreenGui") then
+                if not Current.Enabled then return nil end
+                Root = Current
+            end
+            Current = Current.Parent
+        end
+        if not Root then return nil end
+        -- UnusedHolder has no live screen GUI and cannot receive virtual input.
+        return Root.DisplayOrder, Object.ZIndex, Depth
+    end
+
+    function Library.VirtualInput:Hit(Point)
+        local Best, Order, Z, Depth
+        for Object, Entry in self.Objects do
+            local Interactive = Object:IsA("GuiButton") or Object:IsA("TextBox")
+                or Object:IsA("ScrollingFrame") or Entry.Events.InputBegan
+            if not Interactive or (Library.InputShield and Object == Library.InputShield.Instance) then continue end
+            local A, B, C = self:Layer(Object, Point)
+            if A and (not Best or A > Order or (A == Order and (B > Z or (B == Z and C > Depth)))) then
+                Best, Order, Z, Depth = Object, A, B, C
+            end
+        end
+        return Best
+    end
+
+    function Library.VirtualInput:Fire(Object, Name, ...)
+        local Entry = self.Objects[Object]
+        local List = Entry and Entry.Events[Name]
+        if not List then return end
+        local Count = #List
+        for Index = 1, Count do
+            local Handler = List[Index]
+            if Handler.Connection.Connected then Handler.Callback(...) end
+        end
+    end
+
+    function Library.VirtualInput:Hover()
+        local Point = Library:GetPointerLocation()
+        local Target = self:Hit(Point)
+        local Next = {}
+        for Object, Entry in self.Objects do
+            if (Entry.Events.MouseEnter or Entry.Events.MouseLeave) and Target
+                and (Object == Target or Target:IsDescendantOf(Object)) and self:Layer(Object, Point) then
+                Next[Object] = true
+            end
+        end
+        local Previous = self.Hovered
+        self.Hovered = Next
+        for Object in Previous do
+            if not Next[Object] then self:Fire(Object, "MouseLeave", Point.X, Point.Y) end
+        end
+        for Object in Next do
+            if not Previous[Object] then self:Fire(Object, "MouseEnter", Point.X, Point.Y) end
+        end
+    end
+
+    function Library.VirtualInput:Begin(Input)
+        local Kind = Input.UserInputType
+        if Kind ~= Enum.UserInputType.MouseButton1 and Kind ~= Enum.UserInputType.MouseButton2
+            and Kind ~= Enum.UserInputType.MouseButton3 then return end
+        local Point = Library:GetPointerLocation()
+        local Target = self:Hit(Point)
+        self.Pressed[Kind] = Target
+        if not Target then return end
+        if Kind == Enum.UserInputType.MouseButton1 then
+            local Focused = UserInputService:GetFocusedTextBox()
+            if Focused and Focused ~= Target then Focused:ReleaseFocus(false) end
+            if Target:IsA("TextBox") then Target:CaptureFocus() end
+        end
+        local Current = Target
+        while Current do
+            self:Fire(Current, "InputBegan", Input)
+            Current = Current.Parent
+        end
+        if Kind == Enum.UserInputType.MouseButton1 then
+            self:Fire(Target, "MouseButton1Down", Point.X, Point.Y)
+        end
+    end
+
+    function Library.VirtualInput:Finish(Input)
+        local Kind = Input.UserInputType
+        local Target = self.Pressed[Kind]
+        self.Pressed[Kind] = nil
+        if not Target or not Target.Parent then return end
+        local Point = Library:GetPointerLocation()
+        local Current = Target
+        while Current do
+            self:Fire(Current, "InputEnded", Input)
+            Current = Current.Parent
+        end
+        if Kind == Enum.UserInputType.MouseButton1 then
+            self:Fire(Target, "MouseButton1Up", Point.X, Point.Y)
+            if self:Hit(Point) == Target then
+                self:Fire(Target, "MouseButton1Click", Point.X, Point.Y)
+                self:Fire(Target, "Activated", Input, 1)
+            end
+        end
+    end
+
+    function Library.VirtualInput:Scroll(Input)
+        if Input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
+        local Target = self:Hit(Library:GetPointerLocation())
+        while Target and not Target:IsA("ScrollingFrame") do Target = Target.Parent end
+        if not Target or not Target.ScrollingEnabled then return end
+        local Canvas, Size = Target.AbsoluteCanvasSize, Target.AbsoluteSize
+        local Delta = Input.Position.Z * 36
+        if Target.ScrollingDirection == Enum.ScrollingDirection.X then
+            Target.CanvasPosition = Vector2.new(math.clamp(Target.CanvasPosition.X - Delta, 0,
+                math.max(0, Canvas.X - Size.X)), Target.CanvasPosition.Y)
+        else
+            Target.CanvasPosition = Vector2.new(Target.CanvasPosition.X, math.clamp(Target.CanvasPosition.Y - Delta,
+                0, math.max(0, Canvas.Y - Size.Y)))
+        end
+    end
+
     Library.OnHover = function(Self, OnEnter, OnLeave)
         Library:Connect(Self.Instance.MouseEnter, OnEnter)
         Library:Connect(Self.Instance.MouseLeave, OnLeave)
@@ -1029,7 +1220,7 @@ local Library = { } do
     end
 
     local function IsOverObject(Object)
-        local Position = UserInputService:GetMouseLocation() - Vector2.new(0, GuiInset)
+        local Position = Library:GetPointerLocation()
         local Corner = Object.AbsolutePosition
         local Size = Object.AbsoluteSize
 
@@ -1161,7 +1352,7 @@ local Library = { } do
             if Dragging then return end
             if PerFrame then
                 -- IgnoreGuiInset is true: absolute GUI bounds and mouse position use screen pixels.
-                local Pointer = IsClick and UserInputService:GetMouseLocation() or Input.Position
+                local Pointer = IsClick and Library:GetPointerLocation() or Library:GetPointerPosition(Input)
                 local Point = Vector2.new(Pointer.X, Pointer.Y)
                 if not IsVisibleAt(Gui, Point) then return end
                 -- Buttons, text inputs and scrollbars retain their own gestures.
@@ -1182,7 +1373,7 @@ local Library = { } do
             Moved = false
             if PerFrame then Library.ActiveMenuDrags[Gui] = true end
             ActiveInput = Input
-            local Mouse = IsClick and UserInputService:GetMouseLocation() or Input.Position
+            local Mouse = IsClick and Library:GetPointerLocation() or Library:GetPointerPosition(Input)
             DragStart = Vector2.new(Mouse.X, Mouse.Y)
 
             local Scale = Library:GetScreenScale()
@@ -1211,7 +1402,7 @@ local Library = { } do
             if MouseReleased or Input == ActiveInput then
                 if Gui.Parent and Gui.Visible then
                     local Pointer = ActiveInput.UserInputType == Enum.UserInputType.Touch
-                        and ActiveInput.Position or UserInputService:GetMouseLocation()
+                        and Library:GetPointerPosition(ActiveInput) or Library:GetPointerLocation()
                     Set(Vector2.new(Pointer.X, Pointer.Y))
                 end
                 StopDrag()
@@ -1234,7 +1425,7 @@ local Library = { } do
                 local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
                 local MouseDrag = ActiveInput.UserInputType == Enum.UserInputType.MouseButton1
                 if not ((MouseDrag and IsMove) or (not MouseDrag and Input == ActiveInput)) then return end
-                local Pointer = MouseDrag and UserInputService:GetMouseLocation() or ActiveInput.Position
+                local Pointer = MouseDrag and Library:GetPointerLocation() or Library:GetPointerPosition(ActiveInput)
                 Set(Vector2.new(Pointer.X, Pointer.Y))
             end)
         end
@@ -1244,7 +1435,7 @@ local Library = { } do
                 if not Dragging or not ActiveInput then return end
                 if not Gui.Parent or not Gui.Visible then StopDrag() return end
                 local Position = ActiveInput.UserInputType == Enum.UserInputType.Touch
-                    and ActiveInput.Position or UserInputService:GetMouseLocation()
+                    and Library:GetPointerPosition(ActiveInput) or Library:GetPointerLocation()
                 Set(Vector2.new(Position.X, Position.Y))
             end)
         end
@@ -1598,6 +1789,9 @@ local Library = { } do
         if self.Gui then self.Gui.Enabled = false end
         if not self.Active and not self.SavedMouse then return end
         self.Active = false
+        self.Virtual = false
+        table.clear(Library.VirtualInput.Pressed)
+        table.clear(Library.VirtualInput.Hovered)
         self.LatestPointer, self.CameraGesture, self.PendingMenuRestore = nil, nil, nil
         local Saved = self.SavedMouse
         if Saved then
@@ -1617,7 +1811,7 @@ local Library = { } do
     end
 
     function Library.CursorSupport:Update()
-        if not self.Ready then return end
+        if not self.Ready or self.WindowFocused == false then return end
         local Guard = rawget(Library, "InputGuard")
         local Auth = rawget(Library, "PendingAuth")
         local Open = not Library.Unloaded and ((Guard and Guard.Active)
@@ -1629,11 +1823,13 @@ local Library = { } do
                 Behavior = UserInputService.MouseBehavior,
                 Icon = UserInputService.MouseIconEnabled
             }
-            self.LatestPointer = UserInputService:GetMouseLocation()
+            if not self.Virtual then self.LatestPointer = UserInputService:GetMouseLocation() end
             self.Active = true
         end
         if not self:Ensure() then
             -- Leave a native fallback if the provider itself is temporarily unavailable.
+            self.Virtual = false
+            UserInputService.MouseBehavior = Enum.MouseBehavior.Default
             UserInputService.MouseIconEnabled = true
             return
         end
@@ -1645,9 +1841,11 @@ local Library = { } do
             self.LatestPointer = UserInputService:GetMouseLocation()
         end
         self.CameraGesture = CameraGesture
-        if Mouse and not CameraGesture and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
-            UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        local Behavior = self.Virtual and Enum.MouseBehavior.LockCurrentPosition or Enum.MouseBehavior.Default
+        if Mouse and not CameraGesture and UserInputService.MouseBehavior ~= Behavior then
+            UserInputService.MouseBehavior = Behavior
         end
+        if self.Virtual then Library.VirtualInput:Hover() end
         if self.PendingMenuRestore and Guard and Guard.Active then
             self.PendingMenuRestore = nil
             self:RestoreMenuPointer()
@@ -1659,6 +1857,27 @@ local Library = { } do
         if self.Pointer.Visible ~= Visible then self.Pointer.Visible = Visible end
         self:UpdatePosition()
     end
+
+    do
+        local Cursor = Library.CursorSupport
+            Cursor.MoveConnection = Library:Connect(UserInputService.InputChanged, function(Input)
+                if Cursor.Ready and Cursor.Active and Input.UserInputType == Enum.UserInputType.MouseMovement
+                    and (Library.InputGuard.Active
+                        or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) then
+                    if Cursor.Virtual then
+                        local View = Workspace.CurrentCamera.ViewportSize
+                        local Point = Cursor.LatestPointer or Cursor.MenuPointer or UserInputService:GetMouseLocation()
+                        Cursor.LatestPointer = Vector2.new(
+                            math.clamp(Point.X + Input.Delta.X, 0, View.X - 1),
+                            math.clamp(Point.Y + Input.Delta.Y, 0, View.Y - 1))
+                        Cursor.MenuPointer = Cursor.LatestPointer
+                        Library.VirtualInput:Hover()
+                    else
+                        Cursor.LatestPointer = UserInputService:GetMouseLocation()
+                    end
+                end
+            end)
+        end
 
     Library.PrepareCursor = function(Self)
         local Cursor = Library.CursorSupport
@@ -1676,16 +1895,34 @@ local Library = { } do
             Cursor.LastError = tostring(not Bound and Failure or "cursor.render_binding_failed")
             error(Cursor.LastError, 0)
         end
-        if not Cursor.MoveConnection then
-            Cursor.MoveConnection = Library:Connect(UserInputService.InputChanged, function(Input)
-                if Cursor.Ready and Cursor.Active and Input.UserInputType == Enum.UserInputType.MouseMovement
-                    and (Library.InputGuard.Active
-                        or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) then
-                    if Input.Delta.Magnitude > 0 then Cursor.PendingMenuRestore = nil end
-                    -- Sample before camera scripts can recenter the engine pointer.
-                    -- Only the render callback writes the displayed cursor position.
-                    Cursor.LatestPointer = UserInputService:GetMouseLocation()
+        if not Cursor.DispatchReady then
+            Cursor.DispatchReady = true
+            Library:Connect(UserInputService.WindowFocusReleased, function()
+                Cursor.WindowFocused = false
+                Cursor.ResumeVirtual = Cursor.Virtual
+                Cursor.Virtual = false
+                if Cursor.Active then
+                    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+                    UserInputService.MouseIconEnabled = true
+                    if Cursor.Gui then Cursor.Gui.Enabled = false end
                 end
+                table.clear(Library.VirtualInput.Pressed)
+                table.clear(Library.VirtualInput.Hovered)
+            end)
+            Library:Connect(UserInputService.WindowFocused, function()
+                Cursor.WindowFocused = true
+                Cursor.Virtual = Cursor.ResumeVirtual == true and Library.InputGuard.Active
+                Cursor.ResumeVirtual = nil
+                Cursor:Update()
+            end)
+            Library:Connect(UserInputService.InputBegan, function(Input)
+                if Cursor.Active and Cursor.Virtual then Library.VirtualInput:Begin(Input) end
+            end)
+            Library:Connect(UserInputService.InputEnded, function(Input)
+                if Cursor.Active and Cursor.Virtual then Library.VirtualInput:Finish(Input) end
+            end)
+            Library:Connect(UserInputService.InputChanged, function(Input)
+                if Cursor.Active and Cursor.Virtual then Library.VirtualInput:Scroll(Input) end
             end)
         end
         Cursor.Ready = true
@@ -1695,6 +1932,7 @@ local Library = { } do
     Library:OnUnload(function()
         Library.CursorSupport:Release()
         Library.CursorSupport.Ready = false
+        for _, Data in Library.VirtualInput do table.clear(Data) end
     end)
 
     Library.Holder = Library:Create("ScreenGui", {
@@ -1813,13 +2051,13 @@ local Library = { } do
             Behavior = UserInputService.MouseBehavior,
             Icon = UserInputService.MouseIconEnabled
         }
-        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-        UserInputService.MouseIconEnabled = true
         local Cursor = self.CursorSupport
         Cursor.MenuPointer = Cursor.MenuPointer or Guard.Mouse.Position
-        Cursor:RestoreMenuPointer()
-        -- Retry once after camera scripts have processed the unlock this frame.
-        Cursor.PendingMenuRestore = true
+        Cursor.LatestPointer = Cursor.MenuPointer
+        Cursor.Virtual = UserInputService.MouseEnabled and not IsMobile
+        Cursor.PendingMenuRestore = nil
+        UserInputService.MouseBehavior = Cursor.Virtual and Enum.MouseBehavior.LockCurrentPosition or Enum.MouseBehavior.Default
+        UserInputService.MouseIconEnabled = false
         local WalkingKeys = {
             [Enum.KeyCode.W] = true, [Enum.KeyCode.A] = true,
             [Enum.KeyCode.S] = true, [Enum.KeyCode.D] = true,
@@ -1863,7 +2101,7 @@ local Library = { } do
                 Guard.Action, Sink, false, Enum.ContextActionPriority.High.Value + 10000,
                 Enum.UserInputType.Keyboard,
                 Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseButton2,
-                Enum.UserInputType.MouseButton3, Enum.UserInputType.MouseWheel,
+                Enum.UserInputType.MouseButton3, Enum.UserInputType.MouseWheel, Enum.UserInputType.MouseMovement,
                 Enum.UserInputType.Touch
             )
         end)
@@ -1910,6 +2148,96 @@ local Library = { } do
         Library:StampResting(Object, Property, Value)
     end
 
+    -- Event-driven frosted glass: one owned scene effect, no per-frame work.
+    Library.MenuGlass = {
+        Roots = setmetatable({}, { __mode = "k" }),
+        Surfaces = setmetatable({}, { __mode = "k" }),
+        Generation = 0, Radius = 22
+    }
+
+    function Library.MenuGlass:Track(Object, Window, GlassAlpha, Original)
+        self.Surfaces[Object] = { Owner = Window, Glass = GlassAlpha, Solid = Original }
+        if Window.BlurEnabled then
+            Library:StampResting(Object, "BackgroundTransparency", GlassAlpha)
+            Object.BackgroundTransparency = GlassAlpha
+        end
+    end
+
+    function Library.MenuGlass:ApplyWindow(Window, Instant)
+        for Object, Data in self.Surfaces do
+            if Data.Owner ~= Window or not Object.Parent then continue end
+            local Alpha = Window.BlurEnabled and Data.Glass or Data.Solid
+            Library:StampResting(Object, "BackgroundTransparency", Alpha)
+            if Data.Tween then Data.Tween:Cancel() Data.Tween = nil end
+            if Window.IsOpen then
+                if Instant then Object.BackgroundTransparency = Alpha
+                else Data.Tween = Library:Tween({ BackgroundTransparency = Alpha },
+                    TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), Object) end
+            end
+        end
+    end
+
+    function Library.MenuGlass:Update()
+        local Wanted = false
+        if not Library.Unloaded then
+            for _, Window in Library.Windows do
+                if Window.IsOpen and Window.BlurEnabled then Wanted = true break end
+            end
+        end
+        local Effect = self.Effect
+        if Effect and not Effect.Parent then self.Effect = nil Effect = nil end
+        if Wanted and not Effect then
+            local Created
+            local Ok, Failure = pcall(function()
+                Created = Instance.new("BlurEffect")
+                Created.Name = GenerateSafeName()
+                Created.Size = 0
+                Created.Enabled = false
+                Created.Parent = game:GetService("Lighting")
+            end)
+            if not Ok then
+                if Created then pcall(function() Created:Destroy() end) end
+                self.LastError = tostring(Failure)
+                return false, self.LastError
+            end
+            self.Effect, Effect = Created, Created
+            self.Target = nil
+        end
+        if not Effect then return true end
+        if self.Target == Wanted then return true end
+        self.Target = Wanted
+        self.Generation += 1
+        local Generation = self.Generation
+        if self.Completion then self.Completion:Disconnect() self.Completion = nil end
+        if self.Tween then self.Tween:Cancel() self.Tween = nil end
+        Effect.Enabled = true
+        local Tween = Library:Tween({ Size = Wanted and self.Radius or 0 },
+            TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), Effect)
+        self.Tween = Tween
+        if not Wanted and Tween then
+            self.Completion = Tween.Completed:Once(function(State)
+                if State == Enum.PlaybackState.Completed and self.Generation == Generation
+                    and self.Effect == Effect and not self.Target then Effect.Enabled = false end
+            end)
+        end
+        self.LastError = nil
+        return true
+    end
+
+    function Library.MenuGlass:Destroy()
+        self.Generation += 1
+        if self.Completion then self.Completion:Disconnect() self.Completion = nil end
+        if self.Tween then self.Tween:Cancel() self.Tween = nil end
+        if self.Effect then self.Effect:Destroy() self.Effect = nil end
+        for _, Data in self.Surfaces do
+            if Data.Tween then Data.Tween:Cancel() end
+        end
+        table.clear(self.Roots)
+        table.clear(self.Surfaces)
+        self.Target = nil
+    end
+    Library:OnUnload(function() Library.MenuGlass:Destroy() end)
+
     local function MakeFrame(Params)
         local Frame = Library:Create("Frame", {
             Parent = Params.Parent,
@@ -1952,6 +2280,17 @@ local Library = { } do
             }):AddToTheme({ Color = Params.Stroke })
         end
 
+        if Params.GlassSurface then
+            local Root = Frame.Instance.Parent
+            while Root do
+                local Owner = Library.MenuGlass.Roots[Root]
+                if Owner then
+                    Library.MenuGlass:Track(Frame.Instance, Owner, Params.GlassSurface, Params.Alpha or 0)
+                    break
+                end
+                Root = Root.Parent
+            end
+        end
         return Frame
     end
 
@@ -2304,7 +2643,7 @@ local Library = { } do
 
         Library:Connect(UserInputService.InputBegan, function(Input)
             if Input.UserInputType == Enum.UserInputType.Touch then
-                TouchStart = Input.Position
+                TouchStart = Library:GetPointerPosition(Input)
             end
         end)
 
@@ -2313,10 +2652,10 @@ local Library = { } do
             if Input.UserInputType ~= Enum.UserInputType.Touch then return end
             if not TouchStart then return end
 
-            local Delta = Input.Position - TouchStart
+            local Delta = Library:GetPointerPosition(Input) - TouchStart
             if math.abs(Delta.X) > 12 or math.abs(Delta.Y) > 12 then return end
 
-            local Position = Input.Position
+            local Position = Library:GetPointerPosition(Input)
             local ShieldLevel = 0
 
             for Panel, Level in Library.TouchShields do
@@ -2351,7 +2690,7 @@ local Library = { } do
 
         if Span == 0 then return 0 end
 
-        return math.clamp((Input.Position[Axis] - Base) / Span, 0, 1)
+        return math.clamp((Library:GetPointerPosition(Input)[Axis] - Base) / Span, 0, 1)
     end
 
     -- Dispatch movement only to grabbed controls, regardless of the number of sliders.
@@ -3447,6 +3786,7 @@ local Library = { } do
             Name = Params.Name or "Nemesis",
             ShowKeybinds = true,
             ShowArrayList = true,
+            BlurEnabled = Params.Blur == true,
             Icon = Params.Icon or "layers",
             IsOpen = Params.Visible ~= false,
             Tabs = { },
@@ -3483,17 +3823,20 @@ local Library = { } do
         Items.Main = MakeFrame({
             Parent = Items.Root.Instance,
             Size = UDim2.fromOffset(W, H),
-            Color = "Background",
+            Color = "Background", GlassSurface = 0.76,
             Round = 14,
             Stroke = "Border", StrokeThickness = 1.5, StrokeTransparency = 0.45,
             Clip = true,
             Z = 1
         })
 
+        Library.MenuGlass.Roots[Items.Main.Instance] = Window
+        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.36, 0)
+
         Items.Rail = MakeFrame({
             Parent = Items.Main.Instance,
             Size = UDim2.fromOffset(RailW, H),
-            Color = "Section",
+            Color = "Section", GlassSurface = 0.70,
             Round = 14,
             Z = 2
         })
@@ -3502,7 +3845,7 @@ local Library = { } do
             Parent = Items.Rail.Instance,
             Pos = UDim2.fromOffset(RailW - 14, 0),
             Size = UDim2.fromOffset(14, H),
-            Color = "Section",
+            Color = "Section", GlassSurface = 0.70,
             Z = 2
         })
 
@@ -3547,13 +3890,13 @@ local Library = { } do
         MakeFrame({
             Parent = Items.Rail.Instance,
             Size = UDim2.fromOffset(48, H),
-            Color = "Background", Round = 14, Z = 2
+            Color = "Background", GlassSurface = 0.76, Round = 14, Z = 2
         })
         MakeFrame({
             Parent = Items.Rail.Instance,
             Pos = UDim2.fromOffset(24, 0),
             Size = UDim2.fromOffset(24, H),
-            Color = "Background", Z = 2
+            Color = "Background", GlassSurface = 0.76, Z = 2
         })
         MakeFrame({
             Parent = Items.Rail.Instance,
@@ -3566,7 +3909,7 @@ local Library = { } do
             Parent = Items.Main.Instance,
             Pos = UDim2.fromOffset(RailW, 0),
             Size = UDim2.fromOffset(BodyW, TopH),
-            Color = "Section",
+            Color = "Section", GlassSurface = 0.70,
             Round = 14,
             Z = 2
         })
@@ -3574,14 +3917,14 @@ local Library = { } do
         MakeFrame({
             Parent = Items.TopBar.Instance,
             Size = UDim2.fromOffset(14, TopH),
-            Color = "Section",
+            Color = "Section", GlassSurface = 0.70,
             Z = 2
         })
         MakeFrame({
             Parent = Items.TopBar.Instance,
             Pos = UDim2.fromOffset(0, TopH - 14),
             Size = UDim2.fromOffset(BodyW, 14),
-            Color = "Section",
+            Color = "Section", GlassSurface = 0.70,
             Z = 2
         })
 
@@ -3959,7 +4302,7 @@ local Library = { } do
 
         local function ApplyScale(Input)
             local Base = ScaleTrack.Instance
-            local Span = (Input.Position.X - Base.AbsolutePosition.X) / Base.AbsoluteSize.X
+            local Span = (Library:GetPointerPosition(Input).X - Base.AbsolutePosition.X) / Base.AbsoluteSize.X
 
             ScalePercent = Library:Round(50 + math.clamp(Span, 0, 1) * 100, 5)
 
@@ -4037,7 +4380,7 @@ local Library = { } do
             KeyIcon:Tween({ ImageColor3 = Library.Theme.DimText })
         end)
 
-        local KeyPanelW, KeyPanelH = 190, 124
+        local KeyPanelW, KeyPanelH = 190, 152
         local KeyPanel = MakeFrame({
             Parent = Library.UnusedHolder.Instance,
             Size = UDim2.fromOffset(KeyPanelW, KeyPanelH),
@@ -4089,6 +4432,9 @@ local Library = { } do
         SettingsSwitch("ArrayList", 92, function() return Window.ShowArrayList end, function(Value)
             Window.ShowArrayList = Value
             Window:RefreshArrayList()
+        end)
+        SettingsSwitch("Background blur", 120, function() return Window.BlurEnabled end, function(Value)
+            Window:SetBlur(Value)
         end)
 
         local KeyState = {
@@ -4244,6 +4590,14 @@ local Library = { } do
         for _, Refresh in SettingsSwitches do Refresh() end
 
         Window.Items = Items
+        function Window:SetBlur(Value, Instant)
+            self.BlurEnabled = Value == true
+            local Ok, Failure = Library.MenuGlass:Update()
+            if not Ok then self.BlurEnabled = false end
+            self.BlurError = Failure
+            Library.MenuGlass:ApplyWindow(self, Instant)
+            return Ok, Failure
+        end
         Items.Username:ChangeItemTheme({ TextColor3 = function()
             Library.RefreshNavigationTitle(Window)
             return Library.Theme.Text
@@ -4256,6 +4610,7 @@ local Library = { } do
 
         table.insert(Library.Windows, Window)
         Library:UpdateInputCapture()
+        Window:SetBlur(Window.BlurEnabled, true)
 
         function Window:Center()
             local CScale = Library:GetScreenScale()
@@ -4316,6 +4671,7 @@ local Library = { } do
             Window.IsOpen = Bool
             if Bool then Library:CompleteBootstrap() end
             Library:UpdateInputCapture()
+            if not Library.MenuGlass:Update() then Window:SetBlur(false, true) end
 
             if not Bool then
                 Library:CloseAllPopups()
@@ -5308,7 +5664,7 @@ local Library = { } do
         Items.Holder = MakeFrame({
             Parent = Column.Scroll.Instance,
             Size = UDim2.fromOffset(Column.Width, 40),
-            Color = "Section",
+            Color = "Section", GlassSurface = 0.72,
             Round = 5,
             Stroke = "Border", StrokeTransparency = 0.65,
             Z = 3
@@ -8940,7 +9296,7 @@ local Library = { } do
         for Index, Window in self.Windows do
             local Position = Window.Items.Root.Instance.Position
             UI.Windows[tostring(Index)] = {
-                Name = Window.Name, ShowKeybinds = Window.ShowKeybinds, ShowArrayList = Window.ShowArrayList,
+                Name = Window.Name, ShowKeybinds = Window.ShowKeybinds, ShowArrayList = Window.ShowArrayList, BlurEnabled = Window.BlurEnabled,
                 XScale = Position.X.Scale, X = Position.X.Offset,
                 YScale = Position.Y.Scale, Y = Position.Y.Offset,
                 Tab = Window.Current and Window.Current.Name or nil,
@@ -9042,7 +9398,7 @@ local Library = { } do
             local Sub = Tab and Tab.Current
             local Page = Sub and Sub.CurrentPage
             if Saved.Name ~= Window.Name or Saved.ShowKeybinds ~= Window.ShowKeybinds
-                or Saved.ShowArrayList ~= Window.ShowArrayList or Saved.X ~= Pos.X.Offset
+                or Saved.ShowArrayList ~= Window.ShowArrayList or (Saved.BlurEnabled == true) ~= Window.BlurEnabled or Saved.X ~= Pos.X.Offset
                 or Saved.Y ~= Pos.Y.Offset or Saved.XScale ~= Pos.X.Scale or Saved.YScale ~= Pos.Y.Scale
                 or Saved.Tab ~= (Tab and Tab.Name) or Saved.SubTab ~= (Sub and Sub.Name)
                 or Saved.PageTab ~= (Page and Page.Name) then return false end
@@ -9095,6 +9451,7 @@ local Library = { } do
                     if type(Saved) == "table" and Saved.Name == Window.Name then
                         if type(Saved.ShowKeybinds) == "boolean" then Window.ShowKeybinds = Saved.ShowKeybinds end
                         if type(Saved.ShowArrayList) == "boolean" then Window.ShowArrayList = Saved.ShowArrayList end
+                        Window:SetBlur(Saved.BlurEnabled == true, true)
                         if type(Saved.X) == "number" and type(Saved.Y) == "number"
                             and type(Saved.XScale) == "number" and type(Saved.YScale) == "number" then
                             Window.Items.Root.Instance.Position = UDim2.new(Saved.XScale, Saved.X, Saved.YScale, Saved.Y)
