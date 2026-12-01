@@ -1267,7 +1267,7 @@ local Library = { } do
         end
         for Tween in Library.ActiveTweens do Clean("tween", function() Tween:Cancel() end) end
         for Object in Library.ExternalInstances do Clean("external-instance", function() Object:Destroy() end) end
-        for _, Root in { Library.Holder, Library.PopupHolder, Library.UnusedHolder } do
+        for _, Root in { Library.Holder, Library.PopupHolder, Library.UnusedHolder, Library.InputShieldHolder } do
             if Root and Root.Instance then Clean("gui", function() Root.Instance:Destroy() end) end
         end
         for _, Name in { "Connections", "Threads", "CleanupTasks", "ActiveTweens", "ExternalInstances", "RenderBindings",
@@ -1304,18 +1304,80 @@ local Library = { } do
     end
 
     Library.CursorSupport = { Active = false, Ready = false, Binding = GenerateSafeName(), RetryAt = 0 }
+    function Library.CursorSupport:Draw()
+        local Scale = Library:GetScreenScale() * 0.85
+        local Width = math.max(6, math.floor(14 * Scale + 0.5))
+        local Height = math.max(8, math.floor(20 * Scale + 0.5))
+        if self.DrawWidth == Width and self.DrawHeight == Height then return end
+        local Glyph = {
+            "B", "BB", "BWB", "BWWB", "BWWWB", "BWWWWB",
+            "BWWWWWB", "BWWWWWWB", "BWWWWWWWB", "BWWWWWWWWB",
+            "BWWWWWWWWWB", "BWWWWWWWWWWB", "BWWWWWWBBBBBB",
+            "BWWBWWWB", "BWB.BWWB", "BB..BWWWB", "B....BWWB",
+            ".....BWWWB", "......BWWB", "......BBBB"
+        }
+        -- Resample the silhouette, then rebuild a full one-pixel outline at this size.
+        -- Scaling individual one-pixel strips can otherwise drop the bottom edge.
+        local Mask = { }
+        for Y = 0, Height - 1 do
+            local SourceY = math.min(19, math.floor((Y + 0.5) * 20 / Height))
+            local Line = Glyph[SourceY + 1]
+            local Row = { }
+            Mask[Y] = Row
+            for X = 0, Width - 1 do
+                local SourceX = math.min(13, math.floor((X + 0.5) * 14 / Width))
+                local Pixel = string.sub(Line, SourceX + 1, SourceX + 1)
+                Row[X] = Pixel ~= "" and Pixel ~= "."
+            end
+        end
+        local function Filled(X, Y)
+            local Row = Mask[Y]
+            return Row and Row[X] or false
+        end
+        local function PixelColor(X, Y)
+            if not Filled(X, Y) then return nil end
+            return Filled(X - 1, Y) and Filled(X + 1, Y)
+                and Filled(X, Y - 1) and Filled(X, Y + 1) and "Fill" or "Outline"
+        end
+        for _, Child in self.Visual:GetChildren() do Child:Destroy() end
+        local FillColor = Color3.fromRGB(12, 13, 16)
+        local OutlineColor = Color3.fromRGB(204, 208, 216)
+        for Y = 0, Height - 1 do
+            local X = 0
+            while X < Width do
+                local Color = PixelColor(X, Y)
+                local Right = X + 1
+                while Right < Width and PixelColor(Right, Y) == Color do Right += 1 end
+                if Color then
+                    local Pixel = Instance.new("Frame")
+                    Pixel.Name = GenerateSafeName()
+                    Pixel.BorderSizePixel = 0
+                    Pixel.BackgroundColor3 = Color == "Fill" and FillColor or OutlineColor
+                    Pixel.Position = UDim2.fromOffset(X, Y)
+                    Pixel.Size = UDim2.fromOffset(Right - X, 1)
+                    Pixel.Active = false
+                    Pixel.Parent = self.Visual
+                end
+                X = Right
+            end
+        end
+        self.Visual.Size = UDim2.fromOffset(Width, Height)
+        self.DrawWidth, self.DrawHeight = Width, Height
+    end
+
     function Library.CursorSupport:Ensure()
         -- cloneref can return a different Lua wrapper for the same engine instance.
         if self.Created and self.Gui and self.Gui:IsDescendantOf(SafeGuiParent) and self.Pointer
-            and self.Pointer:IsDescendantOf(self.Gui) and self.PointerScale
-            and self.PointerScale:IsDescendantOf(self.Pointer) then return true end
+            and self.Pointer:IsDescendantOf(self.Gui) and self.Visual
+            and self.Visual:IsDescendantOf(self.Pointer) then return true end
         if os.clock() < self.RetryAt then return false end
         self.RetryAt = os.clock() + 0.5
         local Recovering = self.Created == true
         if self.Gui then
             Library.ExternalInstances[self.Gui] = nil
             pcall(function() self.Gui:Destroy() end)
-            self.Gui, self.Pointer, self.PointerScale = nil, nil, nil
+            self.Gui, self.Pointer, self.Visual = nil, nil, nil
+            self.DrawWidth, self.DrawHeight = nil, nil
         end
         local Ok, Failure = pcall(function()
             local Parent, Provider = GetSafeGui()
@@ -1338,47 +1400,16 @@ local Library = { } do
             Pointer.Size = UDim2.fromOffset(0, 0)
             Pointer.Active = false
             Pointer.Parent = Gui
-            -- Keep the mouse hotspot unscaled; scale only the child arrow artwork.
+            -- Keep the hotspot unscaled and render the arrow on the physical pixel grid.
             local Visual = Instance.new("Frame")
+            self.Visual = Visual
             Visual.Name = GenerateSafeName()
             Visual.BackgroundTransparency = 1
             Visual.BorderSizePixel = 0
             Visual.Size = UDim2.fromOffset(14, 20)
             Visual.Active = false
             Visual.Parent = Pointer
-            local PointerScale = Instance.new("UIScale")
-            self.PointerScale = PointerScale
-            PointerScale.Scale = Library:GetScreenScale() * 0.85
-            PointerScale.Parent = Visual
-            -- Native GUI pixels avoid depending on the game's cursor image/assets.
-            local Glyph = {
-                "B", "BB", "BWB", "BWWB", "BWWWB", "BWWWWB",
-                "BWWWWWB", "BWWWWWWB", "BWWWWWWWB", "BWWWWWWWWB",
-                "BWWWWWWWWWB", "BWWWWWWWWWWB", "BWWWWWWBBBBBB",
-                "BWWBWWWB", "BWB.BWWB", "BB..BWWWB", "B....BWWB",
-                ".....BWWWB", "......BWWB", "......BBBB"
-            }
-            local FillColor = Color3.fromRGB(12, 13, 16)
-            local OutlineColor = Color3.fromRGB(204, 208, 216)
-            for Y, Line in Glyph do
-                local X = 1
-                while X <= #Line do
-                    local Color = string.sub(Line, X, X)
-                    local Last = X
-                    while string.sub(Line, Last + 1, Last + 1) == Color do Last += 1 end
-                    if Color ~= "." then
-                        local Pixel = Instance.new("Frame")
-                        Pixel.Name = GenerateSafeName()
-                        Pixel.BorderSizePixel = 0
-                        Pixel.BackgroundColor3 = Color == "W" and FillColor or OutlineColor
-                        Pixel.Position = UDim2.fromOffset(X - 1, Y - 1)
-                        Pixel.Size = UDim2.fromOffset(Last - X + 1, 1)
-                        Pixel.Active = false
-                        Pixel.Parent = Visual
-                    end
-                    X = Last + 1
-                end
-            end
+            self:Draw()
             Gui.Parent = Parent
             assert(Gui:IsDescendantOf(Parent), "cursor.mount_failed")
         end)
@@ -1387,7 +1418,8 @@ local Library = { } do
             if self.Gui then
                 Library.ExternalInstances[self.Gui] = nil
                 pcall(function() self.Gui:Destroy() end)
-                self.Gui, self.Pointer, self.PointerScale = nil, nil, nil
+                self.Gui, self.Pointer, self.Visual = nil, nil, nil
+                self.DrawWidth, self.DrawHeight = nil, nil
             end
             if not self.ReportedFailure then
                 self.ReportedFailure = true
@@ -1443,10 +1475,10 @@ local Library = { } do
             UserInputService.MouseIconEnabled = true
             return
         end
-        local Scale = Library:GetScreenScale() * 0.85
-        if self.PointerScale.Scale ~= Scale then self.PointerScale.Scale = Scale end
+        self:Draw()
         local Mouse = UserInputService.MouseEnabled
-        local CameraGesture = Mouse and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+        local CameraGesture = Mouse and not (Guard and Guard.Active)
+            and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
         if self.CameraGesture and not CameraGesture then
             self.LatestPointer = UserInputService:GetMouseLocation()
         end
@@ -1480,7 +1512,8 @@ local Library = { } do
         if not Cursor.MoveConnection then
             Cursor.MoveConnection = Library:Connect(UserInputService.InputChanged, function(Input)
                 if Cursor.Ready and Cursor.Active and Input.UserInputType == Enum.UserInputType.MouseMovement
-                    and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+                    and (Library.InputGuard.Active
+                        or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) then
                     -- Sample before camera scripts can recenter the engine pointer.
                     -- Only the render callback writes the displayed cursor position.
                     Cursor.LatestPointer = UserInputService:GetMouseLocation()
@@ -1518,38 +1551,46 @@ local Library = { } do
         ResetOnSpawn = false
     })
 
-    -- Consume gameplay wheel input while native menu scrolling remains available.
+    -- An unscaled input-only layer sits below every owned interactive UI root.
+    Library.InputShieldHolder = Library:Create("ScreenGui", {
+        Parent = SafeGuiParent,
+        Enabled = false,
+        ZIndexBehavior = Enum.ZIndexBehavior.Global,
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        DisplayOrder = Library.Holder.Instance.DisplayOrder - 1
+    })
+
     Library.InputGuard = {
         Active = false,
         Action = GenerateSafeName()
     }
 
     Library.InputShield = Library:Create("TextButton", {
-        Parent = Library.Holder.Instance,
+        Parent = Library.InputShieldHolder.Instance,
         Size = UDim2.fromScale(1, 1),
         Position = UDim2.fromOffset(0, 0),
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
         Text = "",
         AutoButtonColor = false,
-        Active = false,
+        Active = true,
+        Selectable = false,
         Modal = false,
         Visible = false,
-        ZIndex = 0
+        ZIndex = 1
     })
+    pcall(function() Library.InputShield.Instance.InputSink = Enum.InputSink.All end)
 
     function Library:ReleaseInputCapture()
         local Guard = self.InputGuard
         if not Guard or (not Guard.Active and not Guard.Mouse) then return end
         Guard.Active = false
         Guard.Generation = (Guard.Generation or 0) + 1
+        local Generation = Guard.Generation
         pcall(function() ContextActionService:UnbindAction(Guard.Action) end)
         if self.InputShield then self.InputShield.Instance.Visible = false end
-        local Focused = UserInputService:GetFocusedTextBox()
-        if Focused and (Focused:IsDescendantOf(self.Holder.Instance)
-            or Focused:IsDescendantOf(self.PopupHolder.Instance)) then
-            pcall(function() Focused:ReleaseFocus(false) end)
-        end
+        if self.InputShieldHolder then self.InputShieldHolder.Instance.Enabled = false end
         if Guard.Mouse then
             pcall(function()
                 UserInputService.MouseBehavior = Guard.Mouse.Behavior
@@ -1557,7 +1598,16 @@ local Library = { } do
             end)
         end
         Guard.Mouse = nil
-        Library.CursorSupport:Update()
+        -- Restore the game cursor before focus callbacks or any closing animation work.
+        Library.CursorSupport:Release()
+        local Focused = UserInputService:GetFocusedTextBox()
+        if Focused and (Focused:IsDescendantOf(self.Holder.Instance)
+            or Focused:IsDescendantOf(self.PopupHolder.Instance)) then
+            Library:Defer(function()
+                if Guard.Active or Guard.Generation ~= Generation then return end
+                pcall(function() Focused:ReleaseFocus(false) end)
+            end)
+        end
     end
 
     function Library:UpdateInputCapture()
@@ -1571,8 +1621,8 @@ local Library = { } do
 
         Guard.Active = true
         Guard.Generation = (Guard.Generation or 0) + 1
-        -- A full-screen modal button would also suppress normal camera gestures.
-        self.InputShield.Instance.Visible = false
+        self.InputShield.Instance.Visible = true
+        self.InputShieldHolder.Instance.Enabled = true
         Guard.Mouse = {
             Behavior = UserInputService.MouseBehavior,
             Icon = UserInputService.MouseIconEnabled
@@ -1587,8 +1637,26 @@ local Library = { } do
             [Enum.KeyCode.Thumbstick1] = true,
             [Enum.KeyCode.LeftShift] = true, [Enum.KeyCode.RightShift] = true
         }
+        local PointerTypes = {
+            [Enum.UserInputType.MouseButton1] = true,
+            [Enum.UserInputType.MouseButton2] = true,
+            [Enum.UserInputType.MouseButton3] = true,
+            [Enum.UserInputType.Touch] = true
+        }
+        local BlockedPresses = { }
         local function Sink(_, State, Input)
-            if Guard.Active and Input and Input.UserInputType == Enum.UserInputType.MouseWheel then
+            if not Guard.Active then return Enum.ContextActionResult.Pass end
+            if Input and Input.UserInputType == Enum.UserInputType.MouseWheel then
+                return Enum.ContextActionResult.Sink
+            end
+            if Input and PointerTypes[Input.UserInputType] then
+                local Key = Input.UserInputType == Enum.UserInputType.Touch and Input or Input.UserInputType
+                if State == Enum.UserInputState.End or State == Enum.UserInputState.Cancel then
+                    if not BlockedPresses[Key] then return Enum.ContextActionResult.Pass end
+                    BlockedPresses[Key] = nil
+                    return Enum.ContextActionResult.Sink
+                end
+                if State == Enum.UserInputState.Begin then BlockedPresses[Key] = true end
                 return Enum.ContextActionResult.Sink
             end
             if Input and WalkingKeys[Input.KeyCode] then return Enum.ContextActionResult.Pass end
@@ -1603,8 +1671,9 @@ local Library = { } do
             ContextActionService:BindActionAtPriority(
                 Guard.Action, Sink, false, Enum.ContextActionPriority.High.Value + 10000,
                 Enum.UserInputType.Keyboard,
-                Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseButton3,
-                Enum.UserInputType.MouseWheel
+                Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseButton2,
+                Enum.UserInputType.MouseButton3, Enum.UserInputType.MouseWheel,
+                Enum.UserInputType.Touch
             )
         end)
         Guard.LastError = not Ok and tostring(Failure) or nil
@@ -3977,6 +4046,7 @@ local Library = { } do
         end
 
         Window.FadeInfo = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        Window.CloseFadeInfo = TweenInfo.new(0.06, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
         function Window:SetOpen(Bool)
             if Library.Unloaded then return end
@@ -3989,14 +4059,14 @@ local Library = { } do
             end
 
             local Sub = Window.Current and Window.Current.Current
-            if Sub and Sub.SnapVisible then
+            if Bool and Sub and Sub.SnapVisible then
                 Sub:SnapVisible()
             end
 
             if Bool and Window.PlayIntro then
                 Window:PlayIntro()
             else
-                Items.Root:FadeDescendants(Bool, nil, Window.FadeInfo)
+                Items.Root:FadeDescendants(Bool, nil, Bool and Window.FadeInfo or Window.CloseFadeInfo)
             end
         end
 
