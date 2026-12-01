@@ -311,7 +311,7 @@ local Library = { } do
 
     Library.__index = Library
     Library.Version = "1.2"
-    Library.StyleVersion = 2
+    Library.StyleVersion = 3
     Library.PageTabsVersion = 1
     Library.ButtonRowsVersion = 1
     Library.WindowWidth = 960
@@ -330,17 +330,17 @@ local Library = { } do
         Accent = Color3.fromRGB(210, 48, 53)
     }
 
-    -- Charcoal/burgundy surfaces and the coral-rose Nemesis tree accent.
+    -- Neutral dark surfaces; rose is reserved for active controls and accents.
     Library.Theme = {
-        Background = Color3.fromRGB(17, 15, 17),
-        Section = Color3.fromRGB(23, 17, 21),
-        Element = Color3.fromRGB(34, 21, 28),
-        Light = Color3.fromRGB(43, 25, 34),
-        Hover = Color3.fromRGB(57, 30, 42),
-        Line = Color3.fromRGB(46, 29, 38),
-        Text = Color3.fromRGB(242, 233, 238),
-        DimText = Color3.fromRGB(153, 133, 144),
-        DimIcon = Color3.fromRGB(171, 143, 156),
+        Background = Color3.fromRGB(15, 17, 20),
+        Section = Color3.fromRGB(18, 20, 23),
+        Element = Color3.fromRGB(23, 26, 29),
+        Light = Color3.fromRGB(27, 29, 32),
+        Hover = Color3.fromRGB(34, 37, 41),
+        Line = Color3.fromRGB(29, 32, 36),
+        Text = Color3.fromRGB(233, 234, 236),
+        DimText = Color3.fromRGB(139, 143, 150),
+        DimIcon = Color3.fromRGB(153, 158, 166),
         Accent = Color3.fromRGB(255, 113, 151)
     }
 
@@ -1567,11 +1567,38 @@ local Library = { } do
         return true
     end
 
+    local MoveMouseRelative = SafeClone(mousemoverel)
+    local MoveMouseAbsolute = SafeClone(mousemoveabs)
+
+    function Library.CursorSupport:RestoreMenuPointer()
+        local Point = self.MenuPointer
+        if not Point or not UserInputService.MouseEnabled then return false end
+        local Camera = Workspace.CurrentCamera
+        if Camera then
+            local View = Camera.ViewportSize
+            Point = Vector2.new(math.clamp(Point.X, 0, math.max(0, View.X - 1)),
+                math.clamp(Point.Y, 0, math.max(0, View.Y - 1)))
+        end
+        local Current = UserInputService:GetMouseLocation()
+        local Delta = Point - Current
+        local Ok = math.abs(Delta.X) < 1 and math.abs(Delta.Y) < 1
+        if not Ok and MoveMouseRelative then
+            Ok = pcall(MoveMouseRelative, Delta.X, Delta.Y)
+        end
+        if not Ok and MoveMouseAbsolute then
+            Ok = pcall(MoveMouseAbsolute, Point.X, Point.Y)
+        end
+        -- Follow the real pointer so visual position and UI hit testing agree.
+        self.LatestPointer = UserInputService:GetMouseLocation()
+        self.MenuPointerRestoreError = not Ok and "cursor.mouse_move_unavailable" or nil
+        return Ok
+    end
+
     function Library.CursorSupport:Release()
         if self.Gui then self.Gui.Enabled = false end
         if not self.Active and not self.SavedMouse then return end
         self.Active = false
-        self.LatestPointer, self.CameraGesture = nil, nil
+        self.LatestPointer, self.CameraGesture, self.PendingMenuRestore = nil, nil, nil
         local Saved = self.SavedMouse
         if Saved then
             UserInputService.MouseBehavior = Saved.Behavior
@@ -1621,6 +1648,10 @@ local Library = { } do
         if Mouse and not CameraGesture and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
             UserInputService.MouseBehavior = Enum.MouseBehavior.Default
         end
+        if self.PendingMenuRestore and Guard and Guard.Active then
+            self.PendingMenuRestore = nil
+            self:RestoreMenuPointer()
+        end
         -- Own the visible pointer only while the menu/authentication is active.
         if Mouse and UserInputService.MouseIconEnabled then UserInputService.MouseIconEnabled = false end
         if self.Gui.Enabled ~= Mouse then self.Gui.Enabled = Mouse end
@@ -1650,6 +1681,7 @@ local Library = { } do
                 if Cursor.Ready and Cursor.Active and Input.UserInputType == Enum.UserInputType.MouseMovement
                     and (Library.InputGuard.Active
                         or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) then
+                    if Input.Delta.Magnitude > 0 then Cursor.PendingMenuRestore = nil end
                     -- Sample before camera scripts can recenter the engine pointer.
                     -- Only the render callback writes the displayed cursor position.
                     Cursor.LatestPointer = UserInputService:GetMouseLocation()
@@ -1721,6 +1753,11 @@ local Library = { } do
     function Library:ReleaseInputCapture()
         local Guard = self.InputGuard
         if not Guard or (not Guard.Active and not Guard.Mouse and not Guard.ActionBound) then return true end
+        if Guard.Active and UserInputService.MouseEnabled then
+            -- Save before restoring LockCenter, which may immediately recenter.
+            self.CursorSupport.MenuPointer = self.CursorSupport.LatestPointer
+                or UserInputService:GetMouseLocation()
+        end
         Guard.Active = false
         Guard.Generation = (Guard.Generation or 0) + 1
         local Generation = Guard.Generation
@@ -1766,11 +1803,17 @@ local Library = { } do
         self.InputShield.Instance.Visible = true
         self.InputShieldHolder.Instance.Enabled = true
         Guard.Mouse = {
+            Position = UserInputService:GetMouseLocation(),
             Behavior = UserInputService.MouseBehavior,
             Icon = UserInputService.MouseIconEnabled
         }
         UserInputService.MouseBehavior = Enum.MouseBehavior.Default
         UserInputService.MouseIconEnabled = true
+        local Cursor = self.CursorSupport
+        Cursor.MenuPointer = Cursor.MenuPointer or Guard.Mouse.Position
+        Cursor:RestoreMenuPointer()
+        -- Retry once after camera scripts have processed the unlock this frame.
+        Cursor.PendingMenuRestore = true
         local WalkingKeys = {
             [Enum.KeyCode.W] = true, [Enum.KeyCode.A] = true,
             [Enum.KeyCode.S] = true, [Enum.KeyCode.D] = true,
@@ -2144,18 +2187,57 @@ local Library = { } do
             {22, 70, 2, 1},
             {35, 70, 3, 1},
         }
-        for _, Rect in Silhouette do
-            MakeFrame({
-                Parent = Tree.Instance,
-                Pos = UDim2.new(Rect[1] / 64, -0.15, Rect[2] / 72, -0.15),
-                Size = UDim2.new(Rect[3] / 64, 0.3, Rect[4] / 72, 0.3),
-                -- Brand colors remain pink at the tips and coral at the trunk,
-                -- independently of user-selected control accents.
-                Raw = Color3.fromRGB(255, 159, 194):Lerp(
-                    Color3.fromRGB(255, 85, 99), (Rect[2] + Rect[4] / 2) / 72),
-                Z = 4
-            })
+        -- Rasterize coverage at the final screen resolution. Thin branches share
+        -- pixels instead of becoming disconnected subpixel Frame fragments.
+        local Pixels = {}
+        local function RenderTree()
+            if not Tree.Instance.Parent then return end
+            local Scale = Library:GetScreenScale()
+            local Width = math.max(1, math.floor(26 * Scale + 0.5))
+            local Height = math.max(1, math.floor(32 * Scale + 0.5))
+            Tree.Instance.Size = UDim2.fromOffset(Width / Scale, Height / Scale)
+            local Origin = Parent.AbsolutePosition
+            Tree.Instance.Position = UDim2.fromOffset(
+                (math.floor(Origin.X + 11 * Scale + 0.5) - Origin.X) / Scale,
+                (math.floor(Origin.Y + 14 * Scale + 0.5) - Origin.Y) / Scale)
+            local Coverage = {}
+            for _, Rect in Silhouette do
+                local X0, Y0 = Rect[1] * Width / 64, Rect[2] * Height / 72
+                local X1, Y1 = (Rect[1] + Rect[3]) * Width / 64, (Rect[2] + Rect[4]) * Height / 72
+                for Y = math.floor(Y0), math.min(Height - 1, math.ceil(Y1) - 1) do
+                    for X = math.floor(X0), math.min(Width - 1, math.ceil(X1) - 1) do
+                        local Area = (math.min(X1, X + 1) - math.max(X0, X))
+                            * (math.min(Y1, Y + 1) - math.max(Y0, Y))
+                        local Index = Y * Width + X + 1
+                        Coverage[Index] = (Coverage[Index] or 0) + Area
+                    end
+                end
+            end
+            local Count = 0
+            for Y = 0, Height - 1 do
+                local Color = Color3.fromRGB(255, 159, 194):Lerp(
+                    Color3.fromRGB(255, 85, 99), (Y + 0.5) / Height)
+                for X = 0, Width - 1 do
+                    local Alpha = math.clamp(Coverage[Y * Width + X + 1] or 0, 0, 1)
+                    if Alpha < 0.03 then continue end
+                    Count += 1
+                    local Pixel = Pixels[Count]
+                    if not Pixel then
+                        Pixel = MakeFrame({ Parent = Tree.Instance, Raw = Color, Z = 4 })
+                        Pixels[Count] = Pixel
+                    end
+                    Pixel.Instance.Visible = true
+                    Pixel.Instance.Position = UDim2.fromOffset(X / Scale, Y / Scale)
+                    Pixel.Instance.Size = UDim2.fromOffset(1 / Scale, 1 / Scale)
+                    Pixel.Instance.BackgroundColor3 = Color
+                    SetRest(Pixel.Instance, "BackgroundTransparency", 1 - Alpha)
+                end
+            end
+            for Index = Count + 1, #Pixels do Pixels[Index].Instance.Visible = false end
         end
+        RenderTree()
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RenderTree)
+        Library:Connect(Parent:GetPropertyChangedSignal("AbsolutePosition"), RenderTree)
         return Tree
     end
 
@@ -8867,7 +8949,7 @@ local Library = { } do
             end
         end
 
-        -- Old autosaves contain the previous grey/lavender theme. Keep their
+        -- Earlier autosaves contain the previous menu palette. Keep their
         -- control values, but migrate their menu palette to the new defaults.
         local RestorePalette = Decoded.__style == Library.StyleVersion
         if RestorePalette and type(Decoded.__theme) == "table" then
