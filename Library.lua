@@ -6349,7 +6349,21 @@ local Library = { } do
             Section:RefreshDividers()
         end)
 
+        function Section:GetContentWidth()
+            if Params.Compact == false then return Section.Width end
+            local Width = math.max(160, math.ceil(MeasureText(Section.Name, 14, Section.Width, UiFont).X) + 24)
+            for _, Data in Section.Rows do
+                if Data.Visible == false then continue end
+                -- Toggles, sliders and custom rows keep their full control space.
+                if not Data.PreferredWidth then return Section.Width end
+                Width = math.max(Width, Data.PreferredWidth)
+            end
+            return math.min(Section.Width, Width)
+        end
         function Section:Reflow()
+            local RenderWidth = Section:GetContentWidth()
+            Section.RenderWidth = RenderWidth
+            Items.Header.Instance.Size = UDim2.fromOffset(RenderWidth, 28)
             local Y = 2
             local Visible = 0
 
@@ -6357,6 +6371,7 @@ local Library = { } do
                 local Shown = Data.Visible ~= false
 
                 Data.Frame.Instance.Visible = Shown
+                Data.Frame.Instance.Size = UDim2.fromOffset(RenderWidth, Data.Height)
 
                 if not Shown then continue end
 
@@ -6369,10 +6384,10 @@ local Library = { } do
 
             local FrameHeight = Visible > 0 and (Y + 4) or 0
 
-            Items.Frame.Instance.Size = UDim2.fromOffset(Section.Width, FrameHeight)
+            Items.Frame.Instance.Size = UDim2.fromOffset(RenderWidth, FrameHeight)
             Items.Holder.Instance.Visible = Visible > 0
             Section.Height = Visible > 0 and (28 + FrameHeight) or 0
-            Items.Holder.Instance.Size = UDim2.fromOffset(Section.Width, math.max(Section.Height, 1))
+            Items.Holder.Instance.Size = UDim2.fromOffset(RenderWidth, math.max(Section.Height, 1))
 
             Column:Reflow()
         end
@@ -7308,7 +7323,7 @@ local Library = { } do
         local RowHeight = 38
         -- Center between both dividers; reserve equal space above and below.
         local CenterY = RowHeight / 2
-        local Row = Section:AddRow(RowHeight, SearchName or Name)
+        local Row, RowData = Section:AddRow(RowHeight, SearchName or Name)
         local Items = { Row = Row }
         -- Reserve only the label's measured width plus a small gap, instead of
         -- pushing every field halfway across the card (even for short names).
@@ -7346,7 +7361,7 @@ local Library = { } do
             local Scale = Library:GetScreenScale()
             local Bounds, Origin = Row.Instance.AbsoluteSize, Row.Instance.AbsolutePosition
             local Gap = math.max(4, math.ceil(5 * Scale))
-            local Height = math.max(2, math.min(math.floor(24 * Scale + 0.5), math.floor(Bounds.Y) - Gap * 2))
+            local Height = math.max(2, math.min(math.floor((Flat and 22 or 24) * Scale + 0.5), math.floor(Bounds.Y) - Gap * 2))
             local Left = math.floor(Origin.X + FieldLeft * Scale + 0.5)
             local Right = math.floor(Origin.X + Bounds.X - 15 * Scale + 0.5)
             if Items.FieldWidth then Right = math.min(Right, Left + math.floor(Items.FieldWidth * Scale + 0.5)) end
@@ -7358,6 +7373,10 @@ local Library = { } do
         end
         function Items:SetFieldWidth(Width)
             self.FieldWidth = Width
+            if RowData and Flat then
+                RowData.PreferredWidth = FieldLeft + Width + 15
+                if rawget(Section, "Reflow") then Section:Reflow() end
+            end
             RefreshFieldGeometry()
         end
         Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshFieldGeometry)
@@ -7435,23 +7454,23 @@ local Library = { } do
 
         local Items = MakeFieldRow(Section, Dropdown.Name, nil, true)
         local function RefreshWidth()
-            local Widest = MeasureText("None", 15, 2000, UiFont).X
+            local Widest = MeasureText("None", 13, 2000, UiFont).X
             for _, Option in Dropdown.Options do
-                Widest = math.max(Widest, MeasureText(tostring(Option), 15, 2000, UiFont).X)
+                Widest = math.max(Widest, MeasureText(tostring(Option), 13, 2000, UiFont).X)
             end
             if Items.Selected then
-                Widest = math.max(Widest, MeasureText(Items.Selected.Instance.Text, 15, 2000, UiFont).X)
+                Widest = math.max(Widest, MeasureText(Items.Selected.Instance.Text, 13, 2000, UiFont).X)
             end
-            Items:SetFieldWidth(tonumber(Params.Width) or math.clamp(math.ceil(Widest) + 44, 84, 156))
+            Items:SetFieldWidth(tonumber(Params.Width) or math.clamp(math.ceil(Widest) + 30, 64, 132))
         end
         RefreshWidth()
 
         Items.Selected = MakeText({
             Parent = Items.Box.Instance,
             Text = "None",
-            TextSize = 15,
-            Pos = UDim2.fromOffset(11, 0),
-            Size = UDim2.new(1, -34, 1, 0),
+            TextSize = 13,
+            Pos = UDim2.fromOffset(8, 0),
+            Size = UDim2.new(1, -26, 1, 0),
             Color = "Text",
             Truncate = true,
             Z = 6
@@ -7461,8 +7480,8 @@ local Library = { } do
             Parent = Items.Box.Instance,
             Icon = "chevron-down",
             Anchor = Vector2.new(0.5, 0.5),
-            Pos = UDim2.new(1, -17, 0.5, 0),
-            Size = UDim2.fromOffset(16, 16),
+            Pos = UDim2.new(1, -11, 0.5, 0),
+            Size = UDim2.fromOffset(12, 12),
             Color = "DimIcon",
             Z = 6
         })
@@ -7472,8 +7491,8 @@ local Library = { } do
             local Box = Items.Box.Instance
             local Size = Box.AbsoluteSize
             -- An even physical size and integer center keep the icon's edges on pixels.
-            local Pixels = math.max(2, math.floor(16 * Scale / 2 + 0.5) * 2)
-            local CenterX = math.floor(Size.X - 17 * Scale + 0.5)
+            local Pixels = math.max(2, math.floor(12 * Scale / 2 + 0.5) * 2)
+            local CenterX = math.floor(Size.X - 11 * Scale + 0.5)
             local CenterY = math.floor(Size.Y / 2 + 0.5)
             Items.Arrow.Instance.Size = UDim2.fromOffset(Pixels / Scale, Pixels / Scale)
             Items.Arrow.Instance.Position = UDim2.fromOffset(
@@ -7622,6 +7641,7 @@ local Library = { } do
         function Group:Reflow()
             local Available = math.max(1, self.Width - 30)
             local X, Y = 0, 5
+            local UsedWidth = 0
             local Names = { }
             for _, Button in self.Buttons do
                 local TextW = math.ceil(MeasureText(Button.Name, 13, 2000, UiFont).X)
@@ -7629,6 +7649,7 @@ local Library = { } do
                 if X > 0 and X + Width > Available then X = 0; Y += 22 + self.Gap end
                 Button.Items.Frame.Instance.Position = UDim2.fromOffset(15 + X, Y)
                 Button.Items.Frame.Instance.Size = UDim2.fromOffset(Width, 22)
+                UsedWidth = math.max(UsedWidth, X + Width)
                 X += Width + self.Gap
                 table.insert(Names, Button.Name)
             end
@@ -7637,6 +7658,7 @@ local Library = { } do
             if self.Data then
                 local Delta = Height - self.Data.Height
                 self.Data.Height = Height
+                self.Data.PreferredWidth = UsedWidth + 30
                 self.Data.Name = table.concat(Names, " ")
                 if rawget(self.Section, "Reflow") then
                     self.Section:Reflow()
