@@ -595,8 +595,18 @@ local Library = { } do
     Library.Connect = function(Self, Signal, Callback)
         if Library.Unloaded then return nil end
         Callback = OwnedCallback(Callback)
-        local VirtualSignal = type(Signal) == "string" and Self.Instance
-            and Library.VirtualInput.Signals[Self.Instance[Signal]] or Library.VirtualInput.Signals[Signal]
+        local VirtualSignal
+        if type(Signal) == "string" and Self.Instance then
+            -- RBXScriptSignal userdata need not retain identity across property
+            -- reads/GC. Bind by the stable GUI instance and event name instead.
+            local Entry = Library.VirtualInput.Objects[Self.Instance]
+            local Supported = Signal == "InputBegan" or Signal == "InputEnded" or Signal == "MouseEnter"
+                or Signal == "MouseLeave" or Signal == "Activated" or Signal == "MouseButton1Down"
+                or Signal == "MouseButton1Up" or Signal == "MouseButton1Click"
+            if Entry and Supported then VirtualSignal = { Object = Self.Instance, Name = Signal, Entry = Entry } end
+        else
+            VirtualSignal = Library.VirtualInput.Signals[Signal]
+        end
         local VirtualCallback = Callback
         if VirtualSignal then
             Callback = function(...)
@@ -1207,8 +1217,8 @@ local Library = { } do
     end
 
     Library.OnHover = function(Self, OnEnter, OnLeave)
-        Library:Connect(Self.Instance.MouseEnter, OnEnter)
-        Library:Connect(Self.Instance.MouseLeave, OnLeave)
+        Library.Connect({ Instance = Self.Instance }, "MouseEnter", OnEnter)
+        Library.Connect({ Instance = Self.Instance }, "MouseLeave", OnLeave)
     end
 
     Library.GetScreenScale = function(Self)
@@ -1275,7 +1285,7 @@ local Library = { } do
                 if Interactive and not WatchedControls[Object] then
                     WatchedControls[Object] = true
                     -- The control's native event owns this press regardless of UIS event order.
-                    Library:Connect(Object.InputBegan, function(Input)
+                    Library.Connect({ Instance = Object }, "InputBegan", function(Input)
                         if Input.UserInputType ~= Enum.UserInputType.MouseButton1
                             and Input.UserInputType ~= Enum.UserInputType.Touch then return end
                         ClaimedInput = Input
@@ -1410,12 +1420,12 @@ local Library = { } do
         end)
         Library:Connect(UserInputService.WindowFocusReleased, StopDrag)
 
-        Library:Connect(Handle.InputBegan, BeginDrag)
+        Library.Connect({ Instance = Handle }, "InputBegan", BeginDrag)
         if PerFrame then
             Library:Connect(UserInputService.InputBegan, BeginDrag)
             for _, Surface in Surfaces or { } do
                 Surface.Active = true
-                Library:Connect(Surface.InputBegan, BeginDrag)
+                Library.Connect({ Instance = Surface }, "InputBegan", BeginDrag)
             end
         end
 
@@ -1758,6 +1768,36 @@ local Library = { } do
         return true
     end
 
+    -- Settings are observed once; motion callbacks only read cached numbers.
+    Library.CursorSupport.ClientSensitivity = 1
+    do
+        local Cursor = Library.CursorSupport
+        local Ok, Settings = pcall(function() return UserSettings():GetService("UserGameSettings") end)
+        if Ok and Settings then
+            local function RefreshSensitivity()
+                local Read, Value = pcall(function() return Settings.MouseSensitivity end)
+                if Read and type(Value) == "number" and Value == Value then
+                    Cursor.ClientSensitivity = math.clamp(Value, 0, 4)
+                end
+            end
+            RefreshSensitivity()
+            Library:Connect(Settings:GetPropertyChangedSignal("MouseSensitivity"), RefreshSensitivity)
+        end
+        local function RefreshEngineScale()
+            Cursor.EngineSensitivity = UserInputService.MouseDeltaSensitivity
+        end
+        RefreshEngineScale()
+        Library:Connect(UserInputService:GetPropertyChangedSignal("MouseDeltaSensitivity"), RefreshEngineScale)
+    end
+
+    function Library.CursorSupport:GetVirtualMouseDelta(Input)
+        local Engine = self.EngineSensitivity or 1
+        -- Remove game-side ADS/zoom scaling, then apply the client's own setting.
+        -- Do not change Roblox settings or multiply movement by interface scale/dt.
+        local Gain = (self.ClientSensitivity or 1) / (Engine > 0 and Engine or 1)
+        return Vector2.new(Input.Delta.X * Gain, Input.Delta.Y * Gain)
+    end
+
     local MoveMouseRelative = SafeClone(mousemoverel)
     local MoveMouseAbsolute = SafeClone(mousemoveabs)
 
@@ -1867,11 +1907,11 @@ local Library = { } do
                     if Cursor.Virtual then
                         local View = Workspace.CurrentCamera.ViewportSize
                         local Point = Cursor.LatestPointer or Cursor.MenuPointer or UserInputService:GetMouseLocation()
+                        local Delta = Cursor:GetVirtualMouseDelta(Input)
                         Cursor.LatestPointer = Vector2.new(
-                            math.clamp(Point.X + Input.Delta.X, 0, View.X - 1),
-                            math.clamp(Point.Y + Input.Delta.Y, 0, View.Y - 1))
+                            math.clamp(Point.X + Delta.X, 0, View.X - 1),
+                            math.clamp(Point.Y + Delta.Y, 0, View.Y - 1))
                         Cursor.MenuPointer = Cursor.LatestPointer
-                        Library.VirtualInput:Hover()
                     else
                         Cursor.LatestPointer = UserInputService:GetMouseLocation()
                     end
@@ -3408,7 +3448,7 @@ local Library = { } do
         local function Grabber(Object, Mode)
             local Watcher
 
-            Library:Connect(Object.InputBegan, function(Input)
+            Library.Connect({ Instance = Object }, "InputBegan", function(Input)
                 local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
                 local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
 
