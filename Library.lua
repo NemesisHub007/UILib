@@ -4227,7 +4227,7 @@ local Library = { } do
             Parent = Items.WallpaperClip.Instance,
             Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
             BorderSizePixel = 0, Image = "", ImageTransparency = 0,
-            ImageColor3 = Color3.fromRGB(61, 64, 72),
+            ImageColor3 = Color3.fromRGB(55, 55, 55),
             ScaleType = Enum.ScaleType.Crop, Active = false, ZIndex = 1
         })
         -- UICorner on the outer frame does not round its image descendants.
@@ -4261,8 +4261,7 @@ local Library = { } do
             Z = 2
         })
 
-        -- Continue the brand palette into named navigation, with a much
-        -- quieter burgundy tint than the narrow icon column.
+        -- Neutral charcoal navigation retains the dark bevel between columns.
         Items.NavigationBackdrop = MakeFrame({
             Parent = Items.Rail.Instance, Pos = UDim2.fromOffset(48, 0),
             Size = UDim2.new(1, -48, 1, 0), Raw = Color3.new(1, 1, 1),
@@ -4271,19 +4270,19 @@ local Library = { } do
         Library:Create("UIGradient", {
             Parent = Items.NavigationBackdrop.Instance, Rotation = 45,
             Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 18, 21)),
-                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(16, 17, 20)),
-                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(15, 16, 19)),
-                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(16, 17, 20)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(18, 18, 21))
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(16, 16, 17)),
+                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(14, 14, 15)),
+                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(12, 12, 13)),
+                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(14, 14, 15)),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 16, 17))
             })
         })
 
-        MakeFrame({
+        Items.NavigationLine = MakeFrame({
             Parent = Items.Rail.Instance,
             Pos = UDim2.fromOffset(RailW - 1, 0),
             Size = UDim2.fromOffset(1, H),
-            Color = "Line", Alpha = 0.55,
+            Raw = Color3.fromRGB(19, 19, 20), Alpha = 0.12,
             Z = 3
         })
 
@@ -4330,18 +4329,18 @@ local Library = { } do
         Library:Create("UIGradient", {
             Parent = RailSurface.Instance, Rotation = 45,
             Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(59, 26, 35)),
-                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(31, 19, 24)),
-                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(17, 16, 18)),
-                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(28, 18, 23)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(55, 24, 33))
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(29, 29, 30)),
+                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(20, 20, 21)),
+                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(13, 13, 14)),
+                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(18, 18, 19)),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(27, 27, 28))
             })
         })
         -- A soft dark bevel straddles the icon rail edge and fades into the
         -- adjacent navigation pane. It stays below buttons, labels and avatars.
         Items.RailDepth = MakeFrame({
             Parent = Items.Rail.Instance, Pos = UDim2.fromOffset(38, 0),
-            Size = UDim2.new(0, 34, 1, 0), Raw = Color3.fromRGB(5, 6, 9),
+            Size = UDim2.new(0, 34, 1, 0), Raw = Color3.fromRGB(5, 5, 6),
             OutlineFree = true, Z = 2
         })
         Library:Create("UIGradient", {
@@ -4381,12 +4380,38 @@ local Library = { } do
 
         Items.TopLine = MakeFrame({
             Parent = Items.TopBar.Instance,
-            Pos = UDim2.fromOffset(0, TopH - 2),
-            Size = UDim2.fromOffset(BodyW, 3),
-            Color = "Line", Alpha = 0.6,
-            Z = 3
+            Pos = UDim2.fromOffset(0, TopH - 1),
+            Size = UDim2.fromOffset(BodyW, 1),
+            Raw = Color3.fromRGB(27, 27, 28), Alpha = 0.25, Z = 3
         })
-
+        Items.BrandLine = MakeFrame({
+            Parent = Items.Rail.Instance,
+            Pos = UDim2.fromOffset(48, TopH - 1),
+            Size = UDim2.fromOffset(RailW - 48, 1),
+            Raw = Color3.fromRGB(19, 19, 20), Alpha = 0.12, Z = 3
+        })
+        local function RefreshNavigationSeams()
+            local Scale = Library:GetScreenScale()
+            local Origin = Items.Main.Instance.AbsolutePosition
+            local Boundary = math.floor(Items.TopBar.Instance.AbsolutePosition.X + 0.5)
+            local Baseline = math.floor(Origin.Y + TopH * Scale + 0.5) - 1
+            local RailOrigin = Items.Rail.Instance.AbsolutePosition
+            Items.NavigationLine.Instance.Position = UDim2.fromOffset(
+                (Boundary - 1 - RailOrigin.X) / Scale, 0)
+            Items.NavigationLine.Instance.Size = UDim2.new(0, 1 / Scale, 1, 0)
+            local HeaderOrigin = Items.TopBar.Instance.AbsolutePosition
+            Items.TopLine.Instance.Position = UDim2.fromOffset(
+                (Boundary - HeaderOrigin.X) / Scale, (Baseline - HeaderOrigin.Y) / Scale)
+            Items.TopLine.Instance.Size = UDim2.new(1, 0, 0, 1 / Scale)
+            local Start = math.floor(Origin.X + 48 * Scale + 0.5)
+            Items.BrandLine.Instance.Position = UDim2.fromOffset(
+                (Start - RailOrigin.X) / Scale, (Baseline - RailOrigin.Y) / Scale)
+            Items.BrandLine.Instance.Size = UDim2.fromOffset((Boundary - Start) / Scale, 1 / Scale)
+        end
+        Library:Connect(Items.TopBar.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshNavigationSeams)
+        Library:Connect(Items.Main.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshNavigationSeams)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshNavigationSeams)
+        RefreshNavigationSeams()
         Items.HubIcon = MakeNemesisTree(Items.Brand.Instance, Items.IconRailBackdrop.Instance)
 
         Items.SideTitle = MakeText({
@@ -5348,24 +5373,24 @@ local Library = { } do
         return { Enabled = Config.Enabled, Disabled = Config.Disabled }
     end
 
-    local function FitControlIcon(Glyph, Parent, X, Size)
+    local function FitControlIcon(Glyph, Parent, X, Size, FromLeft)
         local function Refresh()
             local Scale = Library:GetScreenScale()
-            local Bounds = Parent.AbsoluteSize
+            local Bounds, Origin = Parent.AbsoluteSize, Parent.AbsolutePosition
             local Pixels = math.max(2, math.floor(Size * Scale / 2 + 0.5) * 2)
-            local Left = math.floor(Bounds.X + X * Scale - Pixels + 0.5)
-            local Top = math.floor((Bounds.Y - Pixels) / 2 + 0.5)
+            local Edge = FromLeft and X * Scale or (Bounds.X + X * Scale - Pixels)
+            local Left = math.floor(Origin.X + Edge + 0.5) - Origin.X
+            -- Share a screen-pixel baseline across toggle badges and page icons.
+            local Top = math.floor(Origin.Y + (Bounds.Y - Pixels) / 2 + 0.5) + 1 - Origin.Y
             Glyph.Instance.AnchorPoint = Vector2.new(0, 0)
             Glyph.Instance.Size = UDim2.fromOffset(Pixels / Scale, Pixels / Scale)
-            Glyph.Instance.Position = UDim2.fromOffset(
-                Left / Scale, Top / Scale
-            )
+            Glyph.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
         end
+        Library:Connect(Parent:GetPropertyChangedSignal("AbsolutePosition"), Refresh)
         Library:Connect(Parent:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Refresh)
         Refresh()
     end
-
     local function BuildStatusIcon(Parent, X, Config, Owner, HasValue)
         Config = NormalizeStatus(Config, HasValue)
         local Badge = { Config = Config, Kind = false, Visible = true }
@@ -5483,6 +5508,31 @@ local Library = { } do
         Items.Username.Instance.Text = Text
     end
 
+    -- Center against the rendered background, not two independently rounded
+    -- logical coordinates. This also follows animated bar height at 85% scale.
+    local function AlignNavigationAccent(Bar, Surface)
+        local Object, Background = Bar.Instance, Surface.Instance
+        Object.AnchorPoint = Vector2.new(0, 0)
+        local function Refresh()
+            local Parent = Object.Parent
+            if not Parent or not Background.Parent then return end
+            local Scale = Library:GetScreenScale()
+            local Top = math.floor(Background.AbsolutePosition.Y + 0.5)
+            local Bottom = math.floor(Background.AbsolutePosition.Y + Background.AbsoluteSize.Y + 0.5)
+            local Height = math.floor(Object.AbsoluteSize.Y + 0.5)
+            local PixelY = math.floor((Top + Bottom - Height) * 0.5 + 0.5)
+            local Y = (PixelY - Parent.AbsolutePosition.Y) / Scale
+            local Position = Object.Position
+            if math.abs(Position.Y.Offset - Y) > 0.0001 or Position.Y.Scale ~= 0 then
+                Object.Position = UDim2.new(Position.X.Scale, Position.X.Offset, 0, Y)
+            end
+        end
+        Library:Connect(Background:GetPropertyChangedSignal("AbsolutePosition"), Refresh)
+        Library:Connect(Background:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
+        Library:Connect(Object:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Refresh)
+        Refresh()
+    end
     Library.Tab = function(Self, Params)
         Params = Params or { }
 
@@ -5587,6 +5637,7 @@ local Library = { } do
             Size = UDim2.fromOffset(2, 0),
             Color = "Accent", Round = 1, Z = 4
         })
+        AlignNavigationAccent(Items.DockBar, Items.DockRow)
         Items.DockIcon = MakeImage({
             Parent = Items.DockRow.Instance,
             Icon = Tab.Icon,
@@ -5905,11 +5956,14 @@ local Library = { } do
             Size = UDim2.fromOffset(PillW, 34),
             Color = "Light",
             Round = 6,
-            OutlineFree = true,
             Clip = true,
             Z = 22
         })
 
+        Items.Pill.Stroke = Library:Create("UIStroke", {
+            Parent = Items.Pill.Instance, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+            Thickness = 1, Color = Color3.fromRGB(10, 10, 11), Transparency = 1
+        })
         SetRest(Items.Pill.Instance, "BackgroundTransparency", 1)
         Items.Pill.Instance.LayoutOrder = #Tab.Subs
 
@@ -5923,6 +5977,8 @@ local Library = { } do
             Color = "DimIcon",
             Z = 23
         })
+
+        FitControlIcon(Items.Icon, Items.Pill.Instance, 10, 15, true)
 
         Items.Label = MakeText({
             Parent = Items.Pill.Instance,
@@ -5941,6 +5997,7 @@ local Library = { } do
             Anchor = Vector2.new(0, 0.5), Pos = UDim2.new(0, RailMetrics.NavBarX, 0.5, 0),
             Size = UDim2.fromOffset(2, 0), Color = "Accent", Round = 1, Z = 23
         })
+        AlignNavigationAccent(Items.Bar, Items.Pill)
 
         Items.Hit = MakeButton({
             Parent = Items.Pill.Instance,
@@ -6032,7 +6089,7 @@ local Library = { } do
                 Parent = Items.PageButton.Instance, Icon = PageIcon,
                 Size = UDim2.fromOffset(16, 16), Color = "DimText", Z = 23
             })
-            FitControlIcon(Items.PageIcon, Items.PageButton.Instance, -(PageWidth - 28), 16)
+            FitControlIcon(Items.PageIcon, Items.PageButton.Instance, 12, 16, true)
         end
         Items.PageLabel = MakeText({
             Parent = Items.PageButton.Instance, Text = PageName, TextSize = 14,
@@ -6057,7 +6114,7 @@ local Library = { } do
 
         function SubTab:SetVisual(Active, Instant)
             if Items.Pill.Stroke then
-                local Alpha = Active and 0.8 or 1
+                local Alpha = Active and 0.25 or 1
                 Library:StampResting(Items.Pill.Stroke.Instance, "Transparency", Alpha)
                 Items.Pill.Stroke:Tween({ Transparency = Alpha }, Instant and TweenInfo.new(0) or nil)
             end
