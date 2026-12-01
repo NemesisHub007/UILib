@@ -4185,6 +4185,72 @@ local Library = { } do
                 NumberSequenceKeypoint.new(1, 0.015)
             })
         })
+        -- The third visual pane spans the header and every content page.
+        -- Keep both navigation columns outside this clipped wallpaper area.
+        Items.WallpaperClip = MakeFrame({
+            Parent = Items.Main.Instance, Pos = UDim2.fromOffset(RailW, 0),
+            Size = UDim2.fromOffset(BodyW, H), Clip = true,
+            OutlineFree = true, Z = 1
+        })
+        Items.Wallpaper = Library:Create("ImageLabel", {
+            Parent = Items.WallpaperClip.Instance,
+            Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+            BorderSizePixel = 0, Image = "", ImageTransparency = 0,
+            ImageColor3 = Color3.fromRGB(61, 64, 72),
+            ScaleType = Enum.ScaleType.Crop, Active = false, ZIndex = 1
+        })
+        -- Two crossed gradients make a soft vignette without extra assets.
+        for _, Rotation in { 0, 90 } do
+            local Shade = MakeFrame({
+                Parent = Items.WallpaperClip.Instance, Size = UDim2.fromScale(1, 1),
+                Raw = Color3.new(0, 0, 0), OutlineFree = true, Z = 1
+            })
+            Library:Create("UIGradient", {
+                Parent = Shade.Instance, Rotation = Rotation,
+                Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 0.16),
+                    NumberSequenceKeypoint.new(0.06, 0.55),
+                    NumberSequenceKeypoint.new(0.18, 0.94),
+                    NumberSequenceKeypoint.new(0.35, 1),
+                    NumberSequenceKeypoint.new(0.65, 1),
+                    NumberSequenceKeypoint.new(0.82, 0.94),
+                    NumberSequenceKeypoint.new(0.94, 0.55),
+                    NumberSequenceKeypoint.new(1, 0.16)
+                })
+            })
+        end
+        Library:Defer(function()
+            local RegisterAsset = getcustomasset or getsynasset
+            if type(RegisterAsset) ~= "function" or type(writefile) ~= "function" then
+                Window.WallpaperError = "Custom image assets are unavailable."
+                return
+            end
+            local Path = Library.AssetsFolder .. "/menu-wallpaper-gOWofKz.png"
+            local function IsPng(Body)
+                return type(Body) == "string" and #Body > 8
+                    and string.sub(Body, 1, 8) == "\137PNG\13\10\26\10"
+            end
+            local Ok, Asset = pcall(function()
+                local Cached = type(isfile) == "function" and isfile(Path)
+                    and type(readfile) == "function" and IsPng(readfile(Path))
+                if not Cached then
+                    local Body = SafeHttpGet("https://i.imgur.com/gOWofKz.png")
+                    assert(IsPng(Body), "Wallpaper download did not return a PNG image.")
+                    if Library.Unloaded then return nil end
+                    writefile(Path, Body)
+                end
+                return RegisterAsset(Path)
+            end)
+            if Library.Unloaded or not Items.Wallpaper.Instance.Parent then return end
+            if Ok and type(Asset) == "string" and #Asset > 0 then
+                Items.Wallpaper.Instance.Image = Asset
+                Library:Thread(function()
+                    pcall(function() ContentProvider:PreloadAsync({ Asset }) end)
+                end)
+            else
+                Window.WallpaperError = tostring(Asset)
+            end
+        end)
         Items.Rail = MakeFrame({
             Parent = Items.Main.Instance,
             Size = UDim2.fromOffset(RailW, H),
@@ -4292,7 +4358,7 @@ local Library = { } do
             Parent = Items.Main.Instance,
             Pos = UDim2.fromOffset(RailW, 0),
             Size = UDim2.fromOffset(BodyW, TopH),
-            Color = "Section", GlassSurface = 1,
+            Color = "Section", Alpha = 0.86, GlassSurface = 0.86,
             Round = 14,
             Z = 2
         })
@@ -4300,14 +4366,14 @@ local Library = { } do
         MakeFrame({
             Parent = Items.TopBar.Instance,
             Size = UDim2.fromOffset(14, TopH),
-            Color = "Section", GlassSurface = 1,
+            Color = "Section", Alpha = 0.86, GlassSurface = 0.86,
             Z = 2
         })
         MakeFrame({
             Parent = Items.TopBar.Instance,
             Pos = UDim2.fromOffset(0, TopH - 14),
             Size = UDim2.fromOffset(BodyW, 14),
-            Color = "Section", GlassSurface = 1,
+            Color = "Section", Alpha = 0.86, GlassSurface = 0.86,
             Z = 2
         })
 
@@ -6123,7 +6189,7 @@ local Library = { } do
         })
         Items.Surface = MakeFrame({
             Parent = Items.Holder.Instance, Size = UDim2.fromScale(1, 1),
-            Color = "Section", GlassSurface = 0.08,
+            Color = "Section", Alpha = 0.82, GlassSurface = 0.82,
             Round = 5, OutlineFree = true, Z = 3
         })
         Library:Create("UIGradient", {
