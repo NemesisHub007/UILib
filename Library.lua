@@ -4100,7 +4100,13 @@ local Library = { } do
 
     -- Run synchronously inside the visible bootstrap Actions queue.
     function Library:PreloadWallpaper()
-        if self.WallpaperAsset then return self.WallpaperAsset end
+        if self.WallpaperAsset then
+            if self.BootSession then
+                self.BootSession.WallpaperAsset = self.WallpaperAsset
+                self.BootSession.WallpaperReady = true
+            end
+            return self.WallpaperAsset
+        end
         local RegisterAsset = getcustomasset or getsynasset
         assert(type(RegisterAsset) == "function" and type(writefile) == "function",
             "wallpaper.custom_assets_unavailable")
@@ -4126,6 +4132,11 @@ local Library = { } do
         assert(not self.Unloaded, "library.unloaded")
         assert(Loaded, "wallpaper.preload_failed")
         self.WallpaperAsset = Asset
+        if self.BootSession then
+            self.BootSession.WallpaperAsset = Asset
+            self.BootSession.WallpaperReady = true
+            self.BootSession.WallpaperError = nil
+        end
         return Asset
     end
     Library.Window = function(Self, Params)
@@ -4133,6 +4144,7 @@ local Library = { } do
         local Session, Reason = Library:Bootstrap()
         assert(Session, Reason or "auth.required")
         assert(Session.CursorReady, Session.CursorError or "cursor.bootstrap_incomplete")
+        assert(Session.UIPreflightReady, Session.UIPreflightError or "ui.preflight_incomplete")
         assert(Session.WallpaperReady, Session.WallpaperError or "wallpaper.bootstrap_incomplete")
         Params.ActionsList = Session.Actions
 
@@ -4163,7 +4175,7 @@ local Library = { } do
             ShowArrayList = true,
             BlurEnabled = Params.Blur == true,
             Icon = Params.Icon or "layers",
-            IsOpen = Params.Visible ~= false,
+            IsOpen = Params.Visible ~= false and not Session.UIBootRunning,
             Tabs = { },
             Current = nil,
             NavigationW = RailW - 64,
@@ -5217,6 +5229,7 @@ local Library = { } do
 
         function Window:SetOpen(Bool)
             if Library.Unloaded then return end
+            if Bool and Session.UIBootRunning then return end
             Window.IsOpen = Bool
             if Bool then Library:CompleteBootstrap() end
             Library:UpdateInputCapture()
@@ -10908,7 +10921,14 @@ local Library = { } do
         Actions:SetVisible(true)
         -- Show Actions before executing any post-auth initialization.
         RunService.RenderStepped:Wait()
+        local Mounted, MountError = Actions:Run("hui.mount", function()
+            assert(not Library.Unloaded and Library.Holder.Instance.Parent, "hui.unavailable")
+            assert(Library.Holder.Instance.Parent == SafeGuiParent, "hui.bad_parent")
+            assert(Actions.Instance.Parent == Library.Holder.Instance, "hui.actions_unmounted")
+        end, 8)
+        if not Mounted then Actions:SetTitle("halt @ hui.mount") end
         local CursorReady, CursorError = Actions:Run("cursor.init", function()
+            assert(Mounted, MountError or "hui.mount_failed")
             Library:PrepareCursor()
         end, 8)
         if not CursorReady then
@@ -10919,16 +10939,33 @@ local Library = { } do
             Actions:SetTitle("halt @ cursor.init")
         end
         RunService.RenderStepped:Wait()
-        local WallpaperReady, WallpaperAsset = Actions:Run("wallpaper.preload", function()
-            return Library:PreloadWallpaper()
-        end, 8)
-        if not WallpaperReady then Actions:SetTitle("halt @ wallpaper.preload") end
-        RunService.RenderStepped:Wait()
         local Session = { Authorized = true, Auth = AuthContext, Actions = Actions,
             Backdrop = BootBackdrop, Completed = false, CursorReady = CursorReady,
-            CursorError = CursorError, WallpaperReady = WallpaperReady,
-            WallpaperAsset = WallpaperReady and WallpaperAsset or nil,
-            WallpaperError = not WallpaperReady and tostring(WallpaperAsset) or nil }
+            CursorError = CursorError, WallpaperReady = false, UIPreflightReady = false }
+        if CursorReady then
+            local Ready, Failure = Actions:Run("ui.preflight", function()
+                assert(not Library.Unloaded, "library.unloaded")
+                assert(Library.Holder.Instance.Parent and Library.PopupHolder.Instance.Parent, "ui.holders_unavailable")
+                assert(Library.UIScale.Instance.Scale > 0, "ui.invalid_scale")
+                assert(#Library.Windows == 0, "ui.already_constructed")
+                RunService.RenderStepped:Wait()
+                assert(not Library.Unloaded, "library.unloaded")
+            end, 8)
+            Session.UIPreflightReady = Ready
+            Session.UIPreflightError = not Ready and tostring(Failure) or nil
+            if Ready then
+                local Loaded, Asset = Actions:Run("wallpaper.preload", function()
+                    return Library:PreloadWallpaper()
+                end, 8)
+                Session.WallpaperReady = Loaded
+                Session.WallpaperAsset = Loaded and Asset or nil
+                Session.WallpaperError = not Loaded and tostring(Asset) or nil
+                if not Loaded then Actions:SetTitle("halt @ wallpaper.preload") end
+            else
+                Actions:SetTitle("halt @ ui.preflight")
+            end
+        end
+        RunService.RenderStepped:Wait()
         Library.NativeActions = Actions
         return Session
     end
@@ -10969,6 +11006,7 @@ local Library = { } do
         local Session = Library.BootSession
         if not Session or Session.Completed then return false end
         if not Session.WallpaperReady then return false end
+        if Session.UIBootRunning then return false end
         if not Session.ConfigCommitted then Library:CommitConfig() end
         RunService.RenderStepped:Wait()
         if Library.Unloaded or Session.Completed then return false end
@@ -10979,6 +11017,104 @@ local Library = { } do
         return true
     end
 
+    Library.FullBootstrapVersion = 1
+    Library.BootstrapUI = function(Self, Params)
+        Params = Params or {}
+        local Session, Reason = Library:Bootstrap(Params)
+        if not Session then return nil, Reason end
+        if Session.UIBootCompleted then return Session end
+        if Session.LastUIError then return nil, Session.LastUIError end
+        if Session.UIBootRunning then return nil, "ui.bootstrap_running" end
+        if not Session.CursorReady or not Session.UIPreflightReady or not Session.WallpaperReady then
+            return nil, Session.CursorError or Session.UIPreflightError or Session.WallpaperError
+                or "ui.bootstrap_incomplete"
+        end
+        assert(type(Params.BuildUI) == "function", "ui.builder_required")
+        local State = Params.State or { Errors = {}, Complete = false }
+        State.Errors = State.Errors or {}
+        Session.State = State
+        Session.UIBootRunning = true
+        local Actions = Session.Actions
+        local FirstWindow = #Library.Windows + 1
+        local Duration = Params.Duration or 8
+        local function Alive()
+            return not Library.Unloaded and not State.Destroyed
+                and Library.Holder.Instance.Parent and Actions.Instance.Parent
+        end
+        local function Fail(Name, Failure)
+            Session.UIBootRunning = false
+            Session.LastUIError = tostring(Failure)
+            State.Aborted, State.CriticalFailed = true, true
+            table.insert(State.Errors, { Name = Name, Error = Failure })
+            Actions:SetTitle("halt @ " .. Name)
+            for Index = FirstWindow, #Library.Windows do
+                Library.Windows[Index]:SetOpen(false)
+            end
+            if type(Params.OnFailure) == "function" then pcall(Params.OnFailure, Failure) end
+            return nil, Session.LastUIError
+        end
+        local function Step(Name, Callback)
+            return Actions:Run(Name, function()
+                assert(Alive(), "library.unloaded")
+                local Result = Callback()
+                assert(Alive(), "library.unloaded")
+                return Result
+            end, Duration)
+        end
+        State.Container = Library.Holder.Instance.Parent
+        for _, Stage in {
+            { Name = "hooks.patch", Callbacks = Params.Hooks, Flag = "HooksReady" },
+            { Name = "modules.init", Callbacks = Params.Modules, Flag = "ModulesReady" }
+        } do
+            local Ok, Failure = Step(Stage.Name, function()
+                for _, Initialize in ipairs(Stage.Callbacks or {}) do Initialize(Library, State) end
+                State[Stage.Flag] = true
+            end)
+            if not Ok then return Fail(Stage.Name, Failure) end
+        end
+        State.Ready = true
+        local WasSilent = Library.Silent
+        Library.Silent = true
+        local Built, Result = Step("ui.commit", Params.BuildUI)
+        Library.Silent = WasSilent
+        if not Built then return Fail("ui.commit", Result) end
+        Session.UIResult = Result
+        local Configured, Config = Step("cfg.load", function()
+            assert(#Library.Windows >= FirstWindow, "ui.no_window")
+            local Status = Library:CommitConfig()
+            assert(not Library.AutoSave.Blocked and not Library.AutoSave.LastError,
+                Library.AutoSave.LastError or "cfg.restore_failed")
+            return Status
+        end)
+        if not Configured then return Fail("cfg.load", Config) end
+        Session.ConfigConnection = Config
+        State.ConfigConnection, State.ConfigConnected = Config, Config.Connected
+        State.ConfigSnapshot = Library:GetConfig()
+        if Config.Connected then Actions:Step("cfg.connected", true, Duration)
+        else Actions:Warn("cfg.disconnected", Duration) end
+        RunService.RenderStepped:Wait()
+        if not Alive() then return Fail("ui.ready", "library.unloaded") end
+        Session.UIBootRunning = false
+        if not Library:CompleteBootstrap() and not Session.Completed then
+            return Fail("ui.ready", "ui.bootstrap_incomplete")
+        end
+        for Index = FirstWindow, #Library.Windows do Library.Windows[Index]:SetOpen(true) end
+        Session.UIBootCompleted, State.Complete = true, true
+        if not Config.Connected and Config.Reason == "cfg.pending" then
+            Library:Thread(function()
+                local Updated = Library:WaitForConfigReady(8)
+                if not Alive() then return end
+                Session.ConfigConnection = Updated
+                State.ConfigConnection, State.ConfigConnected = Updated, Updated.Connected
+                if Updated.Connected then Actions:Step("cfg.connected", true, Duration) end
+            end)
+        end
+        if Params.Notify ~= false then
+            Library:Notification({ Name = "Loaded", Description = "The library initialized successfully.",
+                Icon = "sparkles", Duration = 3 })
+        end
+        return Session
+    end
     Library.ActionsList = function(Self, Params)
         local Session, Reason = Library:Bootstrap({ Actions = Params })
         assert(Session, Reason or "auth.required")
