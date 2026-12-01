@@ -524,6 +524,9 @@ local Library = { } do
             ProtectGui(Inst)
         end
 
+        if Class == "UIStroke" and TargetParent and TargetParent:GetAttribute("NemesisNoOutline") then
+            Inst.Enabled = false
+        end
         if TargetParent ~= nil then
             Inst.Parent = TargetParent
         end
@@ -2251,7 +2254,7 @@ local Library = { } do
     function Library.MenuGlass:ApplyWindow(Window, Instant)
         local Gradient = Window.Items and Window.Items.GlassGradient
         if Gradient then Gradient.Instance.Enabled = Window.BlurEnabled end
-        if Window.RefreshMainOutline then Window:RefreshMainOutline() end
+
         for Object, Data in self.Surfaces do
             if Data.Owner ~= Window or not Object.Parent then continue end
             local Alpha = Window.BlurEnabled and Data.Glass or Data.Solid
@@ -2433,6 +2436,7 @@ local Library = { } do
             BackgroundColor3 = Params.Color and Library.Theme[Params.Color] or Color3.new(1, 1, 1)
         })
 
+        if Params.OutlineFree then Frame.Instance:SetAttribute("NemesisNoOutline", true) end
         if Params.PreservePalette then
             Frame.Instance:SetAttribute("NemesisPreservePalette", true)
         end
@@ -2451,7 +2455,7 @@ local Library = { } do
             Corner(Frame.Instance, Params.Round)
         end
 
-        if Params.Stroke then
+        if Params.Stroke and not Params.OutlineFree then
             Frame.Stroke = Library:Create("UIStroke", {
                 Parent = Frame.Instance,
                 ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
@@ -4007,37 +4011,25 @@ local Library = { } do
             Size = UDim2.fromOffset(W, H),
             Color = "Background", GlassSurface = 1,
             Round = 14,
-            Stroke = "Border", StrokeThickness = 1, StrokeTransparency = 1,
+            OutlineFree = true,
             Clip = true,
             Z = 1
         })
 
         Library.MenuGlass.Roots[Items.Main.Instance] = Window
-        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.22, 0)
+        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.18, 0)
         -- Let the actual scene colors pass through a subtle vertical variation
         -- in the single tint layer. Text/icons/controls retain their own opacity.
         Items.GlassGradient = Library:Create("UIGradient", {
             Parent = Items.Main.Instance, Rotation = 90, Enabled = Window.BlurEnabled,
             Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0.11),
-                NumberSequenceKeypoint.new(0.18, 0.035),
+                NumberSequenceKeypoint.new(0, 0.055),
+                NumberSequenceKeypoint.new(0.18, 0.02),
                 NumberSequenceKeypoint.new(0.55, 0),
-                NumberSequenceKeypoint.new(0.86, 0.025),
-                NumberSequenceKeypoint.new(1, 0.075)
+                NumberSequenceKeypoint.new(0.86, 0.015),
+                NumberSequenceKeypoint.new(1, 0.035)
             })
         })
-        function Window:RefreshMainOutline()
-            local Stroke = Items.Main.Stroke.Instance
-            Stroke.Thickness = 1 / Library:GetScreenScale()
-            local Alpha = self.BlurEnabled and 0.90 or 1
-            Library:StampResting(Stroke, "Transparency", Alpha)
-            Stroke.Transparency = Alpha
-        end
-        Window:RefreshMainOutline()
-        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), function()
-            Window:RefreshMainOutline()
-        end)
-
         Items.Rail = MakeFrame({
             Parent = Items.Main.Instance,
             Size = UDim2.fromOffset(RailW, H),
@@ -4262,7 +4254,7 @@ local Library = { } do
             Size = UDim2.fromOffset(SearchW, 30),
             Color = "Element",
             Round = 9,
-            Stroke = "Border", StrokeTransparency = 0.55,
+            OutlineFree = true,
             Z = 3
         })
 
@@ -5659,7 +5651,7 @@ local Library = { } do
             Size = UDim2.fromOffset(PillW, 34),
             Color = "Light",
             Round = 6,
-            Stroke = "Border", StrokeThickness = 1, StrokeTransparency = 1,
+            OutlineFree = true,
             Clip = true,
             Z = 22
         })
@@ -5936,20 +5928,37 @@ local Library = { } do
 
         local Items = { }
 
+        -- Layout container remains transparent; only its pixel-aligned inset
+        -- draws the card. Neither frame has a UIStroke or native border.
         Items.Holder = MakeFrame({
             Parent = Column.Scroll.Instance,
             Size = UDim2.fromOffset(Column.Width, 40),
-            Color = "Section", GlassSurface = 0.10,
-            Round = 5,
-            Z = 3
+            OutlineFree = true, Z = 3
         })
-        -- A restrained surface gradient separates the card from its controls.
+        Items.Surface = MakeFrame({
+            Parent = Items.Holder.Instance, Size = UDim2.fromScale(1, 1),
+            Color = "Section", GlassSurface = 0.08,
+            Round = 5, OutlineFree = true, Z = 3
+        })
         Library:Create("UIGradient", {
-            Parent = Items.Holder.Instance,
-            Rotation = 90,
-            Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.new(0.9, 0.9, 0.9))
+            Parent = Items.Surface.Instance, Rotation = 90,
+            Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.new(0.96, 0.96, 0.98))
         })
-        -- Keep card depth in the gradient without per-card blur surfaces.
+        local function RefreshCardSurface()
+            local Scale = Library:GetScreenScale()
+            local Origin = Items.Holder.Instance.AbsolutePosition
+            local Bounds = Items.Holder.Instance.AbsoluteSize
+            local Left, Top = math.floor(Origin.X + 0.5), math.floor(Origin.Y + 0.5)
+            local Right, Bottom = math.floor(Origin.X + Bounds.X + 0.5), math.floor(Origin.Y + Bounds.Y + 0.5)
+            Items.Surface.Instance.Position = UDim2.fromOffset((Left - Origin.X) / Scale, (Top - Origin.Y) / Scale)
+            Items.Surface.Instance.Size = UDim2.fromOffset(math.max(0, Right - Left) / Scale, math.max(0, Bottom - Top) / Scale)
+            Items.Surface.Instance:FindFirstChildOfClass("UICorner").CornerRadius =
+                UDim.new(0, math.max(2, math.floor(5 * Scale + 0.5)) / Scale)
+        end
+        RefreshCardSurface()
+        Library:Connect(Items.Holder.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshCardSurface)
+        Library:Connect(Items.Holder.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshCardSurface)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshCardSurface)
 
         Items.Header = MakeFrame({
             Parent = Items.Holder.Instance,
@@ -5995,7 +6004,7 @@ local Library = { } do
                     Divider.Instance.Position = UDim2.fromOffset(Left, Top)
                     Divider.Instance.Size = UDim2.fromOffset(Section.Width - 30, Thickness)
                     -- Register the intended opacity for subsequent menu fades too.
-                    SetRest(Divider.Instance, "BackgroundTransparency", 0.18)
+                    SetRest(Divider.Instance, "BackgroundTransparency", 0.55)
                 end
             end
         end
@@ -6043,7 +6052,7 @@ local Library = { } do
                 Parent = Frame.Instance,
                 Pos = UDim2.fromOffset(15, Height - 1),
                 Size = UDim2.fromOffset(Section.Width - 30, 1),
-                Color = "Border", Alpha = 0.3, Z = 5
+                Color = "Line", Alpha = 0.55, Z = 5
             })
 
             local Data = {
@@ -6110,7 +6119,7 @@ local Library = { } do
             Size = UDim2.fromOffset(34, 20),
             Color = "Element",
             Round = 10,
-            Stroke = "Line", StrokeTransparency = 0.82,
+            OutlineFree = true,
             Clip = true,
             Z = 5
         })
