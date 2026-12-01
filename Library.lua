@@ -1078,6 +1078,14 @@ local Library = { } do
     -- and native InputObject.Position use CoreUISafeInsets pixels, even for an
     -- IgnoreGuiInset ScreenGui. UIScale is already baked into absolute bounds.
     function Library:GetGuiPointerLocation()
+        local Cursor = self.CursorSupport
+        local Pointer = Cursor and Cursor.Pointer
+        if Cursor and Cursor.Active and Cursor.Virtual and Pointer and Pointer.Parent and Pointer.Visible then
+            -- Use the rendered zero-size hotspot itself. Its AbsolutePosition is
+            -- in exactly the same space as every target's AbsolutePosition and
+            -- already includes layout, safe insets and any ancestor scaling.
+            return Pointer.AbsolutePosition
+        end
         local Inset = GuiService:GetGuiInset()
         return self:GetPointerLocation() - Inset
     end
@@ -1147,7 +1155,7 @@ local Library = { } do
 
     function Library.VirtualInput:Hover()
         local Point = Library:GetGuiPointerLocation()
-        local ScreenPoint = Library:GetPointerLocation()
+        local ScreenPoint = Point + GuiService:GetGuiInset()
         local Target = self:Hit(Point)
         local Next = {}
         for Object, Entry in self.Objects do
@@ -1171,7 +1179,7 @@ local Library = { } do
         if Kind ~= Enum.UserInputType.MouseButton1 and Kind ~= Enum.UserInputType.MouseButton2
             and Kind ~= Enum.UserInputType.MouseButton3 then return end
         local Point = Library:GetGuiPointerLocation()
-        local ScreenPoint = Library:GetPointerLocation()
+        local ScreenPoint = Point + GuiService:GetGuiInset()
         local Target = self:Hit(Point)
         self.Pressed[Kind] = Target
         if not Target then return end
@@ -1196,7 +1204,7 @@ local Library = { } do
         self.Pressed[Kind] = nil
         if not Target or not Target.Parent then return end
         local Point = Library:GetGuiPointerLocation()
-        local ScreenPoint = Library:GetPointerLocation()
+        local ScreenPoint = Point + GuiService:GetGuiInset()
         local Current = Target
         while Current do
             self:Fire(Current, "InputEnded", Input)
@@ -1779,21 +1787,10 @@ local Library = { } do
         return true
     end
 
-    -- Settings are observed once; motion callbacks only read cached numbers.
-    Library.CursorSupport.ClientSensitivity = 1
+    -- Roblox already applies the client sensitivity to mouse movement. Only
+    -- remove game-side ADS/zoom delta scaling; never multiply client gain twice.
     do
         local Cursor = Library.CursorSupport
-        local Ok, Settings = pcall(function() return UserSettings():GetService("UserGameSettings") end)
-        if Ok and Settings then
-            local function RefreshSensitivity()
-                local Read, Value = pcall(function() return Settings.MouseSensitivity end)
-                if Read and type(Value) == "number" and Value == Value then
-                    Cursor.ClientSensitivity = math.clamp(Value, 0, 4)
-                end
-            end
-            RefreshSensitivity()
-            Library:Connect(Settings:GetPropertyChangedSignal("MouseSensitivity"), RefreshSensitivity)
-        end
         local function RefreshEngineScale()
             Cursor.EngineSensitivity = UserInputService.MouseDeltaSensitivity
         end
@@ -1803,12 +1800,9 @@ local Library = { } do
 
     function Library.CursorSupport:GetVirtualMouseDelta(Input)
         local Engine = self.EngineSensitivity or 1
-        -- Remove game-side ADS/zoom scaling, then apply the client's own setting.
-        -- Do not change Roblox settings or multiply movement by interface scale/dt.
-        local Gain = (self.ClientSensitivity or 1) / (Engine > 0 and Engine or 1)
+        local Gain = Engine > 0 and 1 / Engine or 1
         return Vector2.new(Input.Delta.X * Gain, Input.Delta.Y * Gain)
     end
-
     local MoveMouseRelative = SafeClone(mousemoverel)
     local MoveMouseAbsolute = SafeClone(mousemoveabs)
 
@@ -1923,6 +1917,8 @@ local Library = { } do
                             math.clamp(Point.X + Delta.X, 0, View.X - 1),
                             math.clamp(Point.Y + Delta.Y, 0, View.Y - 1))
                         Cursor.MenuPointer = Cursor.LatestPointer
+                        -- Update the visual before other UI movement listeners.
+                        Cursor:UpdatePosition()
                     else
                         Cursor.LatestPointer = UserInputService:GetMouseLocation()
                     end
