@@ -4203,11 +4203,11 @@ local Library = { } do
         Library:Create("UIGradient", {
             Parent = Items.NavigationBackdrop.Instance, Rotation = 45,
             Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(29, 20, 25)),
-                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(22, 18, 22)),
-                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(16, 17, 20)),
-                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(21, 18, 22)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(28, 20, 25))
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(29, 17, 30)),
+                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(22, 16, 25)),
+                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(16, 16, 21)),
+                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(21, 16, 25)),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(28, 17, 30))
             })
         })
 
