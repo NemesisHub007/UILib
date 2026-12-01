@@ -5941,16 +5941,15 @@ local Library = { } do
             Size = UDim2.fromOffset(Column.Width, 40),
             Color = "Section", GlassSurface = 0.10,
             Round = 5,
-            Stroke = "Border", StrokeTransparency = 0.42,
             Z = 3
         })
-        -- A restrained surface gradient and soft shadow separate the card from its controls.
+        -- A restrained surface gradient separates the card from its controls.
         Library:Create("UIGradient", {
             Parent = Items.Holder.Instance,
             Rotation = 90,
             Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.new(0.9, 0.9, 0.9))
         })
-        -- Keep card depth in the gradient and border without per-card blur surfaces.
+        -- Keep card depth in the gradient without per-card blur surfaces.
 
         Items.Header = MakeFrame({
             Parent = Items.Holder.Instance,
@@ -6111,7 +6110,7 @@ local Library = { } do
             Size = UDim2.fromOffset(34, 20),
             Color = "Element",
             Round = 10,
-            Stroke = "Border", StrokeTransparency = 0.55,
+            Stroke = "Line", StrokeTransparency = 0.82,
             Clip = true,
             Z = 5
         })
