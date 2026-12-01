@@ -1404,6 +1404,7 @@ local Library = { } do
         if self.Gui then self.Gui.Enabled = false end
         if not self.Active then return end
         self.Active = false
+        self.LatestPointer, self.CameraGesture = nil, nil
         local Saved = self.SavedMouse
         self.SavedMouse = nil
         if Saved then
@@ -1415,7 +1416,7 @@ local Library = { } do
     function Library.CursorSupport:UpdatePosition()
         if not self.Ready or not self.Active or not self.Pointer or not self.Pointer.Parent
             or not self.Pointer.Visible then return end
-        local Point = UserInputService:GetMouseLocation()
+        local Point = self.LatestPointer or UserInputService:GetMouseLocation()
         local Position = UDim2.fromOffset(Point.X, Point.Y)
         -- Direct assignment: no tween, interpolation or trailing position buffer.
         if self.Pointer.Position ~= Position then self.Pointer.Position = Position end
@@ -1434,6 +1435,7 @@ local Library = { } do
                 Behavior = UserInputService.MouseBehavior,
                 Icon = UserInputService.MouseIconEnabled
             }
+            self.LatestPointer = UserInputService:GetMouseLocation()
             self.Active = true
         end
         if not self:Ensure() then
@@ -1445,6 +1447,10 @@ local Library = { } do
         if self.PointerScale.Scale ~= Scale then self.PointerScale.Scale = Scale end
         local Mouse = UserInputService.MouseEnabled
         local CameraGesture = Mouse and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+        if self.CameraGesture and not CameraGesture then
+            self.LatestPointer = UserInputService:GetMouseLocation()
+        end
+        self.CameraGesture = CameraGesture
         if Mouse and not CameraGesture and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
             UserInputService.MouseBehavior = Enum.MouseBehavior.Default
         end
@@ -1463,13 +1469,23 @@ local Library = { } do
         Cursor.RetryAt = 0
         assert(Cursor:Ensure(), Cursor.LastError or "cursor.container_unavailable")
         local Bound, Failure = pcall(function()
-            return Library:BindRenderStep(Cursor.Binding, Enum.RenderPriority.Input.Value + 1, function()
+            return Library:BindRenderStep(Cursor.Binding, Enum.RenderPriority.Last.Value + 1, function()
                 Cursor:Update()
             end)
         end)
         if not Bound or Failure == false then
             Cursor.LastError = tostring(not Bound and Failure or "cursor.render_binding_failed")
             error(Cursor.LastError, 0)
+        end
+        if not Cursor.MoveConnection then
+            Cursor.MoveConnection = Library:Connect(UserInputService.InputChanged, function(Input)
+                if Cursor.Ready and Cursor.Active and Input.UserInputType == Enum.UserInputType.MouseMovement
+                    and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+                    -- Sample before camera scripts can recenter the engine pointer.
+                    -- Only the render callback writes the displayed cursor position.
+                    Cursor.LatestPointer = UserInputService:GetMouseLocation()
+                end
+            end)
         end
         Cursor.Ready = true
         Cursor:Update()
