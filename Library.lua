@@ -1787,10 +1787,22 @@ local Library = { } do
         return true
     end
 
-    -- Roblox already applies the client sensitivity to mouse movement. Only
-    -- remove game-side ADS/zoom delta scaling; never multiply client gain twice.
+    -- Explicitly follow Roblox Settings > Camera Sensitivity.
+    -- Cache updates rather than reading services for every mouse movement.
+    Library.CursorSupport.CameraSensitivity = 1
     do
         local Cursor = Library.CursorSupport
+        local Ok, Settings = pcall(function() return UserSettings():GetService("UserGameSettings") end)
+        if Ok and Settings then
+            local function RefreshCameraSensitivity()
+                local Read, Value = pcall(function() return Settings.MouseSensitivity end)
+                if Read and type(Value) == "number" and Value == Value then
+                    Cursor.CameraSensitivity = math.clamp(Value, 0, 4)
+                end
+            end
+            RefreshCameraSensitivity()
+            Library:Connect(Settings:GetPropertyChangedSignal("MouseSensitivity"), RefreshCameraSensitivity)
+        end
         local function RefreshEngineScale()
             Cursor.EngineSensitivity = UserInputService.MouseDeltaSensitivity
         end
@@ -1800,7 +1812,7 @@ local Library = { } do
 
     function Library.CursorSupport:GetVirtualMouseDelta(Input)
         local Engine = self.EngineSensitivity or 1
-        local Gain = Engine > 0 and 1 / Engine or 1
+        local Gain = (self.CameraSensitivity or 1) / (Engine > 0 and Engine or 1)
         return Vector2.new(Input.Delta.X * Gain, Input.Delta.Y * Gain)
     end
     local MoveMouseRelative = SafeClone(mousemoverel)
