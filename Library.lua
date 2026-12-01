@@ -2706,22 +2706,6 @@ local Library = { } do
     end
 
     local function MakeNemesisTree(Parent)
-        -- Brand backdrop only: charcoal center with subdued burgundy corners,
-        -- matching the supplied artwork without its lettering or extra symbols.
-        local Backdrop = MakeFrame({
-            Parent = Parent, Pos = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(42, 54),
-            Raw = Color3.new(1, 1, 1), Round = 8, OutlineFree = true, Z = 3
-        })
-        Library:Create("UIGradient", {
-            Parent = Backdrop.Instance, Rotation = 45,
-            Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(59, 26, 35)),
-                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(31, 19, 24)),
-                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(17, 16, 18)),
-                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(28, 18, 23)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(55, 24, 33))
-            })
-        })
         local Asset = GetNemesisTreeAsset()
         local Tree
         if not Asset then
@@ -2746,12 +2730,6 @@ local Library = { } do
             local X, Y = math.floor(Origin.X + 5 * Scale + 0.5), math.floor(Origin.Y + 8 * Scale + 0.5)
             Tree.Instance.Size = UDim2.fromOffset(Width / Scale, Height / Scale)
             Tree.Instance.Position = UDim2.fromOffset((X - Origin.X) / Scale, (Y - Origin.Y) / Scale)
-            local PadX = math.max(1, math.floor(2 * Scale + 0.5))
-            local PadY = math.max(1, math.floor(5 * Scale + 0.5))
-            Backdrop.Instance.Position = UDim2.fromOffset((X - PadX - Origin.X) / Scale, (Y - PadY - Origin.Y) / Scale)
-            Backdrop.Instance.Size = UDim2.fromOffset((Width + 2 * PadX) / Scale, (Height + 2 * PadY) / Scale)
-            Backdrop.Instance:FindFirstChildOfClass("UICorner").CornerRadius =
-                UDim.new(0, math.max(2, math.floor(8 * Scale + 0.5)) / Scale)
         end
         RefreshLogoGeometry()
         Library:Connect(Parent:GetPropertyChangedSignal("AbsolutePosition"), RefreshLogoGeometry)
@@ -4252,17 +4230,26 @@ local Library = { } do
 
         Items.SubBar.Instance.Visible = false
 
-        -- Compact icon rail, separated from the named navigation list.
-        MakeFrame({
-            Parent = Items.Rail.Instance,
-            Size = UDim2.fromOffset(48, H),
-            Color = "Background", GlassSurface = 1, Round = 14, Z = 2
+        -- A single brand background spans the original narrow icon column.
+        -- Extend its right corners beyond the rectangular clip, leaving only
+        -- the menu's matching top-left/bottom-left roundings visible.
+        Items.IconRailBackdrop = MakeFrame({
+            Parent = Items.Rail.Instance, Size = UDim2.new(0, 48, 1, 0),
+            Clip = true, OutlineFree = true, Z = 2
         })
-        MakeFrame({
-            Parent = Items.Rail.Instance,
-            Pos = UDim2.fromOffset(24, 0),
-            Size = UDim2.fromOffset(24, H),
-            Color = "Background", GlassSurface = 1, Z = 2
+        local RailSurface = MakeFrame({
+            Parent = Items.IconRailBackdrop.Instance, Size = UDim2.new(1, 14, 1, 0),
+            Raw = Color3.new(1, 1, 1), Round = 14, OutlineFree = true, Z = 2
+        })
+        Library:Create("UIGradient", {
+            Parent = RailSurface.Instance, Rotation = 45,
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(59, 26, 35)),
+                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(31, 19, 24)),
+                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(17, 16, 18)),
+                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(28, 18, 23)),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(55, 24, 33))
+            })
         })
         MakeFrame({
             Parent = Items.Rail.Instance,
