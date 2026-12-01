@@ -1307,14 +1307,15 @@ local Library = { } do
     function Library.CursorSupport:Ensure()
         -- cloneref can return a different Lua wrapper for the same engine instance.
         if self.Created and self.Gui and self.Gui:IsDescendantOf(SafeGuiParent) and self.Pointer
-            and self.Pointer:IsDescendantOf(self.Gui) then return true end
+            and self.Pointer:IsDescendantOf(self.Gui) and self.PointerScale
+            and self.PointerScale.Parent == self.Pointer then return true end
         if os.clock() < self.RetryAt then return false end
         self.RetryAt = os.clock() + 0.5
         local Recovering = self.Created == true
         if self.Gui then
             Library.ExternalInstances[self.Gui] = nil
             pcall(function() self.Gui:Destroy() end)
-            self.Gui, self.Pointer = nil, nil
+            self.Gui, self.Pointer, self.PointerScale = nil, nil, nil
         end
         local Ok, Failure = pcall(function()
             local Parent, Provider = GetSafeGui()
@@ -1337,6 +1338,11 @@ local Library = { } do
             Pointer.Size = UDim2.fromOffset(14, 20)
             Pointer.Active = false
             Pointer.Parent = Gui
+            -- Scale the arrow around its top-left hotspot, not its screen position.
+            local PointerScale = Instance.new("UIScale")
+            self.PointerScale = PointerScale
+            PointerScale.Scale = Library:GetScreenScale()
+            PointerScale.Parent = Pointer
             -- Native GUI pixels avoid depending on the game's cursor image/assets.
             local Glyph = {
                 "B", "BB", "BWB", "BWWB", "BWWWB", "BWWWWB",
@@ -1374,7 +1380,7 @@ local Library = { } do
             if self.Gui then
                 Library.ExternalInstances[self.Gui] = nil
                 pcall(function() self.Gui:Destroy() end)
-                self.Gui, self.Pointer = nil, nil
+                self.Gui, self.Pointer, self.PointerScale = nil, nil, nil
             end
             if not self.ReportedFailure then
                 self.ReportedFailure = true
@@ -1419,6 +1425,8 @@ local Library = { } do
             UserInputService.MouseIconEnabled = true
             return
         end
+        local Scale = Library:GetScreenScale()
+        if self.PointerScale.Scale ~= Scale then self.PointerScale.Scale = Scale end
         local Mouse = UserInputService.MouseEnabled
         local CameraGesture = Mouse and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
         if Mouse and not CameraGesture and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
