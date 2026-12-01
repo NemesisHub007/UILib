@@ -1138,9 +1138,19 @@ local Library = { } do
                 or Object:IsA("ScrollingFrame") or Entry.Events.InputBegan
             if not Interactive or (Library.InputShield and Object == Library.InputShield.Instance) then continue end
             local A, B, C = self:Layer(Object, Point)
-            if A and (not Best or A > Order or (A == Order and (B > Z or (B == Z and C > Depth)))) then
-                Best, Order, Z, Depth = Object, A, B, C
+            local Prefer = A and (not Best or A > Order)
+            if A and Best and A == Order then
+                -- A scrolling ancestor owns scrolling, not clicks on its
+                -- interactive descendants. Never let it swallow an option.
+                if Best:IsA("ScrollingFrame") and Object:IsDescendantOf(Best) then
+                    Prefer = true
+                elseif Object:IsA("ScrollingFrame") and Best:IsDescendantOf(Object) then
+                    Prefer = false
+                else
+                    Prefer = B > Z or (B == Z and C > Depth)
+                end
             end
+            if Prefer then Best, Order, Z, Depth = Object, A, B, C end
         end
         return Best
     end
@@ -3179,6 +3189,7 @@ local Library = { } do
             BackgroundTransparency = 1,
             ScrollBarThickness = 0,
             ScrollBarImageTransparency = 1,
+            ClipsDescendants = true,
             Selectable = false,
             Active = true,
             AutomaticCanvasSize = Enum.AutomaticSize.Y,
@@ -3230,7 +3241,7 @@ local Library = { } do
                 LineH = 16,
                 TextX = 11,
                 TextActiveX = 20,
-                Z = Level + 1
+                Z = Level + 5
             })
 
             local Data = {
@@ -4017,17 +4028,17 @@ local Library = { } do
         })
 
         Library.MenuGlass.Roots[Items.Main.Instance] = Window
-        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.18, 0)
+        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.10, 0)
         -- Let the actual scene colors pass through a subtle vertical variation
         -- in the single tint layer. Text/icons/controls retain their own opacity.
         Items.GlassGradient = Library:Create("UIGradient", {
             Parent = Items.Main.Instance, Rotation = 90, Enabled = Window.BlurEnabled,
             Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0.055),
-                NumberSequenceKeypoint.new(0.18, 0.02),
+                NumberSequenceKeypoint.new(0, 0.025),
+                NumberSequenceKeypoint.new(0.18, 0.01),
                 NumberSequenceKeypoint.new(0.55, 0),
-                NumberSequenceKeypoint.new(0.86, 0.015),
-                NumberSequenceKeypoint.new(1, 0.035)
+                NumberSequenceKeypoint.new(0.86, 0.008),
+                NumberSequenceKeypoint.new(1, 0.015)
             })
         })
         Items.Rail = MakeFrame({
@@ -6112,28 +6123,19 @@ local Library = { } do
             Z = 5
         })
 
+        -- Layout remains in menu units. This zero-size root cancels only the
+        -- inherited scale for its children, whose geometry is in screen pixels.
+        Items.PixelRoot = MakeFrame({ Parent = Row.Instance, Z = 5 })
+        Items.PixelScale = Library:Create("UIScale", { Parent = Items.PixelRoot.Instance, Scale = 1 })
         Items.Box = MakeFrame({
-            Parent = Row.Instance,
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -15, 0.5, 0),
+            Parent = Items.PixelRoot.Instance,
             Size = UDim2.fromOffset(34, 20),
-            Color = "Element",
-            Round = 10,
-            OutlineFree = true,
-            Clip = true,
-            Z = 5
+            Color = "Element", Round = 10, OutlineFree = true, Z = 5
         })
-
         Items.Circle = MakeFrame({
-            Parent = Items.Box.Instance,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 2, 0.5, 0),
-            Size = UDim2.fromOffset(16, 16),
-            Color = "DimText",
-            Round = 20,
-            Z = 6
+            Parent = Items.Box.Instance, Pos = UDim2.fromOffset(2, 2),
+            Size = UDim2.fromOffset(16, 16), Color = "DimText", Round = 8, Z = 6
         })
-
 
         Items.Hit = MakeButton({
             Parent = Row.Instance,
@@ -6143,30 +6145,28 @@ local Library = { } do
 
         Toggle.Items = Items
 
-        local Pad, InnerW, KnobSize, LeftPos, RightPos, Small
+        local Pad, KnobSize, LeftPos, RightPos, Small
         local function RefreshGeometry()
-            -- Snap absolute edges, not just local offsets: rows may start between screen pixels.
             local Scale = Library:GetScreenScale()
             local function Even(Value) return math.max(2, math.floor(Value * Scale / 2 + 0.5) * 2) end
-            local WidthPixels, HeightPixels = Even(34), Even(20)
-            local PadPixels = math.max(1, math.floor(2 * Scale + 0.5))
-            Pad = PadPixels / Scale
-            local BoxW, BoxH = WidthPixels / Scale, HeightPixels / Scale
+            local HeightPixels = Even(20)
+            local WidthPixels = HeightPixels + Even(14)
+            Pad = math.max(1, math.floor(2 * Scale + 0.5))
+            KnobSize = HeightPixels - Pad * 2
             local Bounds = Row.Instance.AbsoluteSize
             local Origin = Row.Instance.AbsolutePosition
             local Left = math.floor(Origin.X + Bounds.X - 15 * Scale - WidthPixels + 0.5) - Origin.X
             local Top = math.floor(Origin.Y + (Bounds.Y - HeightPixels) / 2 + 0.5) - Origin.Y
-            if Items.Box.Stroke then Items.Box.Stroke.Instance.Thickness = 1 / Scale end
-            Items.Box.Instance.AnchorPoint = Vector2.new(0, 0)
-            Items.Box.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
-            local Corner = Items.Box.Instance:FindFirstChildOfClass("UICorner")
-            if Corner then Corner.CornerRadius = UDim.new(0.5, 0) end
-            KnobSize = (HeightPixels - PadPixels * 2) / Scale
-            InnerW = (WidthPixels - PadPixels * 2) / Scale
-            LeftPos = UDim2.new(0, Pad, 0.5, 0)
-            RightPos = UDim2.new(1, -Pad, 0.5, 0)
+            Items.PixelRoot.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
+            Items.PixelScale.Instance.Scale = 1 / Scale
+            Items.Box.Instance.Position = UDim2.fromOffset(0, 0)
+            Items.Box.Instance.Size = UDim2.fromOffset(WidthPixels, HeightPixels)
+            Items.Box.Instance:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, HeightPixels / 2)
+            Items.Circle.Instance.AnchorPoint = Vector2.new(0, 0)
+            Items.Circle.Instance:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, KnobSize / 2)
+            LeftPos = UDim2.fromOffset(Pad, Pad)
+            RightPos = UDim2.fromOffset(WidthPixels - Pad - KnobSize, Pad)
             Small = UDim2.fromOffset(KnobSize, KnobSize)
-            Items.Box.Instance.Size = UDim2.fromOffset(BoxW, BoxH)
             if Toggle.SetVisual then
                 Toggle.Visual = nil
                 Toggle.SetVisual(Toggle.Value, true)
@@ -6175,85 +6175,43 @@ local Library = { } do
         RefreshGeometry()
         Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshGeometry)
         Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshGeometry)
-        Items.Circle.Instance:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0.5, 0)
 
         function Toggle.SetVisual(State, Instant)
             State = State and true or false
             if Toggle.Visual == State then return end
             Toggle.Visual = State
-
             Toggle.Token += 1
             local Token = Toggle.Token
-
-            if Toggle.GrowTween then
-                pcall(function()
-                    Toggle.GrowTween:Cancel()
-                end)
-            end
-
-            if Toggle.SnapTween then
-                pcall(function()
-                    Toggle.SnapTween:Cancel()
-                end)
-            end
-
-            Toggle.GrowTween = nil
-            Toggle.SnapTween = nil
-
+            if Toggle.SnapTween then Toggle.SnapTween:Cancel() Toggle.SnapTween = nil end
             local BoxColor = State and "AccentSoft" or "Element"
             local CircleKey = State and "Accent" or "Hover"
-            local CircleColor = Library.Theme[CircleKey]
             local LabelColor = State and "Text" or "DimText"
-
-            local StartAnchor = State and Vector2.new(0, 0.5) or Vector2.new(1, 0.5)
-            local StartPos = State and LeftPos or RightPos
-            local EndAnchor = State and Vector2.new(1, 0.5) or Vector2.new(0, 0.5)
             local EndPos = State and RightPos or LeftPos
-
             Items.Box:ChangeItemTheme({ BackgroundColor3 = BoxColor })
-            Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
             Items.Circle:ChangeItemTheme({ BackgroundColor3 = CircleKey })
-
+            Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
+            Items.Circle.Instance.Size = Small
+            Items.Circle.Instance.AnchorPoint = Vector2.new(0, 0)
             if Instant then
                 Items.Box.Instance.BackgroundColor3 = Library.Theme[BoxColor]
+                Items.Circle.Instance.BackgroundColor3 = Library.Theme[CircleKey]
                 Items.Label.Instance.TextColor3 = Library.Theme[LabelColor]
-                Items.Circle.Instance.BackgroundColor3 = CircleColor
-                Items.Circle.Instance.Size = Small
-                Items.Circle.Instance.AnchorPoint = EndAnchor
                 Items.Circle.Instance.Position = EndPos
                 return
             end
-
-            local Grow = TweenInfo.new(0.14, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-            local Snap = TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-            local Fade = TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-
-            Library:Tween({ BackgroundColor3 = Library.Theme[BoxColor] }, Fade, Items.Box.Instance)
-            Library:Tween({ TextColor3 = Library.Theme[LabelColor] }, Fade, Items.Label.Instance)
-            Library:Tween({ BackgroundColor3 = CircleColor }, Fade, Items.Circle.Instance)
-
-            Items.Circle.Instance.AnchorPoint = StartAnchor
-            Items.Circle.Instance.Position = StartPos
-            Toggle.GrowTween = Library:Tween({ Size = UDim2.fromOffset(InnerW, KnobSize) }, Grow, Items.Circle.Instance)
-
-            Library:Delay(0.08, function()
-                if Toggle.Token ~= Token then return end
-
-                Items.Circle.Instance.AnchorPoint = EndAnchor
-                Items.Circle.Instance.Position = EndPos
-                Toggle.SnapTween = Library:Tween({ Size = Small }, Snap, Items.Circle.Instance)
-            end)
-
-            Library:Delay(0.3, function()
-                if Toggle.Token ~= Token then return end
-                if Items.Circle.Instance.Size == Small then return end
-
-                Items.Circle.Instance.AnchorPoint = EndAnchor
+            local Info = TweenInfo.new(0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+            Library:Tween({ BackgroundColor3 = Library.Theme[BoxColor] }, Info, Items.Box.Instance)
+            Library:Tween({ BackgroundColor3 = Library.Theme[CircleKey] }, Info, Items.Circle.Instance)
+            Library:Tween({ TextColor3 = Library.Theme[LabelColor] }, Info, Items.Label.Instance)
+            -- Fixed diameter and zero anchor: equal pixel padding on both ends,
+            -- with a slide only; no stretch, anchor switch or overshoot.
+            Toggle.SnapTween = Library:Tween({ Position = EndPos }, Info, Items.Circle.Instance)
+            Library:Delay(0.18, function()
+                if Library.Unloaded or Toggle.Token ~= Token or not Items.Circle.Instance.Parent then return end
                 Items.Circle.Instance.Position = EndPos
                 Items.Circle.Instance.Size = Small
             end)
         end
-
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshGeometry)
 
         function Toggle:Set(Bool)
@@ -7929,6 +7887,7 @@ local Library = { } do
             BackgroundTransparency = 1,
             ScrollBarThickness = 0,
             ScrollBarImageTransparency = 1,
+            ClipsDescendants = true,
             Selectable = false,
             Active = true,
             Size = UDim2.new(1, 0, 1, 0),
