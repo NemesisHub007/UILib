@@ -6354,7 +6354,7 @@ local Library = { } do
             local Width = math.max(160, math.ceil(MeasureText(Section.Name, 14, Section.Width, UiFont).X) + 24)
             for _, Data in Section.Rows do
                 if Data.Visible == false then continue end
-                -- Toggles, sliders and custom rows keep their full control space.
+                -- Sliders and custom rows keep their full control space.
                 if not Data.PreferredWidth then return Section.Width end
                 Width = math.max(Width, Data.PreferredWidth)
             end
@@ -6455,7 +6455,7 @@ local Library = { } do
             Items = { }
         }
 
-        local Row = Section:AddRow(34, Toggle.Name)
+        local Row, RowData = Section:AddRow(34, Toggle.Name)
         local Items = { Row = Row }
 
         Items.Label = MakeText({
@@ -6501,6 +6501,8 @@ local Library = { } do
             Pad = math.max(1, math.floor(2 * Scale + 0.5))
             KnobSize = HeightPixels - Pad * 2
             local Bounds = Row.Instance.AbsoluteSize
+            Items.Label.Instance.Size = UDim2.fromOffset(
+                math.max(0, Bounds.X / Scale + (Toggle.SlotX or -58) - 15), 20)
             local Origin = Row.Instance.AbsolutePosition
             local Left = math.floor(Origin.X + Bounds.X - 15 * Scale - WidthPixels + 0.5) - Origin.X
             local Top = math.floor(Origin.Y + (Bounds.Y - HeightPixels) / 2 + 0.5) - Origin.Y
@@ -6584,11 +6586,21 @@ local Library = { } do
 
         Toggle.StatusIcons = { }
         Toggle.SlotX = -58
+        local ToggleTextWidth = math.ceil(MeasureText(Toggle.Name, 14, 2000, UiFont).X)
+        local function UpdateCompactWidth()
+            if RowData and rawget(Section, "Reflow") then
+                -- Include the switch, every reserved attachment slot and a small text gap.
+                RowData.PreferredWidth = 15 + ToggleTextWidth + 8 - Toggle.SlotX
+                Section:Reflow()
+            end
+            Items.Label.Instance.Size = UDim2.fromOffset(math.max(0,
+                Row.Instance.AbsoluteSize.X / Library:GetScreenScale() + Toggle.SlotX - 15), 20)
+        end
 
         local function TakeSlot(Width)
             local X = Toggle.SlotX
             Toggle.SlotX -= Width + 8
-            Items.Label.Instance.Size = UDim2.fromOffset(Section.Width + Toggle.SlotX - 15, 20)
+            UpdateCompactWidth()
             return X
         end
 
@@ -7039,6 +7051,7 @@ local Library = { } do
         end
 
         if Params.StatusIcon ~= nil then Toggle:StatusIcon(Params.StatusIcon) end
+        UpdateCompactWidth()
         Toggle.SetVisual(Toggle.Value, true)
         Library:SafeCall(Toggle.Callback, Toggle.Value)
 
