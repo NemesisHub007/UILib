@@ -4095,11 +4095,42 @@ local Library = { } do
         Library:Delay(Duration, Dismiss)
     end
 
+    -- Run synchronously inside the visible bootstrap Actions queue.
+    function Library:PreloadWallpaper()
+        if self.WallpaperAsset then return self.WallpaperAsset end
+        local RegisterAsset = getcustomasset or getsynasset
+        assert(type(RegisterAsset) == "function" and type(writefile) == "function",
+            "wallpaper.custom_assets_unavailable")
+        local Path = self.AssetsFolder .. "/menu-wallpaper-gOWofKz.png"
+        local function IsPng(Body)
+            return type(Body) == "string" and #Body > 8
+                and string.sub(Body, 1, 8) == "\137PNG\13\10\26\10"
+        end
+        local Cached = type(isfile) == "function" and isfile(Path)
+            and type(readfile) == "function" and IsPng(readfile(Path))
+        if not Cached then
+            local Body = SafeHttpGet("https://i.imgur.com/gOWofKz.png")
+            assert(not self.Unloaded, "library.unloaded")
+            assert(IsPng(Body), "wallpaper.invalid_download")
+            writefile(Path, Body)
+        end
+        local Asset = RegisterAsset(Path)
+        assert(type(Asset) == "string" and #Asset > 0, "wallpaper.invalid_asset")
+        local Loaded = false
+        ContentProvider:PreloadAsync({ Asset }, function(_, Status)
+            Loaded = Status == Enum.AssetFetchStatus.Success
+        end)
+        assert(not self.Unloaded, "library.unloaded")
+        assert(Loaded, "wallpaper.preload_failed")
+        self.WallpaperAsset = Asset
+        return Asset
+    end
     Library.Window = function(Self, Params)
         Params = Params or { }
         local Session, Reason = Library:Bootstrap()
         assert(Session, Reason or "auth.required")
         assert(Session.CursorReady, Session.CursorError or "cursor.bootstrap_incomplete")
+        assert(Session.WallpaperReady, Session.WallpaperError or "wallpaper.bootstrap_incomplete")
         Params.ActionsList = Session.Actions
 
         local W = Library.WindowWidth
@@ -4221,38 +4252,7 @@ local Library = { } do
                 })
             })
         end
-        Library:Defer(function()
-            local RegisterAsset = getcustomasset or getsynasset
-            if type(RegisterAsset) ~= "function" or type(writefile) ~= "function" then
-                Window.WallpaperError = "Custom image assets are unavailable."
-                return
-            end
-            local Path = Library.AssetsFolder .. "/menu-wallpaper-gOWofKz.png"
-            local function IsPng(Body)
-                return type(Body) == "string" and #Body > 8
-                    and string.sub(Body, 1, 8) == "\137PNG\13\10\26\10"
-            end
-            local Ok, Asset = pcall(function()
-                local Cached = type(isfile) == "function" and isfile(Path)
-                    and type(readfile) == "function" and IsPng(readfile(Path))
-                if not Cached then
-                    local Body = SafeHttpGet("https://i.imgur.com/gOWofKz.png")
-                    assert(IsPng(Body), "Wallpaper download did not return a PNG image.")
-                    if Library.Unloaded then return nil end
-                    writefile(Path, Body)
-                end
-                return RegisterAsset(Path)
-            end)
-            if Library.Unloaded or not Items.Wallpaper.Instance.Parent then return end
-            if Ok and type(Asset) == "string" and #Asset > 0 then
-                Items.Wallpaper.Instance.Image = Asset
-                Library:Thread(function()
-                    pcall(function() ContentProvider:PreloadAsync({ Asset }) end)
-                end)
-            else
-                Window.WallpaperError = tostring(Asset)
-            end
-        end)
+        Items.Wallpaper.Instance.Image = assert(Session.WallpaperAsset, "wallpaper.not_ready")
         Items.Rail = MakeFrame({
             Parent = Items.Main.Instance,
             Size = UDim2.fromOffset(RailW, H),
@@ -9901,6 +9901,8 @@ local Library = { } do
 
     function Library:TickAutoSave(Delta, Immediate)
         local Auto = self.AutoSave
+        local Session = self.BootSession
+        if self.Bootstrapping or (Session and not Session.UICommitted) then return end
         if #self.Windows == 0 or Auto.Busy then return end
         -- Serialize the final window position after release, outside the drag hot path.
         if not Immediate and next(self.ActiveMenuDrags) ~= nil then return end
@@ -10043,11 +10045,15 @@ local Library = { } do
     end
 
     function Library:CommitConfig()
+        local Session = self.BootSession
+        assert(Session and Session.WallpaperReady, "wallpaper.not_ready")
+        Session.UICommitted = true
         local Ok, Failure = pcall(self.TickAutoSave, self, 0.5, true)
         if not Ok then
             self.AutoSave.LastError = tostring(Failure)
             self:SetAutoSaveStatus("error", "Could not initialize configuration")
         end
+        if Session then Session.ConfigCommitted = true end
         local Status = self:GetConfigConnection()
         if Status.State == "connecting" then
             Status.State, Status.Reason = "disconnected", "cfg.pending"
@@ -10842,9 +10848,16 @@ local Library = { } do
             Actions:SetTitle("halt @ cursor.init")
         end
         RunService.RenderStepped:Wait()
+        local WallpaperReady, WallpaperAsset = Actions:Run("wallpaper.preload", function()
+            return Library:PreloadWallpaper()
+        end, 8)
+        if not WallpaperReady then Actions:SetTitle("halt @ wallpaper.preload") end
+        RunService.RenderStepped:Wait()
         local Session = { Authorized = true, Auth = AuthContext, Actions = Actions,
             Backdrop = BootBackdrop, Completed = false, CursorReady = CursorReady,
-            CursorError = CursorError }
+            CursorError = CursorError, WallpaperReady = WallpaperReady,
+            WallpaperAsset = WallpaperReady and WallpaperAsset or nil,
+            WallpaperError = not WallpaperReady and tostring(WallpaperAsset) or nil }
         Library.NativeActions = Actions
         return Session
     end
@@ -10884,6 +10897,10 @@ local Library = { } do
     Library.CompleteBootstrap = function(Self)
         local Session = Library.BootSession
         if not Session or Session.Completed then return false end
+        if not Session.WallpaperReady then return false end
+        if not Session.ConfigCommitted then Library:CommitConfig() end
+        RunService.RenderStepped:Wait()
+        if Library.Unloaded or Session.Completed then return false end
         Session.Completed = true
         Session.Actions:SetTitle("Actions list")
         Session.Backdrop:Hide()
