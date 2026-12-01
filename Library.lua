@@ -1790,7 +1790,7 @@ local Library = { } do
     -- Explicitly follow Roblox Settings > Camera Sensitivity.
     -- Cache updates rather than reading services for every mouse movement.
     Library.CursorSupport.CameraSensitivity = 1
-    Library.CursorSupport.UIMovementMultiplier = 1
+    Library.CursorSupport.UIMovementMultiplier = 5
     do
         local Cursor = Library.CursorSupport
         local Ok, Settings = pcall(function() return UserSettings():GetService("UserGameSettings") end)
@@ -1814,10 +1814,20 @@ local Library = { } do
     function Library.CursorSupport:GetVirtualMouseDelta(Input)
         local Engine = self.EngineSensitivity or 1
         -- Camera sensitivity remains the source; convert it to a usable UI speed.
-        local Gain = (self.CameraSensitivity or 1) * (self.UIMovementMultiplier or 1)
+        local Gain = (self.CameraSensitivity or 1) * (self.UIMovementMultiplier or 5)
             / (Engine > 0 and Engine or 1)
         return Vector2.new(Input.Delta.X * Gain, Input.Delta.Y * Gain)
     end
+    function Library:SetCursorSpeed(Value)
+        Value = tonumber(Value)
+        if not Value or Value ~= Value or math.abs(Value) == math.huge then return false end
+        self.CursorSupport.UIMovementMultiplier = math.clamp(math.floor(Value * 4 + 0.5) / 4, 0.25, 12)
+        for _, Window in self.Windows do
+            if Window.RefreshCursorSpeed then Window:RefreshCursorSpeed() end
+        end
+        return true
+    end
+
     local MoveMouseRelative = SafeClone(mousemoverel)
     local MoveMouseAbsolute = SafeClone(mousemoveabs)
 
@@ -4442,7 +4452,7 @@ local Library = { } do
             KeyIcon:Tween({ ImageColor3 = Library.Theme.DimText })
         end)
 
-        local KeyPanelW, KeyPanelH = 190, 152
+        local KeyPanelW, KeyPanelH = 190, 184
         local KeyPanel = MakeFrame({
             Parent = Library.UnusedHolder.Instance,
             Size = UDim2.fromOffset(KeyPanelW, KeyPanelH),
@@ -4498,6 +4508,29 @@ local Library = { } do
         SettingsSwitch("Background blur", 120, function() return Window.BlurEnabled end, function(Value)
             Window:SetBlur(Value)
         end)
+
+        MakeText({ Parent = KeyPanel.Instance, Text = "Cursor speed", TextSize = 12,
+            Pos = UDim2.fromOffset(11, 151), Size = UDim2.fromOffset(84, 24), Color = "DimText", Z = 47 })
+        local CursorSpeedText = MakeText({ Parent = KeyPanel.Instance, Text = "", TextSize = 12,
+            Pos = UDim2.fromOffset(119, 151), Size = UDim2.fromOffset(34, 24),
+            Align = Enum.TextXAlignment.Center, Z = 48 })
+        function Window:RefreshCursorSpeed()
+            CursorSpeedText.Instance.Text = string.format("%g×", Library.CursorSupport.UIMovementMultiplier)
+        end
+        for _, Entry in { { X = 97, Text = "−", Step = -0.25 }, { X = 155, Text = "+", Step = 0.25 } } do
+            local Step = Entry.Step
+            local Box = MakeFrame({ Parent = KeyPanel.Instance,
+                Pos = UDim2.fromOffset(Entry.X, 153), Size = UDim2.fromOffset(22, 20),
+                Color = "Element", Round = 4, Z = 47 })
+            MakeText({ Parent = Box.Instance, Text = Entry.Text, TextSize = 15,
+                Size = UDim2.fromScale(1, 1), Align = Enum.TextXAlignment.Center, Z = 48 })
+            local Hit = MakeButton({ Parent = Box.Instance, Z = 49 })
+            Hit:Connect("Activated", function()
+                Library:SetCursorSpeed(Library.CursorSupport.UIMovementMultiplier + Step)
+            end)
+        end
+        table.insert(SettingsSwitches, function() Window:RefreshCursorSpeed() end)
+        Window:RefreshCursorSpeed()
 
         local KeyState = {
             IsOpen = false,
@@ -9354,7 +9387,7 @@ local Library = { } do
                 if string.sub(tostring(Key), 1, 2) ~= "__" and Config[Key] == nil then Config[Key] = Value end
             end
         end
-        local UI = { Scale = self.UserScale, MenuKey = tostring(self.MenuKeybind), Windows = {} }
+        local UI = { Scale = self.UserScale, CursorSpeed = self.CursorSupport.UIMovementMultiplier, MenuKey = tostring(self.MenuKeybind), Windows = {} }
         for Index, Window in self.Windows do
             local Position = Window.Items.Root.Instance.Position
             UI.Windows[tostring(Index)] = {
@@ -9448,6 +9481,7 @@ local Library = { } do
         for _, Key in Self.ThemeKeys do
             if Config.__theme[Key] ~= Self.Theme[Key]:ToHex() then return false end
         end
+        if (UI.CursorSpeed or 5) ~= Self.CursorSupport.UIMovementMultiplier then return false end
         if UI.Scale ~= Self.UserScale or UI.MenuKey ~= tostring(Self.MenuKeybind) or type(UI.Windows) ~= "table" then return false end
         local Count = 0
         for _ in UI.Windows do Count += 1 end
@@ -9503,6 +9537,7 @@ local Library = { } do
                 for Key, Setter in self.SetFlags do Auto.Applied[Key] = Setter end
                 local UI = Record.UI
                 if type(UI.Scale) == "number" then self:SetUIScale(math.clamp(UI.Scale, 0.5, 1.5)) end
+                if type(UI.CursorSpeed) == "number" then self:SetCursorSpeed(UI.CursorSpeed) end
                 if type(UI.MenuKey) == "string" then
                     local Name = string.match(UI.MenuKey, "^Enum%.KeyCode%.(.+)$")
                     local KeyOk, Key = pcall(function() return Name and Enum.KeyCode[Name] end)
