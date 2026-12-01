@@ -1570,8 +1570,8 @@ local Library = { } do
     local MoveMouseRelative = SafeClone(mousemoverel)
     local MoveMouseAbsolute = SafeClone(mousemoveabs)
 
-    function Library.CursorSupport:RestoreMenuPointer()
-        local Point = self.MenuPointer
+    function Library.CursorSupport:RestoreMenuPointer(Point)
+        Point = Point or self.MenuPointer
         if not Point or not UserInputService.MouseEnabled then return false end
         local Camera = Workspace.CurrentCamera
         if Camera then
@@ -1768,6 +1768,12 @@ local Library = { } do
         local MouseRestored, MouseFailure = true, nil
         if Guard.Mouse then
             MouseRestored, MouseFailure = pcall(function()
+                -- Menu and gameplay positions are separate. Restore the gameplay
+                -- pointer before returning its original lock mode to the camera.
+                if Guard.Mouse.Position and UserInputService.MouseEnabled then
+                    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+                    self.CursorSupport.GamePointerRestored = self.CursorSupport:RestoreMenuPointer(Guard.Mouse.Position)
+                end
                 UserInputService.MouseBehavior = Guard.Mouse.Behavior
                 UserInputService.MouseIconEnabled = Guard.Mouse.Icon
             end)
