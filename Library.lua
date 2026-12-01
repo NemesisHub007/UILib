@@ -314,7 +314,7 @@ local Library = { } do
     Library.StyleVersion = 4
     Library.PageTabsVersion = 1
     Library.ButtonRowsVersion = 1
-    Library.WindowLayout = { RailWidth = 184, Inset = 16, ColumnWidth = 360, ColumnGap = 14 }
+    Library.WindowLayout = { RailWidth = 184, Inset = 16, ColumnWidth = 320, ColumnGap = 14 }
     -- Fit both cards and equal outer margins in menu units; UIScale scales all together.
     Library.WindowWidth = Library.WindowLayout.RailWidth + Library.WindowLayout.Inset * 2
         + Library.WindowLayout.ColumnWidth * 2 + Library.WindowLayout.ColumnGap
@@ -4276,7 +4276,7 @@ local Library = { } do
             Z = 2
         })
 
-        -- Neutral charcoal navigation retains the dark bevel between columns.
+        -- Dark named navigation meets the burgundy icon rail through a soft black bevel.
         Items.NavigationBackdrop = MakeFrame({
             Parent = Items.Rail.Instance, Pos = UDim2.fromOffset(48, 0),
             Size = UDim2.new(1, -48, 1, 0), Raw = Color3.new(1, 1, 1),
@@ -4344,18 +4344,18 @@ local Library = { } do
         Library:Create("UIGradient", {
             Parent = RailSurface.Instance, Rotation = 45,
             Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(29, 29, 30)),
-                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(20, 20, 21)),
-                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(13, 13, 14)),
-                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(18, 18, 19)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(27, 27, 28))
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(59, 26, 35)),
+                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(31, 19, 24)),
+                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(17, 16, 18)),
+                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(28, 18, 23)),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(55, 24, 33))
             })
         })
         -- A soft dark bevel straddles the icon rail edge and fades into the
         -- adjacent navigation pane. It stays below buttons, labels and avatars.
         Items.RailDepth = MakeFrame({
             Parent = Items.Rail.Instance, Pos = UDim2.fromOffset(38, 0),
-            Size = UDim2.new(0, 34, 1, 0), Raw = Color3.fromRGB(5, 5, 6),
+            Size = UDim2.new(0, 34, 1, 0), Raw = Color3.fromRGB(5, 6, 9),
             OutlineFree = true, Z = 2
         })
         Library:Create("UIGradient", {
@@ -7305,6 +7305,13 @@ local Library = { } do
         local CenterY = RowHeight / 2
         local Row = Section:AddRow(RowHeight, SearchName or Name)
         local Items = { Row = Row }
+        -- Reserve only the label's measured width plus a small gap, instead of
+        -- pushing every field halfway across the card (even for short names).
+        local LabelGap = 12
+        local MinField = math.min(120, math.floor((Section.Width - 30) / 2))
+        local LabelWidth = math.min(math.ceil(MeasureText(Name, 14, Section.Width, UiFont).X),
+            math.max(0, Section.Width - 30 - LabelGap - MinField))
+        local FieldLeft = 15 + LabelWidth + LabelGap
 
         Items.Label = MakeText({
             Parent = Row.Instance,
@@ -7312,7 +7319,7 @@ local Library = { } do
             TextSize = 14,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.fromOffset(15, CenterY),
-            Size = UDim2.fromOffset(math.floor(Section.Width * (Flat and 0.46 or 0.53)) - 15, 20),
+            Size = UDim2.fromOffset(LabelWidth, 20),
             Color = "DimText",
             Truncate = true,
             Z = 5
@@ -7321,8 +7328,8 @@ local Library = { } do
         Items.Box = MakeFrame({
             Parent = Row.Instance,
             Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.fromOffset(math.floor(Section.Width * (Flat and 0.48 or 0.55)), CenterY),
-            Size = UDim2.fromOffset(Section.Width - math.floor(Section.Width * (Flat and 0.48 or 0.55)) - 15, 24),
+            Pos = UDim2.fromOffset(FieldLeft, CenterY),
+            Size = UDim2.fromOffset(Section.Width - FieldLeft - 15, 24),
             Color = "Element", Alpha = Flat and 0.3 or 0,
             Round = 2,
             Stroke = "Border", StrokeTransparency = Flat and 0.94 or 0.55,
@@ -7330,25 +7337,23 @@ local Library = { } do
             Z = 5
         })
 
-        if Flat then
-            local function RefreshFieldGeometry()
-                local Scale = Library:GetScreenScale()
-                local Bounds = Row.Instance.AbsoluteSize
-                local Gap = math.max(4, math.ceil(5 * Scale))
-                local Height = math.max(2, math.min(math.floor(24 * Scale + 0.5), math.floor(Bounds.Y) - Gap * 2))
-                local Left = math.floor(math.floor(Section.Width * 0.48) * Scale + 0.5)
-                local Right = math.floor(Bounds.X - 15 * Scale + 0.5)
-                local Top = math.floor((Bounds.Y - Height) / 2 + 0.5)
-                Items.Box.Instance.AnchorPoint = Vector2.new(0, 0)
-                Items.Box.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
-                Items.Box.Instance.Size = UDim2.fromOffset(math.max(2, Right - Left) / Scale, Height / Scale)
-                Items.Label.Instance.Position = UDim2.fromOffset(15, (Top + Height / 2) / Scale)
-            end
-            Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshFieldGeometry)
-            Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshFieldGeometry)
-            RefreshFieldGeometry()
+        local function RefreshFieldGeometry()
+            local Scale = Library:GetScreenScale()
+            local Bounds, Origin = Row.Instance.AbsoluteSize, Row.Instance.AbsolutePosition
+            local Gap = math.max(4, math.ceil(5 * Scale))
+            local Height = math.max(2, math.min(math.floor(24 * Scale + 0.5), math.floor(Bounds.Y) - Gap * 2))
+            local Left = math.floor(Origin.X + FieldLeft * Scale + 0.5)
+            local Right = math.floor(Origin.X + Bounds.X - 15 * Scale + 0.5)
+            local Top = math.floor(Origin.Y + (Bounds.Y - Height) / 2 + 0.5)
+            Items.Box.Instance.AnchorPoint = Vector2.new(0, 0)
+            Items.Box.Instance.Position = UDim2.fromOffset((Left - Origin.X) / Scale, (Top - Origin.Y) / Scale)
+            Items.Box.Instance.Size = UDim2.fromOffset(math.max(2, Right - Left) / Scale, Height / Scale)
+            Items.Label.Instance.Position = UDim2.fromOffset(15, (Top + Height / 2 - Origin.Y) / Scale)
         end
-
+        Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshFieldGeometry)
+        Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshFieldGeometry)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshFieldGeometry)
+        RefreshFieldGeometry()
         return Items
     end
 
