@@ -4193,12 +4193,22 @@ local Library = { } do
             Z = 2
         })
 
-        MakeFrame({
-            Parent = Items.Rail.Instance,
-            Pos = UDim2.fromOffset(RailW - 14, 0),
-            Size = UDim2.fromOffset(14, H),
-            Color = "Section", GlassSurface = 1,
-            Z = 2
+        -- Continue the brand palette into named navigation, with a much
+        -- quieter burgundy tint than the narrow icon column.
+        Items.NavigationBackdrop = MakeFrame({
+            Parent = Items.Rail.Instance, Pos = UDim2.fromOffset(48, 0),
+            Size = UDim2.new(1, -48, 1, 0), Raw = Color3.new(1, 1, 1),
+            OutlineFree = true, Z = 2
+        })
+        Library:Create("UIGradient", {
+            Parent = Items.NavigationBackdrop.Instance, Rotation = 45,
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(29, 20, 25)),
+                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(22, 18, 22)),
+                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(16, 17, 20)),
+                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(21, 18, 22)),
+                ColorSequenceKeypoint.new(1, Color3.fromRGB(28, 20, 25))
+            })
         })
 
         MakeFrame({
