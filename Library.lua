@@ -314,11 +314,11 @@ local Library = { } do
     Library.StyleVersion = 4
     Library.PageTabsVersion = 1
     Library.ButtonRowsVersion = 1
-    Library.WindowLayout = { RailWidth = 184, Inset = 16, ColumnWidth = 340, ColumnGap = 14 }
+    Library.WindowLayout = { RailWidth = 184, Inset = 16, ColumnWidth = 360, ColumnGap = 14 }
     -- Fit both cards and equal outer margins in menu units; UIScale scales all together.
     Library.WindowWidth = Library.WindowLayout.RailWidth + Library.WindowLayout.Inset * 2
         + Library.WindowLayout.ColumnWidth * 2 + Library.WindowLayout.ColumnGap
-    Library.WindowHeight = 520
+    Library.WindowHeight = 560
     local RailMetrics = { IconCenter = 26, IconBarX = 6, NavStart = 56, NavInset = 10, NavBarX = 6 }
 
     local HudTheme = {
@@ -6300,29 +6300,33 @@ local Library = { } do
 
         Section.Items = Items
 
-        function Section:RefreshDividers()
+        function Section:RefreshDividerGeometry(Data)
+            local Divider = Data.Divider.Instance
+            local Row = Data.Frame.Instance
             local Scale = Library:GetScreenScale()
-            -- Keep one full screen pixel even at 85% Interface scale.
-            local Thickness = math.max(1, math.floor(Scale + 0.5)) / Scale
+            local Origin, Bounds = Row.AbsolutePosition, Row.AbsoluteSize
+            local Pixels = math.max(1, math.floor(Scale + 0.5))
+            local Left = math.floor(Origin.X + 15 * Scale + 0.5)
+            local Right = math.floor(Origin.X + Bounds.X - 15 * Scale + 0.5)
+            local Top = math.floor(Origin.Y + Bounds.Y + 0.5) - Pixels
+            Divider.Position = UDim2.fromOffset((Left - Origin.X) / Scale, (Top - Origin.Y) / Scale)
+            Divider.Size = UDim2.fromOffset(math.max(0, Right - Left) / Scale, Pixels / Scale)
+        end
+
+        function Section:RefreshDividers()
             local LastVisible
             for Index = #Section.Rows, 1, -1 do
                 if Section.Rows[Index].Visible ~= false then LastVisible = Index break end
             end
             for Index, Data in Section.Rows do
-                local Divider = Data.Divider
-                if Divider then
-                    Divider.Instance.Visible = Data.Visible ~= false and Index ~= LastVisible
-                    local Origin = Divider.Instance.Parent.AbsolutePosition
-                    local Left = (math.floor(Origin.X + 15 * Scale + 0.5) - Origin.X) / Scale
-                    local Top = (math.floor(Origin.Y + Data.Height * Scale + 0.5) - Origin.Y) / Scale - Thickness
-                    Divider.Instance.Position = UDim2.fromOffset(Left, Top)
-                    Divider.Instance.Size = UDim2.fromOffset(Section.Width - 30, Thickness)
-                    -- Register the intended opacity for subsequent menu fades too.
-                    SetRest(Divider.Instance, "BackgroundTransparency", 0.55)
+                if Data.Divider then
+                    Data.Divider.Instance.Visible = Data.Visible ~= false and Index ~= LastVisible
+                    Section:RefreshDividerGeometry(Data)
+                    -- Geometry refreshes must not overwrite an opening/closing fade.
+                    Library:StampResting(Data.Divider.Instance, "BackgroundTransparency", 0.55)
                 end
             end
         end
-
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), function()
             Section:RefreshDividers()
         end)
@@ -6382,6 +6386,13 @@ local Library = { } do
 
             table.insert(Section.Rows, Data)
             table.insert(Library.Searchables, Data)
+            -- Follow fractional screen positions during window dragging and scrolling.
+            Library:Connect(Frame.Instance:GetPropertyChangedSignal("AbsolutePosition"), function()
+                Section:RefreshDividerGeometry(Data)
+            end)
+            Library:Connect(Frame.Instance:GetPropertyChangedSignal("AbsoluteSize"), function()
+                Section:RefreshDividerGeometry(Data)
+            end)
 
             Section:Reflow()
             return Frame, Data
