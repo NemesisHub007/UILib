@@ -1345,6 +1345,8 @@ local Library = { } do
                 "BWWBWWWB", "BWB.BWWB", "BB..BWWWB", "B....BWWB",
                 ".....BWWWB", "......BWWB", "......BBBB"
             }
+            local FillColor = Color3.fromRGB(12, 13, 16)
+            local OutlineColor = Color3.fromRGB(204, 208, 216)
             for Y, Line in Glyph do
                 local X = 1
                 while X <= #Line do
@@ -1355,7 +1357,7 @@ local Library = { } do
                         local Pixel = Instance.new("Frame")
                         Pixel.Name = GenerateSafeName()
                         Pixel.BorderSizePixel = 0
-                        Pixel.BackgroundColor3 = Color == "W" and Color3.new(1, 1, 1) or Color3.new(0, 0, 0)
+                        Pixel.BackgroundColor3 = Color == "W" and FillColor or OutlineColor
                         Pixel.Position = UDim2.fromOffset(X - 1, Y - 1)
                         Pixel.Size = UDim2.fromOffset(Last - X + 1, 1)
                         Pixel.Active = false
