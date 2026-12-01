@@ -311,6 +311,7 @@ local Library = { } do
 
     Library.__index = Library
     Library.Version = "1.2"
+    Library.StyleVersion = 2
     Library.PageTabsVersion = 1
     Library.ButtonRowsVersion = 1
     Library.WindowWidth = 960
@@ -2146,9 +2147,13 @@ local Library = { } do
         for _, Rect in Silhouette do
             MakeFrame({
                 Parent = Tree.Instance,
-                Pos = UDim2.fromScale(Rect[1] / 64, Rect[2] / 72),
-                Size = UDim2.fromScale(Rect[3] / 64, Rect[4] / 72),
-                Color = "Accent", Z = 4
+                Pos = UDim2.new(Rect[1] / 64, -0.15, Rect[2] / 72, -0.15),
+                Size = UDim2.new(Rect[3] / 64, 0.3, Rect[4] / 72, 0.3),
+                -- Brand colors remain pink at the tips and coral at the trunk,
+                -- independently of user-selected control accents.
+                Raw = Color3.fromRGB(255, 159, 194):Lerp(
+                    Color3.fromRGB(255, 85, 99), (Rect[2] + Rect[4] / 2) / 72),
+                Z = 4
             })
         end
         return Tree
@@ -8834,6 +8839,7 @@ local Library = { } do
 
         Config.__accent = Library.Theme.Accent:ToHex()
         Config.__theme = ThemeColors
+        Config.__style = Library.StyleVersion
         Config.__created = Created or os.date("%d.%m.%Y %H:%M")
         Config.__version = Library.Version
         Config.__creator = LocalPlayer.DisplayName
@@ -8861,7 +8867,10 @@ local Library = { } do
             end
         end
 
-        if type(Decoded.__theme) == "table" then
+        -- Old autosaves contain the previous grey/lavender theme. Keep their
+        -- control values, but migrate their menu palette to the new defaults.
+        local RestorePalette = Decoded.__style == Library.StyleVersion
+        if RestorePalette and type(Decoded.__theme) == "table" then
             for Key, Hex in Decoded.__theme do
                 if not table.find(Library.ThemeKeys, Key) then continue end
                 local OkColor, Color = pcall(Color3.fromHex, Hex)
@@ -8872,7 +8881,7 @@ local Library = { } do
             Library.ThemeDirty = true
         end
 
-        if type(Decoded.__accent) == "string" then
+        if RestorePalette and type(Decoded.__accent) == "string" then
             local OkColor, Color = pcall(Color3.fromHex, Decoded.__accent)
             if OkColor then Library:SetAccent(Color) end
         end
@@ -9104,6 +9113,7 @@ local Library = { } do
         for Flag, Value in Self.Flags do
             if not SameSavedValue(Value, Config[Flag]) then return false end
         end
+        if Config.__style ~= Self.StyleVersion then return false end
         if Config.__version ~= Self.Version or Config.__creator ~= LocalPlayer.DisplayName then return false end
         if Config.__accent ~= Self.Theme.Accent:ToHex() or type(Config.__theme) ~= "table" then return false end
         for _, Key in Self.ThemeKeys do
