@@ -306,7 +306,7 @@ local Library = { } do
     Library.Version = "1.2"
     Library.PageTabsVersion = 1
     Library.ButtonRowsVersion = 1
-    Library.WindowWidth = 1000
+    Library.WindowWidth = 960
     Library.WindowHeight = 620
 
     Library.Theme = {
@@ -672,6 +672,8 @@ local Library = { } do
     Library.RestingValues = setmetatable({ }, { __mode = "k" })
     Library.Baselines = setmetatable({ }, { __mode = "k" })
     Library.FadeTokens = setmetatable({ }, { __mode = "k" })
+    Library.FadeOwners = setmetatable({ }, { __mode = "k" })
+    Library.ActiveMenuDrags = setmetatable({ }, { __mode = "k" })
 
     local function BumpFadeToken(Root)
         local Next = (Library.FadeTokens[Root] or 0) + 1
@@ -696,8 +698,9 @@ local Library = { } do
         end
     end
 
-    local function RestoreResting(Children)
+    local function RestoreResting(Children, Owner)
         ForEachFadeable(Children, function(Child, Property)
+            if Owner and Library.FadeOwners[Child] ~= Owner then return end
             local Resting = Library:ReleaseResting(Child, Property)
 
             if Resting ~= nil then
@@ -821,6 +824,8 @@ local Library = { } do
         end
 
         local Children = CollectFadeable(Root)
+        local Owner = { }
+        for _, Child in Children do Library.FadeOwners[Child] = Owner end
 
         ForEachFadeable(Children, function(Child, Property)
             Library:Fade(Property, Visibility, Child, Info)
@@ -829,7 +834,7 @@ local Library = { } do
         Library:Delay((Info and Info.Time or Library.Animation.Time) + 0.03, function()
             if Library.FadeTokens[Root] == Token then
                 Root.Visible = Visibility
-                RestoreResting(Children)
+                RestoreResting(Children, Owner)
             end
 
             if Callback then Callback() end
@@ -838,6 +843,10 @@ local Library = { } do
 
     Library.CancelFade = function(Self)
         BumpFadeToken(Self.Instance)
+        -- A parent fade must not finish a newer row animation early.
+        for _, Child in CollectFadeable(Self.Instance) do
+            Library.FadeOwners[Child] = nil
+        end
     end
 
     Library.ResetFade = function(Self)
@@ -997,6 +1006,12 @@ local Library = { } do
         local ActiveInput
         local LastBeginInput
         local PerFrame = Instant == "Render"
+        local Moved = false
+        local function StopDrag()
+            Dragging = false
+            ActiveInput = nil
+            Library.ActiveMenuDrags[Gui] = nil
+        end
         local DragScale, MinX, MinY, MaxX, MaxY
         local Controls = { }
         local ClaimedInput
@@ -1016,8 +1031,7 @@ local Library = { } do
                             and Input.UserInputType ~= Enum.UserInputType.Touch then return end
                         ClaimedInput = Input
                         if ActiveInput == Input then
-                            Dragging = false
-                            ActiveInput = nil
+                            StopDrag()
                         end
                     end)
                 end
@@ -1050,7 +1064,10 @@ local Library = { } do
         local function Set(Position)
             local Scale = DragScale
             local PixelDelta = Position - DragStart
-            if PixelDelta.Magnitude < 2 then return end
+            if not Moved then
+                if PixelDelta:Dot(PixelDelta) < 4 then return end
+                Moved = true
+            end
             local DragDelta = PixelDelta / Scale
             local NewX = StartPosition.X + DragDelta.X
             local NewY = StartPosition.Y + DragDelta.Y
@@ -1104,6 +1121,8 @@ local Library = { } do
             end
 
             Dragging = true
+            Moved = false
+            if PerFrame then Library.ActiveMenuDrags[Gui] = true end
             ActiveInput = Input
             local Mouse = IsClick and UserInputService:GetMouseLocation() or Input.Position
             DragStart = Vector2.new(Mouse.X, Mouse.Y)
@@ -1132,10 +1151,15 @@ local Library = { } do
             local MouseReleased = Input.UserInputType == Enum.UserInputType.MouseButton1
                 and ActiveInput.UserInputType == Enum.UserInputType.MouseButton1
             if MouseReleased or Input == ActiveInput then
-                Dragging = false
-                ActiveInput = nil
+                if Gui.Parent and Gui.Visible then
+                    local Pointer = ActiveInput.UserInputType == Enum.UserInputType.Touch
+                        and ActiveInput.Position or UserInputService:GetMouseLocation()
+                    Set(Vector2.new(Pointer.X, Pointer.Y))
+                end
+                StopDrag()
             end
         end)
+        Library:Connect(UserInputService.WindowFocusReleased, StopDrag)
 
         Library:Connect(Handle.InputBegan, BeginDrag)
         if PerFrame then
@@ -1146,22 +1170,21 @@ local Library = { } do
             end
         end
 
-        Library:Connect(UserInputService.InputChanged, function(Input)
-            local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if not PerFrame and Dragging and ActiveInput then
+        if not PerFrame then
+            Library:Connect(UserInputService.InputChanged, function(Input)
+                if not Dragging or not ActiveInput then return end
+                local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
                 local MouseDrag = ActiveInput.UserInputType == Enum.UserInputType.MouseButton1
                 if not ((MouseDrag and IsMove) or (not MouseDrag and Input == ActiveInput)) then return end
                 local Pointer = MouseDrag and UserInputService:GetMouseLocation() or ActiveInput.Position
                 Set(Vector2.new(Pointer.X, Pointer.Y))
-            end
-        end)
+            end)
+        end
 
         if PerFrame then
             Library:BindRenderStep(GenerateSafeName(), Enum.RenderPriority.Input.Value + 1, function()
                 if not Dragging or not ActiveInput then return end
-                if not Gui.Parent or not Gui.Visible then Dragging = false return end
+                if not Gui.Parent or not Gui.Visible then StopDrag() return end
                 local Position = ActiveInput.UserInputType == Enum.UserInputType.Touch
                     and ActiveInput.Position or UserInputService:GetMouseLocation()
                 Set(Vector2.new(Position.X, Position.Y))
@@ -1248,7 +1271,7 @@ local Library = { } do
             "OpenFrames", "TouchButtons", "TouchShields", "Windows", "ActionPanels", "KeybindSources",
             "KeybindPanels", "SetFlags", "Flags", "Searchables", "ThemingStuff", "ThemeMap",
             "AccentGradients", "AccentShadows", "Notifs", "AutoSaveVisualFlags", "AutoSaveControlSnapshots",
-            "RestingValues", "Baselines", "FadeTokens", "Preloaded", "ExperienceInfo" } do
+            "RestingValues", "Baselines", "FadeTokens", "FadeOwners", "ActiveMenuDrags", "Preloaded", "ExperienceInfo" } do
             local Store = rawget(Library, Name)
             if type(Store) == "table" then table.clear(Store) end
         end
@@ -1831,40 +1854,39 @@ local Library = { } do
         return math.clamp((Input.Position[Axis] - Base) / Span, 0, 1)
     end
 
-    local function AttachDrag(Hit, Handlers)
-        local Watcher
-        local Active = false
+    -- Dispatch movement only to grabbed controls, regardless of the number of sliders.
+    local ActiveControlDrags = { }
+    local function ReleaseControlDrag(Input)
+        local Drag = ActiveControlDrags[Input]
+        if not Drag then return end
+        ActiveControlDrags[Input] = nil
+        if Drag.Handlers.OnRelease then Drag.Handlers.OnRelease() end
+    end
 
+    Library:Connect(UserInputService.InputChanged, function(Input)
+        if next(ActiveControlDrags) == nil then return end
+        local MouseMove = Input.UserInputType == Enum.UserInputType.MouseMovement
+        for Press, Drag in ActiveControlDrags do
+            if not Drag.Hit.Parent then
+                ReleaseControlDrag(Press)
+            elseif (MouseMove and Press.UserInputType == Enum.UserInputType.MouseButton1)
+                or Input == Press then
+                Drag.Handlers.OnMove(Input)
+            end
+        end
+    end)
+    Library:Connect(UserInputService.InputEnded, ReleaseControlDrag)
+    Library:Connect(UserInputService.WindowFocusReleased, function()
+        for Input in ActiveControlDrags do ReleaseControlDrag(Input) end
+    end)
+
+    local function AttachDrag(Hit, Handlers)
         Hit:Connect("InputBegan", function(Input)
             local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
             local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
             if not IsClick and not IsTouch then return end
-
-            Active = true
+            ActiveControlDrags[Input] = { Hit = Hit.Instance, Handlers = Handlers }
             Handlers.OnGrab(Input)
-
-            if Watcher then return end
-
-            Watcher = Library:Connect(Input.Changed, function()
-                if Input.UserInputState ~= Enum.UserInputState.End then return end
-
-                Active = false
-
-                if Handlers.OnRelease then Handlers.OnRelease() end
-
-                Watcher:Disconnect()
-                Watcher = nil
-            end)
-        end)
-
-        Library:Connect(UserInputService.InputChanged, function(Input)
-            local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if (IsMove or IsTouch) and Active then
-                Handlers.OnMove(Input)
-            end
         end)
     end
 
@@ -2902,7 +2924,7 @@ local Library = { } do
         local W = Library.WindowWidth
         local H = Library.WindowHeight
         local TopH = 62
-        local RailW = 224
+        local RailW = 184
         local Inset = 16
         local ColumnGap = 14
         local BodyW = W - RailW
@@ -2984,8 +3006,8 @@ local Library = { } do
 
         MakeFrame({
             Parent = Items.Rail.Instance,
-            Pos = UDim2.fromOffset(RailW - 2, 0),
-            Size = UDim2.fromOffset(4, H),
+            Pos = UDim2.fromOffset(RailW - 1, 0),
+            Size = UDim2.fromOffset(1, H),
             Color = "Line", Alpha = 0.55,
             Z = 3
         })
@@ -3033,8 +3055,8 @@ local Library = { } do
         })
         MakeFrame({
             Parent = Items.Rail.Instance,
-            Pos = UDim2.fromOffset(46, 0),
-            Size = UDim2.fromOffset(4, H),
+            Pos = UDim2.fromOffset(47, 0),
+            Size = UDim2.fromOffset(1, H),
             Color = "Line", Alpha = 0.55, Z = 3
         })
 
@@ -4281,8 +4303,8 @@ local Library = { } do
 
         Library:Create("UIPadding", {
             Parent = Items.SubRow.Instance,
-            PaddingLeft = UDim.new(0, 8),
-            PaddingRight = UDim.new(0, 8)
+            PaddingLeft = UDim.new(0, 0),
+            PaddingRight = UDim.new(0, 0)
         })
 
         Tab.SubLayout = Items.SubLayout.Instance
@@ -4487,7 +4509,8 @@ local Library = { } do
         end
 
         local TextW = math.clamp(math.ceil(MeasureText(SubTab.Name, 13, 300, UiFont).X), 24, 160)
-        local RowW = Window.NavigationW - 16
+        -- The list already has outer margins; avoid adding a second inset.
+        local RowW = Window.NavigationW
         local PillW = RowW - 8
 
         SubTab.CollapsedW = PillW
@@ -4981,7 +5004,7 @@ local Library = { } do
 
         local Pad, InnerW, KnobSize, LeftPos, RightPos, Small
         local function RefreshGeometry()
-            -- Snap the track origin as well as its size; even dimensions keep circles symmetric.
+            -- Use whole pixel diameters and keep the knob anchored to the track center.
             local Scale = Library:GetScreenScale()
             local function Even(Value) return math.max(2, math.floor(Value * Scale / 2 + 0.5) * 2) end
             local WidthPixels, HeightPixels = Even(34), Even(20)
@@ -4995,10 +5018,10 @@ local Library = { } do
             Items.Box.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
             local Corner = Items.Box.Instance:FindFirstChildOfClass("UICorner")
             if Corner then Corner.CornerRadius = UDim.new(0.5, 0) end
-            KnobSize = BoxH - Pad * 2
-            InnerW = BoxW - Pad * 2
-            LeftPos = UDim2.new(0, Pad, 0, Pad)
-            RightPos = UDim2.new(1, -Pad, 0, Pad)
+            KnobSize = (HeightPixels - PadPixels * 2) / Scale
+            InnerW = (WidthPixels - PadPixels * 2) / Scale
+            LeftPos = UDim2.new(0, Pad, 0.5, 0)
+            RightPos = UDim2.new(1, -Pad, 0.5, 0)
             Small = UDim2.fromOffset(KnobSize, KnobSize)
             Items.Box.Instance.Size = UDim2.fromOffset(BoxW, BoxH)
         end
@@ -5034,9 +5057,9 @@ local Library = { } do
             local CircleColor = Library.Theme[CircleKey]
             local LabelColor = State and "Text" or "DimText"
 
-            local StartAnchor = State and Vector2.new(0, 0) or Vector2.new(1, 0)
+            local StartAnchor = State and Vector2.new(0, 0.5) or Vector2.new(1, 0.5)
             local StartPos = State and LeftPos or RightPos
-            local EndAnchor = State and Vector2.new(1, 0) or Vector2.new(0, 0)
+            local EndAnchor = State and Vector2.new(1, 0.5) or Vector2.new(0, 0.5)
             local EndPos = State and RightPos or LeftPos
 
             Items.Box:ChangeItemTheme({ BackgroundColor3 = BoxColor })
@@ -7374,6 +7397,7 @@ local Library = { } do
         local Width = math.max(180, tonumber(Params.Width) or 250)
         local HeaderHeight = 30
         local RowHeight = 28
+        local EnterInfo = TweenInfo.new(0.12, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
         local Rows = { }
         local RequestedVisible = Params.Visible ~= false
         local Shown = false
@@ -7431,7 +7455,7 @@ local Library = { } do
             if Want == Shown then return end
             Shown = Want
             for _, Row in Rows do Row.Slot:CancelFade() end
-            Root:FadeDescendants(Want)
+            Root:FadeDescendants(Want, nil, EnterInfo)
         end
 
         local function Rest(Row, Transparency)
@@ -7519,12 +7543,12 @@ local Library = { } do
                         Row.Slot:CancelFade()
                         Rest(Row, 0)
                         if Shown then
-                            Row.Slot:FadeDescendants(true)
+                            Row.Slot:FadeDescendants(true, nil, EnterInfo)
                         else
                             for _, Text in { Row.Name, Row.Key } do Text.Instance.TextTransparency = 1 end
                             Row.Badge.Instance.BackgroundTransparency = 1
                         end
-                        Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, RowHeight) })
+                        Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, RowHeight) }, EnterInfo)
                     end
                 end
             end
@@ -8459,6 +8483,8 @@ local Library = { } do
     function Library:TickAutoSave(Delta, Immediate)
         local Auto = self.AutoSave
         if #self.Windows == 0 or Auto.Busy then return end
+        -- Serialize the final window position after release, outside the drag hot path.
+        if not Immediate and next(self.ActiveMenuDrags) ~= nil then return end
         self:InitAutoSave()
         Auto.Elapsed += Delta or 0
         if Auto.Elapsed < 0.5 and not Immediate then return end
