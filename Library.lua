@@ -4251,11 +4251,23 @@ local Library = { } do
                 ColorSequenceKeypoint.new(1, Color3.fromRGB(55, 24, 33))
             })
         })
-        MakeFrame({
-            Parent = Items.Rail.Instance,
-            Pos = UDim2.fromOffset(47, 0),
-            Size = UDim2.fromOffset(1, H),
-            Color = "Line", Alpha = 0.55, Z = 3
+        -- A soft dark bevel straddles the icon rail edge and fades into the
+        -- adjacent navigation pane. It stays below buttons, labels and avatars.
+        Items.RailDepth = MakeFrame({
+            Parent = Items.Rail.Instance, Pos = UDim2.fromOffset(38, 0),
+            Size = UDim2.new(0, 34, 1, 0), Raw = Color3.fromRGB(5, 6, 9),
+            OutlineFree = true, Z = 2
+        })
+        Library:Create("UIGradient", {
+            Parent = Items.RailDepth.Instance, Rotation = 0,
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.20, 0.94),
+                NumberSequenceKeypoint.new(0.294, 0.64),
+                NumberSequenceKeypoint.new(0.40, 0.73),
+                NumberSequenceKeypoint.new(0.65, 0.91),
+                NumberSequenceKeypoint.new(1, 1)
+            })
         })
 
         Items.TopBar = MakeFrame({
