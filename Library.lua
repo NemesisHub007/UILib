@@ -10923,20 +10923,22 @@ local Library = { } do
         RunService.RenderStepped:Wait()
         local Mounted, MountError = Actions:Run("hui.mount", function()
             assert(not Library.Unloaded and Library.Holder.Instance.Parent, "hui.unavailable")
-            assert(Library.Holder.Instance.Parent == SafeGuiParent, "hui.bad_parent")
-            assert(Actions.Instance.Parent == Library.Holder.Instance, "hui.actions_unmounted")
+            assert(Library.Holder.Instance:IsDescendantOf(SafeGuiParent), "hui.bad_parent")
+            assert(Actions.Instance:IsDescendantOf(Library.Holder.Instance), "hui.actions_unmounted")
         end, 8)
         if not Mounted then Actions:SetTitle("halt @ hui.mount") end
-        local CursorReady, CursorError = Actions:Run("cursor.init", function()
-            assert(Mounted, MountError or "hui.mount_failed")
-            Library:PrepareCursor()
-        end, 8)
-        if not CursorReady then
-            Library.CursorSupport.Ready = false
-            Library.CursorSupport:Release()
-            Library.CursorSupport.LastError = tostring(CursorError)
-            Actions:Fail("cursor.init: " .. tostring(CursorError), 15)
-            Actions:SetTitle("halt @ cursor.init")
+        local CursorReady, CursorError = false, MountError
+        if Mounted then
+            CursorReady, CursorError = Actions:Run("cursor.init", function()
+                Library:PrepareCursor()
+            end, 8)
+            if not CursorReady then
+                Library.CursorSupport.Ready = false
+                Library.CursorSupport:Release()
+                Library.CursorSupport.LastError = tostring(CursorError)
+                Actions:Fail("cursor.init: " .. tostring(CursorError), 15)
+                Actions:SetTitle("halt @ cursor.init")
+            end
         end
         RunService.RenderStepped:Wait()
         local Session = { Authorized = true, Auth = AuthContext, Actions = Actions,
