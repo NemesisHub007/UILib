@@ -311,7 +311,7 @@ local Library = { } do
 
     Library.__index = Library
     Library.Version = "1.2"
-    Library.StyleVersion = 3
+    Library.StyleVersion = 4
     Library.PageTabsVersion = 1
     Library.ButtonRowsVersion = 1
     Library.WindowWidth = 960
@@ -337,10 +337,10 @@ local Library = { } do
         Element = Color3.fromRGB(23, 26, 29),
         Light = Color3.fromRGB(27, 29, 32),
         Hover = Color3.fromRGB(34, 37, 41),
-        Line = Color3.fromRGB(29, 32, 36),
-        Text = Color3.fromRGB(233, 234, 236),
-        DimText = Color3.fromRGB(139, 143, 150),
-        DimIcon = Color3.fromRGB(153, 158, 166),
+        Line = Color3.fromRGB(61, 66, 76),
+        Text = Color3.fromRGB(244, 246, 249),
+        DimText = Color3.fromRGB(184, 190, 201),
+        DimIcon = Color3.fromRGB(200, 208, 220),
         Accent = Color3.fromRGB(255, 113, 151)
     }
 
@@ -4010,7 +4010,7 @@ local Library = { } do
         })
 
         Library.MenuGlass.Roots[Items.Main.Instance] = Window
-        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.32, 0)
+        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.14, 0)
 
         Items.Rail = MakeFrame({
             Parent = Items.Main.Instance,
@@ -5028,8 +5028,8 @@ local Library = { } do
     -- Status icons describe a feature; they do not enable protective behavior.
     Library.StatusIconVersion = 1
     local StatusPresets = {
-        Shield = { Icon = "shield", Color = Color3.fromRGB(120, 220, 165) },
-        Warning = { Icon = "triangle-alert", Color = Color3.fromRGB(245, 178, 78) }
+        Shield = { Icon = "shield", Color = Color3.fromRGB(140, 240, 185) },
+        Warning = { Icon = "triangle-alert", Color = Color3.fromRGB(255, 197, 92) }
     }
 
     local function ValidateStatus(Value)
@@ -5886,9 +5886,9 @@ local Library = { } do
         Items.Holder = MakeFrame({
             Parent = Column.Scroll.Instance,
             Size = UDim2.fromOffset(Column.Width, 40),
-            Color = "Section", GlassSurface = 0.90,
+            Color = "Section", GlassSurface = 0.86,
             Round = 5,
-            Stroke = "Border", StrokeTransparency = 0.65,
+            Stroke = "Border", StrokeTransparency = 0.42,
             Z = 3
         })
         -- A restrained surface gradient and soft shadow separate the card from its controls.
@@ -5937,10 +5937,13 @@ local Library = { } do
                 local Divider = Data.Divider
                 if Divider then
                     Divider.Instance.Visible = Data.Visible ~= false and Index ~= LastVisible
-                    Divider.Instance.Position = UDim2.fromOffset(15, Data.Height - Thickness)
+                    local Origin = Divider.Instance.Parent.AbsolutePosition
+                    local Left = (math.floor(Origin.X + 15 * Scale + 0.5) - Origin.X) / Scale
+                    local Top = (math.floor(Origin.Y + Data.Height * Scale + 0.5) - Origin.Y) / Scale - Thickness
+                    Divider.Instance.Position = UDim2.fromOffset(Left, Top)
                     Divider.Instance.Size = UDim2.fromOffset(Section.Width - 30, Thickness)
                     -- Register the intended opacity for subsequent menu fades too.
-                    SetRest(Divider.Instance, "BackgroundTransparency", 0.3)
+                    SetRest(Divider.Instance, "BackgroundTransparency", 0.18)
                 end
             end
         end
