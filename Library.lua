@@ -1206,7 +1206,8 @@ local Library = { } do
     Library.MountGui = function(Self, Gui)
         if Library.Unloaded then return false end
         local Ok, Failure = pcall(function()
-            assert(Library.CursorSupport:Ensure(), "cursor.container_unavailable")
+            assert(Library.CursorSupport.Ready, Library.CursorSupport.LastError or "cursor.bootstrap_incomplete")
+            assert(Library.CursorSupport:Ensure(), Library.CursorSupport.LastError or "cursor.container_unavailable")
             Library.CursorSupport:Update()
             ProtectGui(Gui)
             Gui.Parent = SafeGuiParent
@@ -1290,8 +1291,8 @@ local Library = { } do
         return Report
     end
 
-    -- Initialize an independent cursor host before mounting any interface roots.
-    -- gethui/protectgui isolate the host where supported; recovery handles removal.
+    -- Define cursor support now; create its host only in the post-auth bootstrap stage.
+    -- The auth screen and Actions scaffold use native input until cursor.init runs.
     Library.StartupActions = { }
     Library.RecordStartupAction = function(Self, Message, Success)
         local Actions = rawget(Library, "NativeActions")
@@ -1302,10 +1303,11 @@ local Library = { } do
         end
     end
 
-    Library.CursorSupport = { Active = false, Binding = GenerateSafeName(), RetryAt = 0 }
+    Library.CursorSupport = { Active = false, Ready = false, Binding = GenerateSafeName(), RetryAt = 0 }
     function Library.CursorSupport:Ensure()
-        if self.Gui and self.Gui.Parent == SafeGuiParent and self.Pointer
-            and self.Pointer.Parent == self.Gui then return true end
+        -- cloneref can return a different Lua wrapper for the same engine instance.
+        if self.Created and self.Gui and self.Gui:IsDescendantOf(SafeGuiParent) and self.Pointer
+            and self.Pointer:IsDescendantOf(self.Gui) then return true end
         if os.clock() < self.RetryAt then return false end
         self.RetryAt = os.clock() + 0.5
         local Recovering = self.Created == true
@@ -1323,7 +1325,7 @@ local Library = { } do
             Gui.Name = GenerateSafeName()
             Gui.IgnoreGuiInset = true
             Gui.ResetOnSpawn = false
-            Gui.DisplayOrder = 2147483647
+            Gui.DisplayOrder = 1002
             Gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
             Gui.Enabled = false
             ProtectGui(Gui)
@@ -1363,13 +1365,18 @@ local Library = { } do
                 end
             end
             Gui.Parent = Parent
-            assert(Gui.Parent == Parent, "cursor.mount_failed")
+            assert(Gui:IsDescendantOf(Parent), "cursor.mount_failed")
         end)
         if not Ok then
             self.LastError = tostring(Failure)
+            if self.Gui then
+                Library.ExternalInstances[self.Gui] = nil
+                pcall(function() self.Gui:Destroy() end)
+                self.Gui, self.Pointer = nil, nil
+            end
             if not self.ReportedFailure then
                 self.ReportedFailure = true
-                Library:RecordStartupAction("Cursor container unavailable; retrying", false)
+                Library:RecordStartupAction("cursor.container: " .. self.LastError, false)
             end
             return false
         end
@@ -1391,6 +1398,7 @@ local Library = { } do
     end
 
     function Library.CursorSupport:Update()
+        if not self.Ready then return end
         local Guard = rawget(Library, "InputGuard")
         local Auth = rawget(Library, "PendingAuth")
         local Open = not Library.Unloaded and ((Guard and Guard.Active)
@@ -1425,11 +1433,30 @@ local Library = { } do
         end
     end
 
-    assert(Library.CursorSupport:Ensure(), "cursor.container_unavailable")
-    Library:BindRenderStep(Library.CursorSupport.Binding, Enum.RenderPriority.Last.Value + 1, function()
-        Library.CursorSupport:Update()
+    Library.PrepareCursor = function(Self)
+        local Cursor = Library.CursorSupport
+        if Cursor.Ready then return true end
+        assert(not Library.Unloaded, "library.unloaded")
+        -- An explicit bootstrap retry should not be rejected by the recovery cooldown.
+        Cursor.RetryAt = 0
+        assert(Cursor:Ensure(), Cursor.LastError or "cursor.container_unavailable")
+        local Bound, Failure = pcall(function()
+            return Library:BindRenderStep(Cursor.Binding, Enum.RenderPriority.Last.Value + 1, function()
+                Cursor:Update()
+            end)
+        end)
+        if not Bound or Failure == false then
+            Cursor.LastError = tostring(not Bound and Failure or "cursor.render_binding_failed")
+            error(Cursor.LastError, 0)
+        end
+        Cursor.Ready = true
+        Cursor:Update()
+        return true
+    end
+    Library:OnUnload(function()
+        Library.CursorSupport:Release()
+        Library.CursorSupport.Ready = false
     end)
-    Library:OnUnload(function() Library.CursorSupport:Release() end)
 
     Library.Holder = Library:Create("ScreenGui", {
         Parent = SafeGuiParent,
@@ -3019,6 +3046,7 @@ local Library = { } do
         Params = Params or { }
         local Session, Reason = Library:Bootstrap()
         assert(Session, Reason or "auth.required")
+        assert(Session.CursorReady, Session.CursorError or "cursor.bootstrap_incomplete")
         Params.ActionsList = Session.Actions
 
         local W = Library.WindowWidth
@@ -9017,15 +9045,14 @@ local Library = { } do
         end
         
         local function MountHiddenGui(gui)
-            if not Library.CursorSupport:Ensure() then return false end
-            Library.CursorSupport:Update()
+            -- Authentication must be usable before the cursor bootstrap stage exists.
             ProtectGui(gui)
             local function TryMount(getter)
                 if type(getter) ~= "function" then return false end
                 return pcall(function()
                     local container = assert(getter(), "gui.container_missing")
                     gui.Parent = container
-                    assert(gui.Parent == container, "gui.mount_failed")
+                    assert(gui:IsDescendantOf(container), "gui.mount_failed")
                 end)
             end
             if TryMount(gethui) then return true end
@@ -9499,8 +9526,22 @@ local Library = { } do
         assert(not Library.Unloaded and Library.Holder.Instance.Parent, "library.unloaded")
         BootBackdrop.Gui.Enabled = true
         Actions:SetVisible(true)
+        -- Show Actions before executing any post-auth initialization.
+        RunService.RenderStepped:Wait()
+        local CursorReady, CursorError = Actions:Run("cursor.init", function()
+            Library:PrepareCursor()
+        end, 8)
+        if not CursorReady then
+            Library.CursorSupport.Ready = false
+            Library.CursorSupport:Release()
+            Library.CursorSupport.LastError = tostring(CursorError)
+            Actions:Fail("cursor.init: " .. tostring(CursorError), 15)
+            Actions:SetTitle("halt @ cursor.init")
+        end
+        RunService.RenderStepped:Wait()
         local Session = { Authorized = true, Auth = AuthContext, Actions = Actions,
-            Backdrop = BootBackdrop, Completed = false }
+            Backdrop = BootBackdrop, Completed = false, CursorReady = CursorReady,
+            CursorError = CursorError }
         Library.NativeActions = Actions
         return Session
     end
