@@ -1308,7 +1308,7 @@ local Library = { } do
         -- cloneref can return a different Lua wrapper for the same engine instance.
         if self.Created and self.Gui and self.Gui:IsDescendantOf(SafeGuiParent) and self.Pointer
             and self.Pointer:IsDescendantOf(self.Gui) and self.PointerScale
-            and self.PointerScale.Parent == self.Pointer then return true end
+            and self.PointerScale:IsDescendantOf(self.Pointer) then return true end
         if os.clock() < self.RetryAt then return false end
         self.RetryAt = os.clock() + 0.5
         local Recovering = self.Created == true
@@ -1335,14 +1335,21 @@ local Library = { } do
             Pointer.Name = GenerateSafeName()
             Pointer.BackgroundTransparency = 1
             Pointer.BorderSizePixel = 0
-            Pointer.Size = UDim2.fromOffset(14, 20)
+            Pointer.Size = UDim2.fromOffset(0, 0)
             Pointer.Active = false
             Pointer.Parent = Gui
-            -- Scale the arrow around its top-left hotspot, not its screen position.
+            -- Keep the mouse hotspot unscaled; scale only the child arrow artwork.
+            local Visual = Instance.new("Frame")
+            Visual.Name = GenerateSafeName()
+            Visual.BackgroundTransparency = 1
+            Visual.BorderSizePixel = 0
+            Visual.Size = UDim2.fromOffset(14, 20)
+            Visual.Active = false
+            Visual.Parent = Pointer
             local PointerScale = Instance.new("UIScale")
             self.PointerScale = PointerScale
-            PointerScale.Scale = Library:GetScreenScale() * 0.7
-            PointerScale.Parent = Pointer
+            PointerScale.Scale = Library:GetScreenScale() * 0.85
+            PointerScale.Parent = Visual
             -- Native GUI pixels avoid depending on the game's cursor image/assets.
             local Glyph = {
                 "B", "BB", "BWB", "BWWB", "BWWWB", "BWWWWB",
@@ -1367,7 +1374,7 @@ local Library = { } do
                         Pixel.Position = UDim2.fromOffset(X - 1, Y - 1)
                         Pixel.Size = UDim2.fromOffset(Last - X + 1, 1)
                         Pixel.Active = false
-                        Pixel.Parent = Pointer
+                        Pixel.Parent = Visual
                     end
                     X = Last + 1
                 end
@@ -1409,7 +1416,7 @@ local Library = { } do
         if not self.Ready or not self.Active or not self.Pointer or not self.Pointer.Parent
             or not self.Pointer.Visible then return end
         local Point = UserInputService:GetMouseLocation()
-        local Position = UDim2.fromOffset(math.floor(Point.X + 0.5), math.floor(Point.Y + 0.5))
+        local Position = UDim2.fromOffset(Point.X, Point.Y)
         -- Direct assignment: no tween, interpolation or trailing position buffer.
         if self.Pointer.Position ~= Position then self.Pointer.Position = Position end
     end
@@ -1434,7 +1441,7 @@ local Library = { } do
             UserInputService.MouseIconEnabled = true
             return
         end
-        local Scale = Library:GetScreenScale() * 0.7
+        local Scale = Library:GetScreenScale() * 0.85
         if self.PointerScale.Scale ~= Scale then self.PointerScale.Scale = Scale end
         local Mouse = UserInputService.MouseEnabled
         local CameraGesture = Mouse and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
@@ -1456,20 +1463,13 @@ local Library = { } do
         Cursor.RetryAt = 0
         assert(Cursor:Ensure(), Cursor.LastError or "cursor.container_unavailable")
         local Bound, Failure = pcall(function()
-            return Library:BindRenderStep(Cursor.Binding, Enum.RenderPriority.Last.Value + 1, function()
+            return Library:BindRenderStep(Cursor.Binding, Enum.RenderPriority.Input.Value + 1, function()
                 Cursor:Update()
             end)
         end)
         if not Bound or Failure == false then
             Cursor.LastError = tostring(not Bound and Failure or "cursor.render_binding_failed")
             error(Cursor.LastError, 0)
-        end
-        if not Cursor.MoveConnection then
-            Cursor.MoveConnection = Library:Connect(UserInputService.InputChanged, function(Input)
-                if Input.UserInputType == Enum.UserInputType.MouseMovement then
-                    Cursor:UpdatePosition()
-                end
-            end)
         end
         Cursor.Ready = true
         Cursor:Update()
