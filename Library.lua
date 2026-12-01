@@ -1074,13 +1074,21 @@ local Library = { } do
         return UserInputService:GetMouseLocation()
     end
 
+    -- GetMouseLocation/custom cursor use full-screen pixels. AbsolutePosition
+    -- and native InputObject.Position use CoreUISafeInsets pixels, even for an
+    -- IgnoreGuiInset ScreenGui. UIScale is already baked into absolute bounds.
+    function Library:GetGuiPointerLocation()
+        local Inset = GuiService:GetGuiInset()
+        return self:GetPointerLocation() - Inset
+    end
+
     function Library:GetPointerPosition(Input)
         local Cursor = self.CursorSupport
         local Kind = Input.UserInputType
         if Cursor and Cursor.Active and Cursor.Virtual and (Kind == Enum.UserInputType.MouseMovement
             or Kind == Enum.UserInputType.MouseButton1 or Kind == Enum.UserInputType.MouseButton2
             or Kind == Enum.UserInputType.MouseButton3) then
-            local Point = self:GetPointerLocation()
+            local Point = self:GetGuiPointerLocation()
 
             return Vector3.new(Point.X, Point.Y, 0)
         end
@@ -1138,7 +1146,8 @@ local Library = { } do
     end
 
     function Library.VirtualInput:Hover()
-        local Point = Library:GetPointerLocation()
+        local Point = Library:GetGuiPointerLocation()
+        local ScreenPoint = Library:GetPointerLocation()
         local Target = self:Hit(Point)
         local Next = {}
         for Object, Entry in self.Objects do
@@ -1150,10 +1159,10 @@ local Library = { } do
         local Previous = self.Hovered
         self.Hovered = Next
         for Object in Previous do
-            if not Next[Object] then self:Fire(Object, "MouseLeave", Point.X, Point.Y) end
+            if not Next[Object] then self:Fire(Object, "MouseLeave", ScreenPoint.X, ScreenPoint.Y) end
         end
         for Object in Next do
-            if not Previous[Object] then self:Fire(Object, "MouseEnter", Point.X, Point.Y) end
+            if not Previous[Object] then self:Fire(Object, "MouseEnter", ScreenPoint.X, ScreenPoint.Y) end
         end
     end
 
@@ -1161,7 +1170,8 @@ local Library = { } do
         local Kind = Input.UserInputType
         if Kind ~= Enum.UserInputType.MouseButton1 and Kind ~= Enum.UserInputType.MouseButton2
             and Kind ~= Enum.UserInputType.MouseButton3 then return end
-        local Point = Library:GetPointerLocation()
+        local Point = Library:GetGuiPointerLocation()
+        local ScreenPoint = Library:GetPointerLocation()
         local Target = self:Hit(Point)
         self.Pressed[Kind] = Target
         if not Target then return end
@@ -1176,7 +1186,7 @@ local Library = { } do
             Current = Current.Parent
         end
         if Kind == Enum.UserInputType.MouseButton1 then
-            self:Fire(Target, "MouseButton1Down", Point.X, Point.Y)
+            self:Fire(Target, "MouseButton1Down", ScreenPoint.X, ScreenPoint.Y)
         end
     end
 
@@ -1185,16 +1195,17 @@ local Library = { } do
         local Target = self.Pressed[Kind]
         self.Pressed[Kind] = nil
         if not Target or not Target.Parent then return end
-        local Point = Library:GetPointerLocation()
+        local Point = Library:GetGuiPointerLocation()
+        local ScreenPoint = Library:GetPointerLocation()
         local Current = Target
         while Current do
             self:Fire(Current, "InputEnded", Input)
             Current = Current.Parent
         end
         if Kind == Enum.UserInputType.MouseButton1 then
-            self:Fire(Target, "MouseButton1Up", Point.X, Point.Y)
+            self:Fire(Target, "MouseButton1Up", ScreenPoint.X, ScreenPoint.Y)
             if self:Hit(Point) == Target then
-                self:Fire(Target, "MouseButton1Click", Point.X, Point.Y)
+                self:Fire(Target, "MouseButton1Click", ScreenPoint.X, ScreenPoint.Y)
                 self:Fire(Target, "Activated", Input, 1)
             end
         end
@@ -1202,7 +1213,7 @@ local Library = { } do
 
     function Library.VirtualInput:Scroll(Input)
         if Input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
-        local Target = self:Hit(Library:GetPointerLocation())
+        local Target = self:Hit(Library:GetGuiPointerLocation())
         while Target and not Target:IsA("ScrollingFrame") do Target = Target.Parent end
         if not Target or not Target.ScrollingEnabled then return end
         local Canvas, Size = Target.AbsoluteCanvasSize, Target.AbsoluteSize
@@ -1230,7 +1241,7 @@ local Library = { } do
     end
 
     local function IsOverObject(Object)
-        local Position = Library:GetPointerLocation()
+        local Position = Library:GetGuiPointerLocation()
         local Corner = Object.AbsolutePosition
         local Size = Object.AbsoluteSize
 
@@ -1361,8 +1372,8 @@ local Library = { } do
             if IsOverAnyPopup() then return end
             if Dragging then return end
             if PerFrame then
-                -- IgnoreGuiInset is true: absolute GUI bounds and mouse position use screen pixels.
-                local Pointer = IsClick and Library:GetPointerLocation() or Library:GetPointerPosition(Input)
+                -- Pointer and absolute GUI bounds are both in CoreUISafeInsets pixels.
+                local Pointer = IsClick and Library:GetGuiPointerLocation() or Library:GetPointerPosition(Input)
                 local Point = Vector2.new(Pointer.X, Pointer.Y)
                 if not IsVisibleAt(Gui, Point) then return end
                 -- Buttons, text inputs and scrollbars retain their own gestures.
@@ -1383,7 +1394,7 @@ local Library = { } do
             Moved = false
             if PerFrame then Library.ActiveMenuDrags[Gui] = true end
             ActiveInput = Input
-            local Mouse = IsClick and Library:GetPointerLocation() or Library:GetPointerPosition(Input)
+            local Mouse = IsClick and Library:GetGuiPointerLocation() or Library:GetPointerPosition(Input)
             DragStart = Vector2.new(Mouse.X, Mouse.Y)
 
             local Scale = Library:GetScreenScale()
@@ -1412,7 +1423,7 @@ local Library = { } do
             if MouseReleased or Input == ActiveInput then
                 if Gui.Parent and Gui.Visible then
                     local Pointer = ActiveInput.UserInputType == Enum.UserInputType.Touch
-                        and Library:GetPointerPosition(ActiveInput) or Library:GetPointerLocation()
+                        and Library:GetPointerPosition(ActiveInput) or Library:GetGuiPointerLocation()
                     Set(Vector2.new(Pointer.X, Pointer.Y))
                 end
                 StopDrag()
@@ -1435,7 +1446,7 @@ local Library = { } do
                 local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
                 local MouseDrag = ActiveInput.UserInputType == Enum.UserInputType.MouseButton1
                 if not ((MouseDrag and IsMove) or (not MouseDrag and Input == ActiveInput)) then return end
-                local Pointer = MouseDrag and Library:GetPointerLocation() or Library:GetPointerPosition(ActiveInput)
+                local Pointer = MouseDrag and Library:GetGuiPointerLocation() or Library:GetPointerPosition(ActiveInput)
                 Set(Vector2.new(Pointer.X, Pointer.Y))
             end)
         end
@@ -1445,7 +1456,7 @@ local Library = { } do
                 if not Dragging or not ActiveInput then return end
                 if not Gui.Parent or not Gui.Visible then StopDrag() return end
                 local Position = ActiveInput.UserInputType == Enum.UserInputType.Touch
-                    and Library:GetPointerPosition(ActiveInput) or Library:GetPointerLocation()
+                    and Library:GetPointerPosition(ActiveInput) or Library:GetGuiPointerLocation()
                 Set(Vector2.new(Position.X, Position.Y))
             end)
         end
