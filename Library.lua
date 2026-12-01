@@ -314,8 +314,11 @@ local Library = { } do
     Library.StyleVersion = 4
     Library.PageTabsVersion = 1
     Library.ButtonRowsVersion = 1
-    Library.WindowWidth = 960
-    Library.WindowHeight = 620
+    Library.WindowLayout = { RailWidth = 184, Inset = 16, ColumnWidth = 340, ColumnGap = 14 }
+    -- Fit both cards and equal outer margins in menu units; UIScale scales all together.
+    Library.WindowWidth = Library.WindowLayout.RailWidth + Library.WindowLayout.Inset * 2
+        + Library.WindowLayout.ColumnWidth * 2 + Library.WindowLayout.ColumnGap
+    Library.WindowHeight = 520
     local RailMetrics = { IconCenter = 26, IconBarX = 6, NavStart = 56, NavInset = 10, NavBarX = 6 }
 
     local HudTheme = {
@@ -4136,9 +4139,9 @@ local Library = { } do
         local W = Library.WindowWidth
         local H = Library.WindowHeight
         local TopH = 62
-        local RailW = 184
-        local Inset = 16
-        local ColumnGap = 14
+        local RailW = Library.WindowLayout.RailWidth
+        local Inset = Library.WindowLayout.Inset
+        local ColumnGap = Library.WindowLayout.ColumnGap
         local BodyW = W - RailW
         local SearchW = math.clamp(math.floor(BodyW * 0.36), 200, 300)
         local SearchX = BodyW - 24 - SearchW
@@ -4150,7 +4153,7 @@ local Library = { } do
         local ContentH = H - ContentY - Inset
         local RootW = W
         local RootH = H
-        local ColW = math.min(340, math.floor((SubW - ColumnGap) / 2))
+        local ColW = math.min(Library.WindowLayout.ColumnWidth, math.floor((SubW - ColumnGap) / 2))
         local Col2X = ColW + ColumnGap
         local MaxSubW = SubW
 
