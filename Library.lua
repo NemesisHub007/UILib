@@ -2037,19 +2037,34 @@ local Library = { } do
 
     local function MakeNemesisTree(Parent)
         local Asset = GetNemesisTreeAsset()
+        local Tree
         if not Asset then
-            -- A single scalable icon is preferable to subpixel Frame fragments.
-            return MakeImage({ Parent = Parent, Icon = "tree-deciduous",
-                Pos = UDim2.fromOffset(10, 14), Size = UDim2.fromOffset(28, 32),
+            Tree = MakeImage({ Parent = Parent, Icon = "tree-deciduous",
+                Pos = UDim2.fromOffset(5, 8), Size = UDim2.fromOffset(38, 44),
                 Raw = Color3.fromRGB(255, 113, 151), Fit = true, Z = 4 })
+        else
+            Tree = Library:Create("ImageLabel", {
+                Parent = Parent, BackgroundTransparency = 1, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(5, 8), Size = UDim2.fromOffset(38, 44),
+                Image = Asset, ImageColor3 = Color3.new(1, 1, 1),
+                ScaleType = Enum.ScaleType.Fit, ResampleMode = Enum.ResamplerMode.Default,
+                ZIndex = 4
+            })
         end
-        return Library:Create("ImageLabel", {
-            Parent = Parent, BackgroundTransparency = 1, BorderSizePixel = 0,
-            Position = UDim2.fromOffset(10, 14), Size = UDim2.fromOffset(28, 32),
-            Image = Asset, ImageColor3 = Color3.new(1, 1, 1),
-            ScaleType = Enum.ScaleType.Fit, ResampleMode = Enum.ResamplerMode.Default,
-            ZIndex = 4
-        })
+        local function RefreshLogoGeometry()
+            local Scale = Library:GetScreenScale()
+            local Origin = Parent.AbsolutePosition
+            Tree.Instance.Size = UDim2.fromOffset(
+                math.floor(38 * Scale + 0.5) / Scale,
+                math.floor(44 * Scale + 0.5) / Scale)
+            Tree.Instance.Position = UDim2.fromOffset(
+                (math.floor(Origin.X + 5 * Scale + 0.5) - Origin.X) / Scale,
+                (math.floor(Origin.Y + 8 * Scale + 0.5) - Origin.Y) / Scale)
+        end
+        RefreshLogoGeometry()
+        Library:Connect(Parent:GetPropertyChangedSignal("AbsolutePosition"), RefreshLogoGeometry)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshLogoGeometry)
+        return Tree
     end
 
     local function MakeButton(Params)
@@ -5488,7 +5503,7 @@ local Library = { } do
 
         local Pad, InnerW, KnobSize, LeftPos, RightPos, Small
         local function RefreshGeometry()
-            -- Use whole pixel diameters and keep the knob anchored to the track center.
+            -- Snap absolute edges, not just local offsets: rows may start between screen pixels.
             local Scale = Library:GetScreenScale()
             local function Even(Value) return math.max(2, math.floor(Value * Scale / 2 + 0.5) * 2) end
             local WidthPixels, HeightPixels = Even(34), Even(20)
@@ -5496,8 +5511,10 @@ local Library = { } do
             Pad = PadPixels / Scale
             local BoxW, BoxH = WidthPixels / Scale, HeightPixels / Scale
             local Bounds = Row.Instance.AbsoluteSize
-            local Left = math.floor(Bounds.X - 15 * Scale - WidthPixels + 0.5)
-            local Top = math.floor((Bounds.Y - HeightPixels) / 2 + 0.5)
+            local Origin = Row.Instance.AbsolutePosition
+            local Left = math.floor(Origin.X + Bounds.X - 15 * Scale - WidthPixels + 0.5) - Origin.X
+            local Top = math.floor(Origin.Y + (Bounds.Y - HeightPixels) / 2 + 0.5) - Origin.Y
+            if Items.Box.Stroke then Items.Box.Stroke.Instance.Thickness = 1 / Scale end
             Items.Box.Instance.AnchorPoint = Vector2.new(0, 0)
             Items.Box.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
             local Corner = Items.Box.Instance:FindFirstChildOfClass("UICorner")
@@ -5508,9 +5525,14 @@ local Library = { } do
             RightPos = UDim2.new(1, -Pad, 0.5, 0)
             Small = UDim2.fromOffset(KnobSize, KnobSize)
             Items.Box.Instance.Size = UDim2.fromOffset(BoxW, BoxH)
+            if Toggle.SetVisual then
+                Toggle.Visual = nil
+                Toggle.SetVisual(Toggle.Value, true)
+            end
         end
         RefreshGeometry()
         Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshGeometry)
+        Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshGeometry)
         Items.Circle.Instance:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0.5, 0)
 
         function Toggle.SetVisual(State, Instant)
@@ -5537,7 +5559,7 @@ local Library = { } do
             Toggle.SnapTween = nil
 
             local BoxColor = State and "AccentSoft" or "Element"
-            local CircleKey = State and "Accent" or "Light"
+            local CircleKey = State and "Accent" or "Hover"
             local CircleColor = Library.Theme[CircleKey]
             local LabelColor = State and "Text" or "DimText"
 
@@ -5590,11 +5612,7 @@ local Library = { } do
             end)
         end
 
-        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), function()
-            RefreshGeometry()
-            Toggle.Visual = nil
-            Toggle.SetVisual(Toggle.Value, true)
-        end)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshGeometry)
 
         function Toggle:Set(Bool)
             Toggle.Value = Bool and true or false
