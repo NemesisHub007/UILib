@@ -81,16 +81,16 @@ local Library = { } do
 
     local function GetSafeGui()
         local Providers = {
-            gethui,
-            getgui
+            { Name = "gethui", Get = gethui },
+            { Name = "getgui", Get = getgui }
         }
 
         for _, Provider in Providers do
-            local SafeProvider = SafeClone(Provider)
+            local SafeProvider = SafeClone(Provider.Get)
             if SafeProvider then
                 local Ok, Container = pcall(SafeProvider)
                 if Ok and typeof(Container) == "Instance" then
-                    return cloneref(Container)
+                    return cloneref(Container), Provider.Name
                 end
             end
         end
@@ -113,7 +113,7 @@ local Library = { } do
         return nil
     end
 
-    local SafeGuiParent = GetSafeGui()
+    local SafeGuiParent, SafeGuiProvider = GetSafeGui()
 
     Library.Directory = "Nemesis"
     Library.ConfigFolder = "Nemesis/Configs"
@@ -1206,6 +1206,8 @@ local Library = { } do
     Library.MountGui = function(Self, Gui)
         if Library.Unloaded then return false end
         local Ok, Failure = pcall(function()
+            assert(Library.CursorSupport:Ensure(), "cursor.container_unavailable")
+            Library.CursorSupport:Update()
             ProtectGui(Gui)
             Gui.Parent = SafeGuiParent
             Library.ExternalInstances[Gui] = true
@@ -1271,7 +1273,7 @@ local Library = { } do
             "OpenFrames", "TouchButtons", "TouchShields", "Windows", "ActionPanels", "KeybindSources",
             "KeybindPanels", "SetFlags", "Flags", "Searchables", "ThemingStuff", "ThemeMap",
             "AccentGradients", "AccentShadows", "Notifs", "AutoSaveVisualFlags", "AutoSaveControlSnapshots",
-            "RestingValues", "Baselines", "FadeTokens", "FadeOwners", "ActiveMenuDrags", "Preloaded", "ExperienceInfo" } do
+            "RestingValues", "Baselines", "FadeTokens", "FadeOwners", "ActiveMenuDrags", "Preloaded", "ExperienceInfo", "StartupActions" } do
             local Store = rawget(Library, Name)
             if type(Store) == "table" then table.clear(Store) end
         end
@@ -1287,6 +1289,147 @@ local Library = { } do
         if #Report.Errors > 0 then warn("[Nemesis] Unload finished with " .. #Report.Errors .. " cleanup error(s)") end
         return Report
     end
+
+    -- Initialize an independent cursor host before mounting any interface roots.
+    -- gethui/protectgui isolate the host where supported; recovery handles removal.
+    Library.StartupActions = { }
+    Library.RecordStartupAction = function(Self, Message, Success)
+        local Actions = rawget(Library, "NativeActions")
+        if Actions and Actions.Instance.Parent then
+            pcall(Actions.Step, Actions, Message, Success, 8)
+        else
+            table.insert(Library.StartupActions, { Message = Message, Success = Success })
+        end
+    end
+
+    Library.CursorSupport = { Active = false, Binding = GenerateSafeName(), RetryAt = 0 }
+    function Library.CursorSupport:Ensure()
+        if self.Gui and self.Gui.Parent == SafeGuiParent and self.Pointer
+            and self.Pointer.Parent == self.Gui then return true end
+        if os.clock() < self.RetryAt then return false end
+        self.RetryAt = os.clock() + 0.5
+        local Recovering = self.Created == true
+        if self.Gui then
+            Library.ExternalInstances[self.Gui] = nil
+            pcall(function() self.Gui:Destroy() end)
+            self.Gui, self.Pointer = nil, nil
+        end
+        local Ok, Failure = pcall(function()
+            local Parent, Provider = GetSafeGui()
+            SafeGuiParent, SafeGuiProvider = Parent, Provider
+            local Gui = Instance.new("ScreenGui")
+            self.Gui = Gui
+            Library.ExternalInstances[Gui] = true
+            Gui.Name = GenerateSafeName()
+            Gui.IgnoreGuiInset = true
+            Gui.ResetOnSpawn = false
+            Gui.DisplayOrder = 2147483647
+            Gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
+            Gui.Enabled = false
+            ProtectGui(Gui)
+            local Pointer = Instance.new("Frame")
+            self.Pointer = Pointer
+            Pointer.Name = GenerateSafeName()
+            Pointer.BackgroundTransparency = 1
+            Pointer.BorderSizePixel = 0
+            Pointer.Size = UDim2.fromOffset(14, 20)
+            Pointer.Active = false
+            Pointer.Parent = Gui
+            -- Native GUI pixels avoid depending on the game's cursor image/assets.
+            local Glyph = {
+                "B", "BB", "BWB", "BWWB", "BWWWB", "BWWWWB",
+                "BWWWWWB", "BWWWWWWB", "BWWWWWWWB", "BWWWWWWWWB",
+                "BWWWWWWWWWB", "BWWWWWWWWWWB", "BWWWWWWBBBBBB",
+                "BWWBWWWB", "BWB.BWWB", "BB..BWWWB", "B....BWWB",
+                ".....BWWWB", "......BWWB", "......BBBB"
+            }
+            for Y, Line in Glyph do
+                local X = 1
+                while X <= #Line do
+                    local Color = string.sub(Line, X, X)
+                    local Last = X
+                    while string.sub(Line, Last + 1, Last + 1) == Color do Last += 1 end
+                    if Color ~= "." then
+                        local Pixel = Instance.new("Frame")
+                        Pixel.Name = GenerateSafeName()
+                        Pixel.BorderSizePixel = 0
+                        Pixel.BackgroundColor3 = Color == "W" and Color3.new(1, 1, 1) or Color3.new(0, 0, 0)
+                        Pixel.Position = UDim2.fromOffset(X - 1, Y - 1)
+                        Pixel.Size = UDim2.fromOffset(Last - X + 1, 1)
+                        Pixel.Active = false
+                        Pixel.Parent = Pointer
+                    end
+                    X = Last + 1
+                end
+            end
+            Gui.Parent = Parent
+            assert(Gui.Parent == Parent, "cursor.mount_failed")
+        end)
+        if not Ok then
+            self.LastError = tostring(Failure)
+            if not self.ReportedFailure then
+                self.ReportedFailure = true
+                Library:RecordStartupAction("Cursor container unavailable; retrying", false)
+            end
+            return false
+        end
+        self.Created, self.ReportedFailure, self.LastError = true, false, nil
+        Library:RecordStartupAction((Recovering and "Cursor container restored in " or "Cursor container ready in ") .. SafeGuiProvider, true)
+        return true
+    end
+
+    function Library.CursorSupport:Release()
+        if self.Gui then self.Gui.Enabled = false end
+        if not self.Active then return end
+        self.Active = false
+        local Saved = self.SavedMouse
+        self.SavedMouse = nil
+        if Saved then
+            UserInputService.MouseBehavior = Saved.Behavior
+            UserInputService.MouseIconEnabled = Saved.Icon
+        end
+    end
+
+    function Library.CursorSupport:Update()
+        local Guard = rawget(Library, "InputGuard")
+        local Auth = rawget(Library, "PendingAuth")
+        local Open = not Library.Unloaded and ((Guard and Guard.Active)
+            or (Auth and not Auth.Closed) or Library.Bootstrapping == true)
+        if not Open then self:Release() return end
+        if not self.Active then
+            local Saved = Guard and Guard.Active and Guard.Mouse
+            self.SavedMouse = Saved or {
+                Behavior = UserInputService.MouseBehavior,
+                Icon = UserInputService.MouseIconEnabled
+            }
+            self.Active = true
+        end
+        if not self:Ensure() then
+            -- Leave a native fallback if the provider itself is temporarily unavailable.
+            UserInputService.MouseIconEnabled = true
+            return
+        end
+        local Mouse = UserInputService.MouseEnabled
+        local CameraGesture = Mouse and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+        if Mouse and not CameraGesture and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+            UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        end
+        -- Own the visible pointer only while the menu/authentication is active.
+        if Mouse then UserInputService.MouseIconEnabled = false end
+        self.Gui.Enabled = Mouse
+        self.Pointer.Visible = Mouse and not CameraGesture
+        if self.Pointer.Visible then
+            local Point = UserInputService:GetMouseLocation()
+            local Position = UDim2.fromOffset(math.floor(Point.X + 0.5), math.floor(Point.Y + 0.5))
+            if self.Pointer.Position ~= Position then self.Pointer.Position = Position end
+        end
+    end
+
+    assert(Library.CursorSupport:Ensure(), "cursor.container_unavailable")
+    Library:BindRenderStep(Library.CursorSupport.Binding, Enum.RenderPriority.Last.Value + 1, function()
+        Library.CursorSupport:Update()
+    end)
+    Library:OnUnload(function() Library.CursorSupport:Release() end)
 
     Library.Holder = Library:Create("ScreenGui", {
         Parent = SafeGuiParent,
@@ -1310,11 +1453,10 @@ local Library = { } do
         ResetOnSpawn = false
     })
 
-    -- Modal input ownership uses public engine APIs; it does not hide UIS events.
+    -- Consume gameplay wheel input while native menu scrolling remains available.
     Library.InputGuard = {
         Active = false,
-        Action = GenerateSafeName(),
-        Render = GenerateSafeName()
+        Action = GenerateSafeName()
     }
 
     Library.InputShield = Library:Create("TextButton", {
@@ -1325,46 +1467,32 @@ local Library = { } do
         BorderSizePixel = 0,
         Text = "",
         AutoButtonColor = false,
-        Active = true,
-        Modal = true,
+        Active = false,
+        Modal = false,
         Visible = false,
         ZIndex = 0
     })
 
     function Library:ReleaseInputCapture()
         local Guard = self.InputGuard
-        if not Guard or (not Guard.Active and not Guard.Mouse and not Guard.Camera) then return end
+        if not Guard or (not Guard.Active and not Guard.Mouse) then return end
         Guard.Active = false
         Guard.Generation = (Guard.Generation or 0) + 1
-        local Generation = Guard.Generation
         pcall(function() ContextActionService:UnbindAction(Guard.Action) end)
-        pcall(function() Library:UnbindRenderStep(Guard.Render) end)
         if self.InputShield then self.InputShield.Instance.Visible = false end
         local Focused = UserInputService:GetFocusedTextBox()
         if Focused and (Focused:IsDescendantOf(self.Holder.Instance)
             or Focused:IsDescendantOf(self.PopupHolder.Instance)) then
             pcall(function() Focused:ReleaseFocus(false) end)
         end
-        if Guard.Camera then
-            local Camera, Saved = Guard.Camera, Guard.CameraState
-            pcall(function()
-                if Camera.CameraType == Enum.CameraType.Scriptable then
-                    Camera.CameraType = Saved.Type
-                end
-            end)
-        end
         if Guard.Mouse then
             pcall(function()
-                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+                UserInputService.MouseBehavior = Guard.Mouse.Behavior
                 UserInputService.MouseIconEnabled = Guard.Mouse.Icon
             end)
         end
-        Guard.Camera, Guard.CameraState, Guard.Mouse = nil, nil, nil
-        Library:Defer(function()
-            if not Guard.Active and Guard.Generation == Generation then
-                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-            end
-        end)
+        Guard.Mouse = nil
+        Library.CursorSupport:Update()
     end
 
     function Library:UpdateInputCapture()
@@ -1378,11 +1506,14 @@ local Library = { } do
 
         Guard.Active = true
         Guard.Generation = (Guard.Generation or 0) + 1
-        self.InputShield.Instance.Visible = true
+        -- A full-screen modal button would also suppress normal camera gestures.
+        self.InputShield.Instance.Visible = false
         Guard.Mouse = {
             Behavior = UserInputService.MouseBehavior,
             Icon = UserInputService.MouseIconEnabled
         }
+        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        UserInputService.MouseIconEnabled = true
         local WalkingKeys = {
             [Enum.KeyCode.W] = true, [Enum.KeyCode.A] = true,
             [Enum.KeyCode.S] = true, [Enum.KeyCode.D] = true,
@@ -1392,6 +1523,9 @@ local Library = { } do
             [Enum.KeyCode.LeftShift] = true, [Enum.KeyCode.RightShift] = true
         }
         local function Sink(_, State, Input)
+            if Guard.Active and Input and Input.UserInputType == Enum.UserInputType.MouseWheel then
+                return Enum.ContextActionResult.Sink
+            end
             if Input and WalkingKeys[Input.KeyCode] then return Enum.ContextActionResult.Pass end
             -- Let previous actions clear their held keys/buttons, even while their
             -- new Begin/Change events remain blocked by the menu.
@@ -1404,46 +1538,12 @@ local Library = { } do
             ContextActionService:BindActionAtPriority(
                 Guard.Action, Sink, false, Enum.ContextActionPriority.High.Value + 10000,
                 Enum.UserInputType.Keyboard,
-                Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseButton2,
-                Enum.UserInputType.MouseButton3, Enum.UserInputType.MouseWheel,
-                Enum.UserInputType.MouseMovement, Enum.UserInputType.Touch,
-                Enum.UserInputType.Gamepad1, Enum.UserInputType.Gamepad2,
-                Enum.UserInputType.Gamepad3, Enum.UserInputType.Gamepad4,
-                Enum.UserInputType.Gamepad5, Enum.UserInputType.Gamepad6,
-                Enum.UserInputType.Gamepad7, Enum.UserInputType.Gamepad8
+                Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseButton3,
+                Enum.UserInputType.MouseWheel
             )
         end)
         Guard.LastError = not Ok and tostring(Failure) or nil
-
-        local function MaintainInputOwnership()
-            if not Guard.Active then return end
-            local Camera = Workspace.CurrentCamera
-            if Camera ~= Guard.Camera then
-                -- A game may replace CurrentCamera while its menu is open.
-                if Guard.Camera then
-                    local Previous, Saved = Guard.Camera, Guard.CameraState
-                    pcall(function()
-                        if Previous.CameraType == Enum.CameraType.Scriptable then
-                            Previous.CameraType = Saved.Type
-                        end
-                    end)
-                end
-                Guard.Camera = Camera
-                Guard.CameraState = Camera and { Type = Camera.CameraType } or nil
-                -- Suspend the default camera controller once. Scripted camera writes
-                -- remain authoritative; never reset CFrame, Focus or zoom each frame.
-                if Camera then Camera.CameraType = Enum.CameraType.Scriptable end
-            end
-            UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-            UserInputService.MouseIconEnabled = true
-            -- Only input is owned by the menu. Humanoid:Move/MoveTo, Jump,
-            -- camera updates and other direct script actions are not overwritten.
-        end
-        MaintainInputOwnership()
-        local RenderOk, RenderError = pcall(function()
-            Library:BindRenderStep(Guard.Render, Enum.RenderPriority.Last.Value, MaintainInputOwnership)
-        end)
-        if not RenderOk then Guard.LastError = tostring(RenderError) end
+        Library.CursorSupport:Update()
     end
 
     do
@@ -8917,6 +9017,9 @@ local Library = { } do
         end
         
         local function MountHiddenGui(gui)
+            if not Library.CursorSupport:Ensure() then return false end
+            Library.CursorSupport:Update()
+            ProtectGui(gui)
             local function TryMount(getter)
                 if type(getter) ~= "function" then return false end
                 return pcall(function()
@@ -9352,6 +9455,11 @@ local Library = { } do
         for Key, Value in Params.Actions or {} do ActionOptions[Key] = Value end
         ActionOptions.Visible = false
         local Actions = BuildNativeActions(Library, ActionOptions)
+        Library.NativeActions = Actions
+        for _, Entry in Library.StartupActions do
+            Actions:Step(Entry.Message, Entry.Success, 8)
+        end
+        table.clear(Library.StartupActions)
         local BootBackdrop = { Closed = false }
         Library.PendingBootBackdrop = BootBackdrop
         BootBackdrop.Gui = Instance.new("ScreenGui")
@@ -9418,6 +9526,7 @@ local Library = { } do
             for _, Actions in Library.ActionPanels do
                 if Actions.Instance and Actions.Instance.Parent then Actions.Instance:Destroy() end
             end
+            Library.CursorSupport:Update()
             Library.LastBootstrapError = Ok and Reason or tostring(Session)
             return nil, Library.LastBootstrapError
         end
