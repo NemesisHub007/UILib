@@ -1855,17 +1855,19 @@ local Library = { } do
         return Ok
     end
 
-    function Library.CursorSupport:Release()
+    function Library.CursorSupport:Release(RestoreNative)
         if self.Gui then self.Gui.Enabled = false end
         if not self.Active and not self.SavedMouse then return end
         self.Active = false
         self.Virtual = false
+        self.ResumeVirtual = nil
         table.clear(Library.VirtualInput.Pressed)
         table.clear(Library.VirtualInput.Hovered)
         self.LatestPointer, self.CameraGesture, self.PendingMenuRestore = nil, nil, nil
         local Saved = self.SavedMouse
-        if Saved then
-            UserInputService.MouseBehavior = Saved.Behavior
+        if Saved and RestoreNative ~= false then
+            UserInputService.MouseBehavior = Saved.Behavior == Enum.MouseBehavior.LockCurrentPosition
+                and Enum.MouseBehavior.Default or Saved.Behavior
             UserInputService.MouseIconEnabled = Saved.Icon
         end
         self.SavedMouse = nil
@@ -2062,7 +2064,7 @@ local Library = { } do
 
     function Library:ReleaseInputCapture()
         local Guard = self.InputGuard
-        if not Guard or (not Guard.Active and not Guard.Mouse and not Guard.ActionBound) then return true end
+        if not Guard or (not Guard.Active and not Guard.Mouse and not Guard.ActionBound and not self.CursorSupport.Virtual) then return true end
         if Guard.Active and UserInputService.MouseEnabled then
             -- Save before restoring LockCenter, which may immediately recenter.
             self.CursorSupport.MenuPointer = self.CursorSupport.LatestPointer
@@ -2075,22 +2077,29 @@ local Library = { } do
         Guard.ActionBound = not Unbound
         if self.InputShield then self.InputShield.Instance.Visible = false end
         if self.InputShieldHolder then self.InputShieldHolder.Instance.Enabled = false end
+        -- Retire virtual ownership first; no later cursor callback may restore
+        -- the menu lock over the game's restored mouse state.
+        local SavedMouse = Guard.Mouse or self.CursorSupport.SavedMouse
+        self.CursorSupport:Release(false)
         local MouseRestored, MouseFailure = true, nil
-        if Guard.Mouse then
+        if SavedMouse then
             MouseRestored, MouseFailure = pcall(function()
                 -- Menu and gameplay positions are separate. Restore the gameplay
                 -- pointer before returning its original lock mode to the camera.
-                if Guard.Mouse.Position and UserInputService.MouseEnabled then
+                if SavedMouse.Position and UserInputService.MouseEnabled then
                     UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-                    self.CursorSupport.GamePointerRestored = self.CursorSupport:RestoreMenuPointer(Guard.Mouse.Position)
+                    self.CursorSupport.GamePointerRestored = self.CursorSupport:RestoreMenuPointer(SavedMouse.Position)
                 end
-                UserInputService.MouseBehavior = Guard.Mouse.Behavior
-                UserInputService.MouseIconEnabled = Guard.Mouse.Icon
+                -- A normal menu close explicitly unlocks; the game camera can
+                -- choose its own mode next frame without a library-owned lock.
+                local Behavior = Library.Unloaded and SavedMouse.Behavior or Enum.MouseBehavior.Default
+                if Behavior == Enum.MouseBehavior.LockCurrentPosition then Behavior = Enum.MouseBehavior.Default end
+                UserInputService.MouseBehavior = Behavior
+                UserInputService.MouseIconEnabled = SavedMouse.Icon
             end)
         end
         if MouseRestored then Guard.Mouse = nil end
-        -- Restore the game cursor before focus callbacks or any closing animation work.
-        Library.CursorSupport:Release()
+        -- Mouse state is restored exactly once, before focus/animation callbacks.
         local Focused = UserInputService:GetFocusedTextBox()
         local Holder, PopupHolder = rawget(self, "Holder"), rawget(self, "PopupHolder")
         if Focused and ((Holder and Focused:IsDescendantOf(Holder.Instance))
@@ -2118,12 +2127,13 @@ local Library = { } do
         Guard.Generation = (Guard.Generation or 0) + 1
         self.InputShield.Instance.Visible = true
         self.InputShieldHolder.Instance.Enabled = true
+        local Cursor = self.CursorSupport
+        local Previous = Cursor.Active and Cursor.SavedMouse
         Guard.Mouse = {
             Position = UserInputService:GetMouseLocation(),
-            Behavior = UserInputService.MouseBehavior,
-            Icon = UserInputService.MouseIconEnabled
+            Behavior = Previous and Previous.Behavior or UserInputService.MouseBehavior,
+            Icon = Previous and Previous.Icon or UserInputService.MouseIconEnabled
         }
-        local Cursor = self.CursorSupport
         Cursor.MenuPointer = Cursor.MenuPointer or Guard.Mouse.Position
         Cursor.LatestPointer = Cursor.MenuPointer
         Cursor.Virtual = UserInputService.MouseEnabled and not IsMobile
@@ -2220,11 +2230,14 @@ local Library = { } do
         Library:StampResting(Object, Property, Value)
     end
 
-    -- Event-driven frosted glass: one owned scene effect, no per-frame work.
+    -- Local glass technique: a camera-facing transparent Glass mask plus an
+    -- extremely near DOF band. No BlurEffect and no far-field world blur.
+    -- The nine strips approximate the root's rounded corners without seams
+    -- from separately translucent navigation/background filler frames.
     Library.MenuGlass = {
         Roots = setmetatable({}, { __mode = "k" }),
         Surfaces = setmetatable({}, { __mode = "k" }),
-        Generation = 0, Radius = 22
+        Rigs = {}, Depth = 0.101, Binding = GenerateSafeName()
     }
 
     function Library.MenuGlass:Track(Object, Window, GlassAlpha, Original)
@@ -2244,69 +2257,163 @@ local Library = { } do
             if Window.IsOpen then
                 if Instant then Object.BackgroundTransparency = Alpha
                 else Data.Tween = Library:Tween({ BackgroundTransparency = Alpha },
-                    TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), Object) end
+                    TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), Object) end
             end
         end
     end
 
+    function Library.MenuGlass:DropRig(Window)
+        local Rig = self.Rigs[Window]
+        if Rig then Rig.Model:Destroy() self.Rigs[Window] = nil end
+    end
+
+    function Library.MenuGlass:EnsureRig(Window)
+        local Rig = self.Rigs[Window]
+        if Rig then return Rig end
+        local Model = Instance.new("Model")
+        Model.Name = GenerateSafeName()
+        Rig = { Model = Model, Strips = {} }
+        self.Rigs[Window] = Rig -- retain partial construction for cleanup on failure
+        for Index = 1, 9 do
+            local Part = Instance.new("Part")
+            Part.Name = GenerateSafeName()
+            Part.Anchored, Part.CanCollide, Part.CanTouch, Part.CanQuery = true, false, false, false
+            Part.CastShadow = false
+            Part.Material = Enum.Material.Glass
+            Part.Color = Color3.new(1, 1, 1)
+            Part.Transparency, Part.Reflectance = 1, 0
+            Part.Size = Vector3.new(1, 1, 0.001)
+            local Mesh = Instance.new("BlockMesh")
+            Mesh.Parent = Part
+            -- A disabled highlight keeps fully transparent Glass in the render
+            -- path used by this renderer-dependent local-blur technique.
+            local Highlight = Instance.new("Highlight")
+            Highlight.Enabled = false
+            Highlight.FillTransparency, Highlight.OutlineTransparency = 1, 1
+            Highlight.Adornee = Part
+            Highlight.Parent = Part
+            Part.Parent = Model
+            Rig.Strips[Index] = { Part = Part, Mesh = Mesh }
+        end
+        Model.Parent = Workspace.CurrentCamera
+        return Rig
+    end
+
+    function Library.MenuGlass:PlaceStrip(Strip, Camera, X, Y, Width, Height)
+        local Depth = self.Depth
+        local Frame = Camera.CFrame
+        local Normal = Frame.LookVector
+        local Plane = Frame.Position + Normal * Depth
+        local function Project(PX, PY)
+            local Ray = Camera:ViewportPointToRay(PX, PY)
+            local T = (Plane - Ray.Origin):Dot(Normal) / Ray.Direction:Dot(Normal)
+            return Ray.Origin + Ray.Direction * T
+        end
+        local TopLeft = Project(X, Y)
+        local TopRight = Project(X + Width, Y)
+        local BottomLeft = Project(X, Y + Height)
+        local Center = Project(X + Width * 0.5, Y + Height * 0.5)
+        Strip.Mesh.Scale = Vector3.new((TopRight - TopLeft).Magnitude, (BottomLeft - TopLeft).Magnitude, 1)
+        Strip.Part.CFrame = CFrame.new(Center) * Frame.Rotation
+    end
+
+    function Library.MenuGlass:Render()
+        local Camera = Workspace.CurrentCamera
+        if not Camera then return end
+        if Camera ~= self.Camera then
+            self.Camera = Camera
+            self:Update()
+            return
+        end
+        local Inset = GuiService:GetGuiInset()
+        for Window, Rig in self.Rigs do
+            local Root = Window.Items and Window.Items.Main and Window.Items.Main.Instance
+            local Visible = not Library.Unloaded and Window.IsOpen and Window.BlurEnabled
+                and Root and Root.Parent and Root.Visible
+            if not Visible then
+                Rig.Model.Parent = nil
+                continue
+            end
+            if Rig.Model.Parent ~= Camera then Rig.Model.Parent = Camera end
+            local Pos, Size = Root.AbsolutePosition + Inset, Root.AbsoluteSize
+            local Radius = math.min(14 * Library:GetScreenScale(), Size.X * 0.5, Size.Y * 0.5)
+            self:PlaceStrip(Rig.Strips[1], Camera, Pos.X, Pos.Y + Radius, Size.X, Size.Y - 2 * Radius)
+            local Band = Radius / 4
+            for Index = 1, 4 do
+                -- Use the outer edge of each band, so no blur leaks past the
+                -- rounded root. The tint frame retains its native UICorner.
+                local Y = (Index - 1) * Band
+                local DX = Radius - math.sqrt(math.max(0, Radius * Radius - (Radius - Y) ^ 2))
+                self:PlaceStrip(Rig.Strips[Index + 1], Camera,
+                    Pos.X + DX, Pos.Y + Y, Size.X - 2 * DX, Band)
+                self:PlaceStrip(Rig.Strips[Index + 5], Camera,
+                    Pos.X + DX, Pos.Y + Size.Y - Y - Band, Size.X - 2 * DX, Band)
+            end
+        end
+    end
+
+    function Library.MenuGlass:Stop()
+        if self.Bound then Library:UnbindRenderStep(self.Binding) self.Bound = false end
+        if self.Effect then self.Effect.Enabled = false end
+        for Window in self.Rigs do self:DropRig(Window) end
+    end
+
     function Library.MenuGlass:Update()
-        local Wanted = false
+        local Active = {}
         if not Library.Unloaded then
             for _, Window in Library.Windows do
-                if Window.IsOpen and Window.BlurEnabled then Wanted = true break end
+                if Window.IsOpen and Window.BlurEnabled then Active[Window] = true end
             end
         end
-        local Effect = self.Effect
-        if Effect and not Effect.Parent then self.Effect = nil Effect = nil end
-        if Wanted and not Effect then
-            local Created
-            local Ok, Failure = pcall(function()
-                Created = Instance.new("BlurEffect")
-                Created.Name = GenerateSafeName()
-                Created.Size = 0
-                Created.Enabled = false
-                Created.Parent = game:GetService("Lighting")
-            end)
-            if not Ok then
-                if Created then pcall(function() Created:Destroy() end) end
-                self.LastError = tostring(Failure)
-                return false, self.LastError
+        for Window in self.Rigs do if not Active[Window] then self:DropRig(Window) end end
+        if not next(Active) then self:Stop() return true end
+        local Camera = Workspace.CurrentCamera
+        if not Camera then self:Stop() return false, "glass.camera_unavailable" end
+        -- Never change or override a game's active depth-of-field setup.
+        for _, Parent in { game:GetService("Lighting"), Camera } do
+            for _, Effect in Parent:GetChildren() do
+                if Effect ~= self.Effect and Effect:IsA("DepthOfFieldEffect") and Effect.Enabled
+                    and (Effect.NearIntensity > 0 or Effect.FarIntensity > 0) then
+                    self:Stop()
+                    self.LastError = "glass.existing_depth_of_field"
+                    return false, self.LastError
+                end
             end
-            self.Effect, Effect = Created, Created
-            self.Target = nil
         end
-        if not Effect then return true end
-        if self.Target == Wanted then return true end
-        self.Target = Wanted
-        self.Generation += 1
-        local Generation = self.Generation
-        if self.Completion then self.Completion:Disconnect() self.Completion = nil end
-        if self.Tween then self.Tween:Cancel() self.Tween = nil end
-        Effect.Enabled = true
-        local Tween = Library:Tween({ Size = Wanted and self.Radius or 0 },
-            TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), Effect)
-        self.Tween = Tween
-        if not Wanted and Tween then
-            self.Completion = Tween.Completed:Once(function(State)
-                if State == Enum.PlaybackState.Completed and self.Generation == Generation
-                    and self.Effect == Effect and not self.Target then Effect.Enabled = false end
-            end)
-        end
+        local Ok, Failure = pcall(function()
+            if not self.Effect or not self.Effect.Parent then
+                self.Effect = Instance.new("DepthOfFieldEffect")
+                self.Effect.Name = GenerateSafeName()
+                self.Effect.FarIntensity = 0
+                self.Effect.NearIntensity = 1
+                self.Effect.FocusDistance = 0.103
+                self.Effect.InFocusRadius = 0.102
+                self.Effect.Parent = Camera
+            end
+            self.Effect.Parent = Camera
+            for Window in Active do self:EnsureRig(Window) end
+            self.Effect.Enabled = true
+            self.Camera = Camera
+            if not self.Bound then
+                self.Bound = Library:BindRenderStep(self.Binding, Enum.RenderPriority.Last.Value + 2, function()
+                    local Rendered, Error = pcall(function() self:Render() end)
+                    if not Rendered then self.LastError = tostring(Error) self:Stop() end
+                end)
+                assert(self.Bound, "glass.render_binding_failed")
+            end
+            self:Render()
+        end)
+        if not Ok then self:Stop() self.LastError = tostring(Failure) return false, self.LastError end
         self.LastError = nil
         return true
     end
 
     function Library.MenuGlass:Destroy()
-        self.Generation += 1
-        if self.Completion then self.Completion:Disconnect() self.Completion = nil end
-        if self.Tween then self.Tween:Cancel() self.Tween = nil end
+        self:Stop()
         if self.Effect then self.Effect:Destroy() self.Effect = nil end
-        for _, Data in self.Surfaces do
-            if Data.Tween then Data.Tween:Cancel() end
-        end
+        for _, Data in self.Surfaces do if Data.Tween then Data.Tween:Cancel() end end
         table.clear(self.Roots)
         table.clear(self.Surfaces)
-        self.Target = nil
     end
     Library:OnUnload(function() Library.MenuGlass:Destroy() end)
 
@@ -3895,7 +4002,7 @@ local Library = { } do
         Items.Main = MakeFrame({
             Parent = Items.Root.Instance,
             Size = UDim2.fromOffset(W, H),
-            Color = "Background", GlassSurface = 0.76,
+            Color = "Background", GlassSurface = 1,
             Round = 14,
             Stroke = "Border", StrokeThickness = 1.5, StrokeTransparency = 0.45,
             Clip = true,
@@ -3903,12 +4010,12 @@ local Library = { } do
         })
 
         Library.MenuGlass.Roots[Items.Main.Instance] = Window
-        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.36, 0)
+        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.32, 0)
 
         Items.Rail = MakeFrame({
             Parent = Items.Main.Instance,
             Size = UDim2.fromOffset(RailW, H),
-            Color = "Section", GlassSurface = 0.70,
+            Color = "Section", GlassSurface = 1,
             Round = 14,
             Z = 2
         })
@@ -3917,7 +4024,7 @@ local Library = { } do
             Parent = Items.Rail.Instance,
             Pos = UDim2.fromOffset(RailW - 14, 0),
             Size = UDim2.fromOffset(14, H),
-            Color = "Section", GlassSurface = 0.70,
+            Color = "Section", GlassSurface = 1,
             Z = 2
         })
 
@@ -3962,13 +4069,13 @@ local Library = { } do
         MakeFrame({
             Parent = Items.Rail.Instance,
             Size = UDim2.fromOffset(48, H),
-            Color = "Background", GlassSurface = 0.76, Round = 14, Z = 2
+            Color = "Background", GlassSurface = 1, Round = 14, Z = 2
         })
         MakeFrame({
             Parent = Items.Rail.Instance,
             Pos = UDim2.fromOffset(24, 0),
             Size = UDim2.fromOffset(24, H),
-            Color = "Background", GlassSurface = 0.76, Z = 2
+            Color = "Background", GlassSurface = 1, Z = 2
         })
         MakeFrame({
             Parent = Items.Rail.Instance,
@@ -3981,7 +4088,7 @@ local Library = { } do
             Parent = Items.Main.Instance,
             Pos = UDim2.fromOffset(RailW, 0),
             Size = UDim2.fromOffset(BodyW, TopH),
-            Color = "Section", GlassSurface = 0.70,
+            Color = "Section", GlassSurface = 1,
             Round = 14,
             Z = 2
         })
@@ -3989,14 +4096,14 @@ local Library = { } do
         MakeFrame({
             Parent = Items.TopBar.Instance,
             Size = UDim2.fromOffset(14, TopH),
-            Color = "Section", GlassSurface = 0.70,
+            Color = "Section", GlassSurface = 1,
             Z = 2
         })
         MakeFrame({
             Parent = Items.TopBar.Instance,
             Pos = UDim2.fromOffset(0, TopH - 14),
             Size = UDim2.fromOffset(BodyW, 14),
-            Color = "Section", GlassSurface = 0.70,
+            Color = "Section", GlassSurface = 1,
             Z = 2
         })
 
@@ -4452,7 +4559,7 @@ local Library = { } do
             KeyIcon:Tween({ ImageColor3 = Library.Theme.DimText })
         end)
 
-        local KeyPanelW, KeyPanelH = 190, 184
+        local KeyPanelW, KeyPanelH = 190, 202
         local KeyPanel = MakeFrame({
             Parent = Library.UnusedHolder.Instance,
             Size = UDim2.fromOffset(KeyPanelW, KeyPanelH),
@@ -4505,30 +4612,50 @@ local Library = { } do
             Window.ShowArrayList = Value
             Window:RefreshArrayList()
         end)
-        SettingsSwitch("Background blur", 120, function() return Window.BlurEnabled end, function(Value)
-            Window:SetBlur(Value)
+        SettingsSwitch("Glass mode", 120, function() return Window.BlurEnabled end, function(Value)
+            local Ok, Failure = Window:SetBlur(Value)
+            if not Ok then
+                Library:Notification({
+                    Name = "Glass unavailable",
+                    Description = Failure == "glass.existing_depth_of_field"
+                        and "The game already uses depth of field. Solid style was restored."
+                        or "Could not create local glass. Solid style was restored.",
+                    Icon = "info", Duration = 5
+                })
+            end
         end)
 
-        MakeText({ Parent = KeyPanel.Instance, Text = "Cursor speed", TextSize = 12,
-            Pos = UDim2.fromOffset(11, 151), Size = UDim2.fromOffset(84, 24), Color = "DimText", Z = 47 })
-        local CursorSpeedText = MakeText({ Parent = KeyPanel.Instance, Text = "", TextSize = 12,
-            Pos = UDim2.fromOffset(119, 151), Size = UDim2.fromOffset(34, 24),
-            Align = Enum.TextXAlignment.Center, Z = 48 })
+        -- Reuse the library slider and its virtual-pointer drag handling.
+        local CursorSpeedSection = { Width = KeyPanelW }
+        function CursorSpeedSection:AddRow(Height)
+            return MakeFrame({ Parent = KeyPanel.Instance,
+                Pos = UDim2.fromOffset(0, 150), Size = UDim2.fromOffset(self.Width, Height), Z = 46 })
+        end
+        local CursorSpeedSlider
+        local SyncingCursorSpeed = false
         function Window:RefreshCursorSpeed()
-            CursorSpeedText.Instance.Text = string.format("%g×", Library.CursorSupport.UIMovementMultiplier)
+            if not CursorSpeedSlider then return end
+            local Value = Library.CursorSupport.UIMovementMultiplier
+            if CursorSpeedSlider:Get() == Value then return end
+            SyncingCursorSpeed = true
+            CursorSpeedSlider:Set(Value, true)
+            SyncingCursorSpeed = false
         end
-        for _, Entry in { { X = 97, Text = "−", Step = -0.25 }, { X = 155, Text = "+", Step = 0.25 } } do
-            local Step = Entry.Step
-            local Box = MakeFrame({ Parent = KeyPanel.Instance,
-                Pos = UDim2.fromOffset(Entry.X, 153), Size = UDim2.fromOffset(22, 20),
-                Color = "Element", Round = 4, Z = 47 })
-            MakeText({ Parent = Box.Instance, Text = Entry.Text, TextSize = 15,
-                Size = UDim2.fromScale(1, 1), Align = Enum.TextXAlignment.Center, Z = 48 })
-            local Hit = MakeButton({ Parent = Box.Instance, Z = 49 })
-            Hit:Connect("Activated", function()
-                Library:SetCursorSpeed(Library.CursorSupport.UIMovementMultiplier + Step)
-            end)
+        CursorSpeedSlider = Library.Slider(CursorSpeedSection, {
+            Name = "Cursor speed", Min = 0.25, Max = 12, Decimals = 0.25,
+            Default = Library.CursorSupport.UIMovementMultiplier, Suffix = "×",
+            Callback = function(Value)
+                if not SyncingCursorSpeed then Library:SetCursorSpeed(Value) end
+            end
+        })
+        -- Native section layers are lifted into the settings popup.
+        for _, Child in CursorSpeedSlider.Items.Row.Instance:GetDescendants() do
+            if Child:IsA("GuiObject") then Child.ZIndex += 42 end
         end
+        CursorSpeedSlider.Items.Label.Instance.TextSize = 12
+        CursorSpeedSlider.Items.Label.Instance.Size = UDim2.fromOffset(110, 20)
+        CursorSpeedSlider.Items.Value.Instance.TextSize = 12
+        CursorSpeedSlider.Items.Value.Instance.Size = UDim2.fromOffset(42, 20)
         table.insert(SettingsSwitches, function() Window:RefreshCursorSpeed() end)
         Window:RefreshCursorSpeed()
 
@@ -5759,7 +5886,7 @@ local Library = { } do
         Items.Holder = MakeFrame({
             Parent = Column.Scroll.Instance,
             Size = UDim2.fromOffset(Column.Width, 40),
-            Color = "Section", GlassSurface = 0.72,
+            Color = "Section", GlassSurface = 0.90,
             Round = 5,
             Stroke = "Border", StrokeTransparency = 0.65,
             Z = 3
