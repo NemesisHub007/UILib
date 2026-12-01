@@ -1309,56 +1309,56 @@ local Library = { } do
         local Width = math.max(6, math.floor(14 * Scale + 0.5))
         local Height = math.max(8, math.floor(20 * Scale + 0.5))
         if self.DrawWidth == Width and self.DrawHeight == Height then return end
-        local Glyph = {
-            "B", "BB", "BWB", "BWWB", "BWWWB", "BWWWWB",
-            "BWWWWWB", "BWWWWWWB", "BWWWWWWWB", "BWWWWWWWWB",
-            "BWWWWWWWWWB", "BWWWWWWWWWWB", "BWWWWWWBBBBBB",
-            "BWWBWWWB", "BWB.BWWB", "BB..BWWWB", "B....BWWB",
-            ".....BWWWB", "......BWWB", "......BBBB"
-        }
-        -- Resample the silhouette, then rebuild a full one-pixel outline at this size.
-        -- Scaling individual one-pixel strips can otherwise drop the bottom edge.
-        local Mask = { }
-        for Y = 0, Height - 1 do
-            local SourceY = math.min(19, math.floor((Y + 0.5) * 20 / Height))
-            local Line = Glyph[SourceY + 1]
-            local Row = { }
-            Mask[Y] = Row
-            for X = 0, Width - 1 do
-                local SourceX = math.min(13, math.floor((X + 0.5) * 14 / Width))
-                local Pixel = string.sub(Line, SourceX + 1, SourceX + 1)
-                Row[X] = Pixel ~= "" and Pixel ~= "."
+        -- A single polygon keeps the diagonal, notch and tail straight at every size.
+        local Points = { {0, 0}, {0, 16}, {4, 12}, {7, 19}, {10, 18}, {7, 11}, {13, 11} }
+        for _, Point in Points do
+            Point[1] *= Width / 14
+            Point[2] *= Height / 20
+        end
+        local function Sample(X, Y)
+            local Inside = false
+            local Distance = math.huge
+            local Previous = Points[#Points]
+            for _, Point in Points do
+                local AX, AY, BX, BY = Previous[1], Previous[2], Point[1], Point[2]
+                if (AY > Y) ~= (BY > Y) and X < AX + (Y - AY) * (BX - AX) / (BY - AY) then
+                    Inside = not Inside
+                end
+                local DX, DY = BX - AX, BY - AY
+                local T = math.clamp(((X - AX) * DX + (Y - AY) * DY) / (DX * DX + DY * DY), 0, 1)
+                local EX, EY = X - AX - T * DX, Y - AY - T * DY
+                Distance = math.min(Distance, EX * EX + EY * EY)
+                Previous = Point
             end
-        end
-        local function Filled(X, Y)
-            local Row = Mask[Y]
-            return Row and Row[X] or false
-        end
-        local function PixelColor(X, Y)
-            if not Filled(X, Y) then return nil end
-            return Filled(X - 1, Y) and Filled(X + 1, Y)
-                and Filled(X, Y - 1) and Filled(X, Y + 1) and "Fill" or "Outline"
+            return Inside, Distance >= 0.65 * 0.65
         end
         for _, Child in self.Visual:GetChildren() do Child:Destroy() end
         local FillColor = Color3.fromRGB(12, 13, 16)
         local OutlineColor = Color3.fromRGB(204, 208, 216)
+        -- Coverage affects the contour only; pointer movement remains unsmoothed.
         for Y = 0, Height - 1 do
-            local X = 0
-            while X < Width do
-                local Color = PixelColor(X, Y)
-                local Right = X + 1
-                while Right < Width and PixelColor(Right, Y) == Color do Right += 1 end
-                if Color then
+            for X = 0, Width - 1 do
+                local Covered, Filled = 0, 0
+                for SY = 0, 3 do
+                    for SX = 0, 3 do
+                        local Inside, Interior = Sample(X + (SX + 0.5) / 4, Y + (SY + 0.5) / 4)
+                        if Inside then
+                            Covered += 1
+                            if Interior then Filled += 1 end
+                        end
+                    end
+                end
+                if Covered > 0 then
                     local Pixel = Instance.new("Frame")
                     Pixel.Name = GenerateSafeName()
                     Pixel.BorderSizePixel = 0
-                    Pixel.BackgroundColor3 = Color == "Fill" and FillColor or OutlineColor
+                    Pixel.BackgroundColor3 = OutlineColor:Lerp(FillColor, Filled / Covered)
+                    Pixel.BackgroundTransparency = 1 - Covered / 16
                     Pixel.Position = UDim2.fromOffset(X, Y)
-                    Pixel.Size = UDim2.fromOffset(Right - X, 1)
+                    Pixel.Size = UDim2.fromOffset(1, 1)
                     Pixel.Active = false
                     Pixel.Parent = self.Visual
                 end
-                X = Right
             end
         end
         self.Visual.Size = UDim2.fromOffset(Width, Height)
