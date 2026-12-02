@@ -314,7 +314,7 @@ local Library = { } do
     Library.StyleVersion = 4
     Library.PageTabsVersion = 1
     Library.ButtonRowsVersion = 1
-    Library.WindowLayout = { RailWidth = 184, Inset = 16, ColumnWidth = 320, ColumnGap = 14 }
+    Library.WindowLayout = { RailWidth = 184, Inset = 16, ColumnWidth = 260, ColumnGap = 14 }
     -- Fit both cards and equal outer margins in menu units; UIScale scales all together.
     Library.WindowWidth = Library.WindowLayout.RailWidth + Library.WindowLayout.Inset * 2
         + Library.WindowLayout.ColumnWidth * 2 + Library.WindowLayout.ColumnGap
@@ -5607,6 +5607,7 @@ local Library = { } do
         function Tab:ReflowContent()
             local Y = 0
             for _, Sub in Tab:GetPages() do
+                if Sub.ReflowGrid then Sub:ReflowGrid() end
                 local Height = Sub.CustomHeight or 0
                 for _, Column in Sub.Columns do
                     local ColumnHeight = Column.Scroll.Instance.CanvasSize.Y.Offset
@@ -6076,6 +6077,28 @@ local Library = { } do
         SubTab.Columns[1] = MakeColumn(0)
         SubTab.Columns[2] = MakeColumn(Col2X)
         SubTab.Items = Items
+        function SubTab:ReflowGrid()
+            if self.GridUpdating then return end
+            self.GridUpdating = true
+            local Occupied = {}
+            for Side, Column in self.Columns do
+                for _, Section in Column.Sections do
+                    if Section.Height > 0 then Occupied[Side] = true break end
+                end
+            end
+            -- Two populated columns share one width and the fixed column gap.
+            -- Single-column pages retain content-fit cards.
+            local Width = Occupied[1] and Occupied[2] and Window.ColW or nil
+            for _, Column in self.Columns do
+                for _, Section in Column.Sections do
+                    if Section.GridWidth ~= Width then
+                        Section.GridWidth = Width
+                        Section:Reflow()
+                    end
+                end
+            end
+            self.GridUpdating = false
+        end
 
         local RootSub = ParentSub or SubTab
         if not ParentSub then
@@ -6350,6 +6373,7 @@ local Library = { } do
         end)
 
         function Section:GetContentWidth()
+            if Section.GridWidth then return Section.GridWidth end
             if Params.Compact == false then return Section.Width end
             local Width = math.max(160, math.ceil(MeasureText(Section.Name, 14, Section.Width, UiFont).X) + 24)
             for _, Data in Section.Rows do
@@ -7077,7 +7101,7 @@ local Library = { } do
     end
 
     local function BuildSliderRow(Section, Name, SearchName)
-        local Row = Section:AddRow(44, SearchName or Name)
+        local Row, RowData = Section:AddRow(44, SearchName or Name)
         local Width = Section.Width
         local TrackW = Width - 30
         local Items = { Row = Row }
@@ -7087,7 +7111,7 @@ local Library = { } do
             Text = Name,
             TextSize = 14,
             Pos = UDim2.fromOffset(15, 3),
-            Size = UDim2.fromOffset(Width - 120, 20),
+            Size = UDim2.new(1, -120, 0, 20),
             Color = "Text",
             Truncate = true,
             Z = 5
@@ -7110,7 +7134,7 @@ local Library = { } do
             Parent = Row.Instance,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 15, 0, 30),
-            Size = UDim2.fromOffset(TrackW, 8),
+            Size = UDim2.new(1, -30, 0, 8),
             Color = "Element",
             Round = 20,
             Stroke = "Border", StrokeTransparency = 0.7,
@@ -7130,10 +7154,15 @@ local Library = { } do
         Items.Hit = MakeButton({
             Parent = Row.Instance,
             Pos = UDim2.fromOffset(9, 22),
-            Size = UDim2.fromOffset(TrackW + 12, 22),
+            Size = UDim2.new(1, -18, 0, 22),
             Z = 8
         })
 
+        if RowData and rawget(Section, "Reflow") then
+            RowData.PreferredWidth = math.min(Section.Width,
+                math.max(220, math.ceil(MeasureText(Name, 14, 2000, UiFont).X) + 120))
+            Section:Reflow()
+        end
         Items.TrackWidth = TrackW
         return Items
     end
@@ -7175,7 +7204,7 @@ local Library = { } do
             local Fraction = Span == 0 and 0 or (Slider.Value - Slider.Min) / Span
             local Info = Instant and TweenInfo.new(0) or SlideInfo
 
-            Library:Tween({ Size = UDim2.fromOffset(Fraction * TrackW, 10) }, Info, Items.Fill.Instance)
+            Library:Tween({ Size = UDim2.new(Fraction, 0, 0, 10) }, Info, Items.Fill.Instance)
             Library:Tween({ Position = UDim2.new(Fraction, 0, 0.5, 0) }, Info, Items.Knob.Instance)
 
             Items.Value.Instance.Text = tostring(Slider.Value) .. Slider.Suffix
@@ -7277,8 +7306,8 @@ local Library = { } do
             local Info = Instant and TweenInfo.new(0) or SlideInfo
 
             Library:Tween({
-                Position = UDim2.fromOffset(MinF * TrackW, 0),
-                Size = UDim2.fromOffset((MaxF - MinF) * TrackW, 10)
+                Position = UDim2.new(MinF, 0, 0, 0),
+                Size = UDim2.new(MaxF - MinF, 0, 0, 10)
             }, Info, Items.Fill.Instance)
 
             Library:Tween({ Position = UDim2.new(MinF, 0, 0.5, 0) }, Info, Items.MinKnob.Instance)
