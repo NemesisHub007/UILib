@@ -314,7 +314,8 @@ local Library = { } do
     Library.StyleVersion = 4
     Library.PageTabsVersion = 1
     Library.ButtonRowsVersion = 1
-    Library.WindowLayout = { RailWidth = 184, Inset = 16, ColumnWidth = 260, ColumnGap = 14 }
+    Library.ControlDescriptionsVersion = 1
+    Library.WindowLayout = { RailWidth = 208, Inset = 16, ColumnWidth = 320, ColumnGap = 12 }
     -- Fit both cards and equal outer margins in menu units; UIScale scales all together.
     Library.WindowWidth = Library.WindowLayout.RailWidth + Library.WindowLayout.Inset * 2
         + Library.WindowLayout.ColumnWidth * 2 + Library.WindowLayout.ColumnGap
@@ -421,6 +422,21 @@ local Library = { } do
         })
     }
 
+    Library.Theme = {
+        Background = Color3.fromHex("101011"),
+        Section = Color3.fromHex("131314"),
+        Element = Color3.fromHex("1C1C1E"),
+        Light = Color3.fromHex("202022"),
+        Hover = Color3.fromHex("2A2A2D"),
+        Line = Color3.fromHex("363638"),
+        Text = Color3.fromHex("F2F1EE"),
+        DimText = Color3.fromHex("B9B7B3"),
+        DimIcon = Color3.fromHex("92908D"),
+        Accent = Color3.fromHex("D65206"),
+    }
+    table.insert(Library.ThemePresets, MakePreset("Ember", Library.Theme))
+    table.insert(Library.AccentPresets, Library.Theme.Accent)
+
     Library.ThemeKeys = {
         "Background",
         "Section",
@@ -428,12 +444,16 @@ local Library = { } do
         "Light",
         "Line",
         "Text",
-        "DimText"
+        "DimText",
+        "DimIcon",
+        "Hover"
     }
 
     local function DeriveTheme()
         local T = Library.Theme
 
+        T.AccentText = T.Accent:Lerp(T.Text, 0.38)
+        T.KnobOff = T.Hover:Lerp(T.DimIcon, 0.45)
         T.AccentDark = T.Accent:Lerp(Color3.new(0, 0, 0), 0.44)
         T.AccentDeep = T.Accent:Lerp(Color3.new(0, 0, 0), 0.24)
         T.Ripple = T.Accent:Lerp(Color3.new(1, 1, 1), 0.12)
@@ -2784,6 +2804,13 @@ local Library = { } do
             PlaceholderColor3 = "DimText"
         })
 
+        local FocusLine = MakeFrame({
+            Parent = Input.Instance, Anchor = Vector2.new(0, 1), Pos = UDim2.fromScale(0, 1),
+            Size = UDim2.new(1, 0, 0, 1), Color = "AccentText", Z = (Params.Z or 6) + 1
+        })
+        FocusLine.Instance.Visible = false
+        Input:Connect("Focused", function() FocusLine.Instance.Visible = true end)
+        Input:Connect("FocusLost", function() FocusLine.Instance.Visible = false end)
         if IsMobile then
             local Focus = MakeButton({
                 Parent = Params.Parent,
@@ -3113,6 +3140,28 @@ local Library = { } do
         local To = Config.To or 6
         local Retreat = Config.Retreat or RetreatUp
 
+        local function ScreenPosition(Offset)
+            local Position = Place(Offset)
+            local Camera = Workspace.CurrentCamera
+            if not Camera then return Position end
+            local Scale = Library:GetScreenScale()
+            local Bounds = Camera.ViewportSize / Scale
+            local Size = Frame.Instance.Size
+            local X, Y = Position.X.Offset, Position.Y.Offset
+            local Width, Height = Size.X.Offset, Size.Y.Offset
+            local Anchor = GetAnchor()
+            if X + Width > Bounds.X - 4 then
+                local Left = Anchor.AbsolutePosition.X / Scale - Width - 6
+                if Left >= 4 then X = Left end
+            end
+            if Y + Height > Bounds.Y - 4 then
+                local Above = (Anchor.AbsolutePosition.Y + GuiInset) / Scale - Height - 4
+                if Above >= 4 then Y = Above end
+            end
+            return UDim2.fromOffset(math.clamp(X, 4, math.max(4, Bounds.X - Width - 4)),
+                math.clamp(Y, 4, math.max(4, Bounds.Y - Height - 4)))
+        end
+
         local KeepOpen = Config.KeepOpen or function(Value)
             return Value == Popup or Value == Popup.Host
         end
@@ -3134,11 +3183,11 @@ local Library = { } do
                 if Config.OnOpen then Config.OnOpen() end
 
                 Frame.Instance.Parent = Library.PopupHolder.Instance
-                Frame.Instance.Position = Place(From)
+                Frame.Instance.Position = ScreenPosition(From)
                 Frame.Instance.Visible = true
                 Library.TouchShields[Frame.Instance] = Level
                 Library:SetDim(true)
-                Frame:Tween({ Position = Place(To) })
+                Frame:Tween({ Position = ScreenPosition(To) })
 
                 for _, Value in Library.OpenFrames do
                     if not KeepOpen(Value) then
@@ -3209,8 +3258,8 @@ local Library = { } do
 
         local Shadow = MakeAccentShadow(
             Line.Instance,
-            UDim2.fromOffset(3, 15),
-            UDim.new(0, 10),
+            UDim2.fromOffset(0, 0),
+            UDim.new(0, 1),
             0
         )
 
@@ -3282,13 +3331,13 @@ local Library = { } do
         }
 
         local Items = { }
-        local RowHeight = 30
+        local RowHeight = 28
         local SearchHeight = 30
 
         Items.Frame = MakeFrame({
             Parent = Library.UnusedHolder.Instance,
             Size = UDim2.fromOffset(150, 0),
-            Color = "Element",
+            Color = "Light",
             Round = 6,
             Clip = true,
             Z = Level
@@ -3468,8 +3517,8 @@ local Library = { } do
             Parent = Parent,
             Anchor = Vector2.new(1, 0.5),
             Pos = UDim2.new(1, RightOffset, 0.5, 0),
-            Size = UDim2.fromOffset(22, 22),
-            Round = 20,
+            Size = UDim2.fromOffset(20, 20),
+            Round = 4,
             Z = Base
         })
 
@@ -3480,19 +3529,11 @@ local Library = { } do
             Parent = Swatch.Halo.Instance,
             Anchor = Vector2.new(0.5, 0.5),
             Pos = UDim2.new(0.5, 0, 0.5, 0),
-            Size = UDim2.fromOffset(12, 12),
+            Size = UDim2.fromOffset(14, 14),
             Raw = Default,
-            Round = 20,
+            Round = 3,
             Z = Base + 1
         })
-
-        Swatch.Shadow = MakeShadow(
-            Swatch.Core.Instance,
-            Default,
-            UDim2.fromOffset(0, 0),
-            UDim.new(0, 6),
-            0.35
-        )
 
         Swatch.Hit = MakeButton({
             Parent = Swatch.Halo.Instance,
@@ -3511,11 +3552,6 @@ local Library = { } do
                 BackgroundTransparency = Alpha
             })
 
-            if Swatch.Shadow then
-                pcall(function()
-                    Swatch.Shadow.Color = Color
-                end)
-            end
         end
 
         return Swatch
@@ -3953,7 +3989,7 @@ local Library = { } do
             Pos = UDim2.new(1, 340, 0, 15),
             Size = UDim2.fromOffset(CardW, CardH),
             Color = "Section",
-            Round = 10,
+            Round = 6,
             Z = 80
         })
 
@@ -3969,7 +4005,7 @@ local Library = { } do
         Items.Title = MakeText({
             Parent = Items.Frame.Instance,
             Text = Title,
-            TextSize = 15,
+            TextSize = 14,
             Pos = UDim2.fromOffset(40, 10),
             Size = UDim2.new(1, -70, 0, 20),
             Color = "Text",
@@ -4013,7 +4049,7 @@ local Library = { } do
         Items.BarBack = MakeFrame({
             Parent = Items.Frame.Instance,
             Pos = UDim2.new(0, 13, 1, -12),
-            Size = UDim2.new(1, -26, 0, 5),
+            Size = UDim2.new(1, -26, 0, 3),
             Color = "Element",
             Round = 4,
             Z = 81
@@ -4022,7 +4058,7 @@ local Library = { } do
         Items.BarFill = MakeFrame({
             Parent = Items.BarBack.Instance,
             Size = UDim2.new(1, 0, 1, 0),
-            Raw = Color3.new(1, 1, 1),
+            Raw = Accent,
             Round = 4,
             Z = 82
         })
@@ -4065,7 +4101,7 @@ local Library = { } do
         end
 
         local StartY = StackHeight(Notif)
-        local SlideIn = TweenInfo.new(0.45, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out)
+        local SlideIn = TweenInfo.new(0.18, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 
         Items.Frame.Instance.Position = UDim2.new(1, 340, 0, StartY)
         Items.Frame:Tween({ Position = UDim2.new(1, -15, 0, StartY) }, SlideIn)
@@ -4150,7 +4186,7 @@ local Library = { } do
 
         local W = Library.WindowWidth
         local H = Library.WindowHeight
-        local TopH = 62
+        local TopH = 56
         local RailW = Library.WindowLayout.RailWidth
         local Inset = Library.WindowLayout.Inset
         local ColumnGap = Library.WindowLayout.ColumnGap
@@ -4276,28 +4312,16 @@ local Library = { } do
             Z = 2
         })
 
-        -- Dark named navigation meets the burgundy icon rail through a soft black bevel.
         Items.NavigationBackdrop = MakeFrame({
             Parent = Items.Rail.Instance, Pos = UDim2.fromOffset(48, 0),
-            Size = UDim2.new(1, -48, 1, 0), Raw = Color3.new(1, 1, 1),
-            OutlineFree = true, Z = 2
-        })
-        Library:Create("UIGradient", {
-            Parent = Items.NavigationBackdrop.Instance, Rotation = 45,
-            Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(16, 16, 17)),
-                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(14, 14, 15)),
-                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(12, 12, 13)),
-                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(14, 14, 15)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 16, 17))
-            })
+            Size = UDim2.new(1, -48, 1, 0), Color = "Section", OutlineFree = true, Z = 2
         })
 
         Items.NavigationLine = MakeFrame({
             Parent = Items.Rail.Instance,
             Pos = UDim2.fromOffset(RailW - 1, 0),
             Size = UDim2.fromOffset(1, H),
-            Raw = Color3.fromRGB(19, 19, 20), Alpha = 0.12,
+            Color = "Line", Alpha = 0.55,
             Z = 3
         })
 
@@ -4337,37 +4361,13 @@ local Library = { } do
             Parent = Items.Rail.Instance, Size = UDim2.new(0, 48, 1, 0),
             Clip = true, OutlineFree = true, Z = 2
         })
-        local RailSurface = MakeFrame({
+        MakeFrame({
             Parent = Items.IconRailBackdrop.Instance, Size = UDim2.new(1, 14, 1, 0),
-            Raw = Color3.new(1, 1, 1), Round = 14, OutlineFree = true, Z = 2
+            Color = "Background", Round = 14, OutlineFree = true, Z = 2
         })
-        Library:Create("UIGradient", {
-            Parent = RailSurface.Instance, Rotation = 45,
-            Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(59, 26, 35)),
-                ColorSequenceKeypoint.new(0.30, Color3.fromRGB(31, 19, 24)),
-                ColorSequenceKeypoint.new(0.55, Color3.fromRGB(17, 16, 18)),
-                ColorSequenceKeypoint.new(0.78, Color3.fromRGB(28, 18, 23)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(55, 24, 33))
-            })
-        })
-        -- A soft dark bevel straddles the icon rail edge and fades into the
-        -- adjacent navigation pane. It stays below buttons, labels and avatars.
         Items.RailDepth = MakeFrame({
-            Parent = Items.Rail.Instance, Pos = UDim2.fromOffset(38, 0),
-            Size = UDim2.new(0, 34, 1, 0), Raw = Color3.fromRGB(5, 6, 9),
-            OutlineFree = true, Z = 2
-        })
-        Library:Create("UIGradient", {
-            Parent = Items.RailDepth.Instance, Rotation = 0,
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 1),
-                NumberSequenceKeypoint.new(0.20, 0.94),
-                NumberSequenceKeypoint.new(0.294, 0.64),
-                NumberSequenceKeypoint.new(0.40, 0.73),
-                NumberSequenceKeypoint.new(0.65, 0.91),
-                NumberSequenceKeypoint.new(1, 1)
-            })
+            Parent = Items.Rail.Instance, Pos = UDim2.fromOffset(47, 0),
+            Size = UDim2.new(0, 1, 1, 0), Color = "Line", Alpha = 0.55, Z = 2
         })
 
         Items.TopBar = MakeFrame({
@@ -4403,7 +4403,7 @@ local Library = { } do
             Parent = Items.Rail.Instance,
             Pos = UDim2.fromOffset(48, TopH - 1),
             Size = UDim2.fromOffset(RailW - 48, 1),
-            Raw = Color3.fromRGB(19, 19, 20), Alpha = 0.12, Z = 3
+            Color = "Line", Alpha = 0.55, Z = 3
         })
         local function RefreshNavigationSeams()
             local Scale = Library:GetScreenScale()
@@ -4547,7 +4547,7 @@ local Library = { } do
             Pos = UDim2.fromOffset(SearchX, 16),
             Size = UDim2.fromOffset(SearchW, 30),
             Color = "Element",
-            Round = 9,
+            Round = 4,
             OutlineFree = true,
             Z = 3
         })
@@ -5685,8 +5685,8 @@ local Library = { } do
 
         Items.BarShadow = MakeAccentShadow(
             Items.Bar.Instance,
-            UDim2.fromOffset(3, 15),
-            UDim.new(0, 10),
+            UDim2.fromOffset(0, 0),
+            UDim.new(0, 1),
             0
         )
 
@@ -5850,7 +5850,7 @@ local Library = { } do
             Items.Icon:ChangeItemTheme({ ImageColor3 = RestingIconColor })
             Items.Icon:Tween({ ImageColor3 = RestingIconColor() })
 
-            local LabelColor = Active and "Accent" or "DimText"
+            local LabelColor = Active and "AccentText" or "DimText"
             Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
             Items.Label:Tween({ TextColor3 = Library.Theme[LabelColor] })
             Items.Row:Tween({ BackgroundTransparency = Active and 0 or 1 })
@@ -6125,7 +6125,7 @@ local Library = { } do
         local PageWidth = math.clamp(math.ceil(MeasureText(PageName, 14, 400, UiFont).X) + 32 + PageIconWidth, 64, 220)
         Items.PageButton = MakeFrame({
             Parent = RootSub.Items.PageTabs.Instance,
-            Size = UDim2.fromOffset(PageWidth, 34), Z = 22
+            Size = UDim2.fromOffset(PageWidth, 30), Color = "Light", Round = 4, Z = 22
         })
         Items.PageButton.Instance.LayoutOrder = ParentSub and #RootSub.Pages or 0
         if PageIcon then
@@ -6143,13 +6143,14 @@ local Library = { } do
         Items.PageHit = MakeButton({ Parent = Items.PageButton.Instance, Z = 24 })
         function SubTab:SetPageVisual(Active)
             local Color = Active and SubTab.ActiveColor or "DimText"
+            if Color == "Accent" then Color = "AccentText" end
             Items.PageLabel:ChangeItemTheme({ TextColor3 = Color })
             Items.PageLabel:Tween({ TextColor3 = Library.Theme[Color] })
             if Items.PageIcon then
                 Items.PageIcon:ChangeItemTheme({ ImageColor3 = Color })
                 Items.PageIcon:Tween({ ImageColor3 = Library.Theme[Color] })
             end
-            SetRest(Items.PageButton.Instance, "BackgroundTransparency", 1)
+            SetRest(Items.PageButton.Instance, "BackgroundTransparency", Active and 0.1 or 1)
         end
         Items.PageHit:Connect("Activated", function()
             RootSub.CurrentPage = SubTab
@@ -6168,7 +6169,7 @@ local Library = { } do
             local Info = Instant and TweenInfo.new(0)
             or TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 
-            local LabelColor = Active and "Accent" or "DimText"
+            local LabelColor = Active and "AccentText" or "DimText"
             Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
             Items.Label:Tween({ TextColor3 = Library.Theme[LabelColor] }, Info)
 
@@ -6258,6 +6259,48 @@ local Library = { } do
         return setmetatable(SubTab, Library)
     end
 
+    local function DescriptionHeight(Text, Width)
+        if type(Text) ~= "string" or not Text:find("%S") then return 0 end
+        return math.ceil(MeasureText(Text, 12, math.max(1, Width), UiFont).Y) + 6
+    end
+
+    local function DescriptionLabel(Parent, Text, Left, Top, Height, Z)
+        if Height == 0 then return end
+        local Label = MakeText({
+            Parent = Parent, Text = Text, Color = "DimText", TextSize = 12, Wrap = true,
+            Pos = UDim2.fromOffset(Left, Top), Size = UDim2.new(1, -Left - 12, 0, Height - 4), Z = Z
+        })
+        Label.Instance.TextYAlignment = Enum.TextYAlignment.Top
+        return Label
+    end
+
+    -- Keep the input area independent from wrapped text. The outer row still
+    -- owns the search record, divider and total layout height.
+    local function ControlRow(Host, Height, Name, Params, DefaultIcon)
+        local Icon = Params.Icon
+        if Icon == nil and (rawget(Host, "Rows") or rawget(Host, "NextY")) then Icon = DefaultIcon end
+        local Inset = Icon and 24 or 0
+        local Caption = DescriptionHeight(Params.Description, Host.Width - Inset - 24)
+        if Caption == 0 and Inset == 0 then return Host:AddRow(Height, Name) end
+        if Caption > 0 and rawget(Host, "Rows") then Host.HasDetails = true end
+        local Outer, Data = Host:AddRow(Height + Caption, Name)
+        if Data then Data.LeadingInset = Inset end
+        local Body = MakeFrame({
+            Parent = Outer.Instance, Pos = UDim2.fromOffset(Inset, 0),
+            Size = UDim2.new(1, -Inset, 0, Height), Z = Outer.Instance.ZIndex
+        })
+        if Icon then
+            MakeImage({
+                Parent = Outer.Instance, Icon = Icon, Color = "AccentText",
+                Raw = typeof(Params.IconColor) == "Color3" and Params.IconColor or nil,
+                Size = UDim2.fromOffset(16, 16), Pos = UDim2.fromOffset(12, math.floor((math.min(Height, 32) - 16) / 2)),
+                Fit = true, Z = Outer.Instance.ZIndex + 1
+            })
+        end
+        DescriptionLabel(Outer.Instance, Params.Description, Inset + 12, Height, Caption, Outer.Instance.ZIndex + 1)
+        return Body, Data
+    end
+
     Library.Section = function(Self, Params)
         Params = Params or { }
 
@@ -6292,12 +6335,8 @@ local Library = { } do
         })
         Items.Surface = MakeFrame({
             Parent = Items.Holder.Instance, Size = UDim2.fromScale(1, 1),
-            Color = "Section", Alpha = 0.18, GlassSurface = 0.18,
-            Round = 5, OutlineFree = true, Z = 3
-        })
-        Library:Create("UIGradient", {
-            Parent = Items.Surface.Instance, Rotation = 90,
-            Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.new(0.96, 0.96, 0.98))
+            Color = "Section", Alpha = 0.05, GlassSurface = 0.08,
+            Round = 6, OutlineFree = true, Z = 3
         })
         local function RefreshCardSurface()
             local Scale = Library:GetScreenScale()
@@ -6308,7 +6347,7 @@ local Library = { } do
             Items.Surface.Instance.Position = UDim2.fromOffset((Left - Origin.X) / Scale, (Top - Origin.Y) / Scale)
             Items.Surface.Instance.Size = UDim2.fromOffset(math.max(0, Right - Left) / Scale, math.max(0, Bottom - Top) / Scale)
             Items.Surface.Instance:FindFirstChildOfClass("UICorner").CornerRadius =
-                UDim.new(0, math.max(2, math.floor(5 * Scale + 0.5)) / Scale)
+                UDim.new(0, math.max(2, math.floor(6 * Scale + 0.5)) / Scale)
         end
         RefreshCardSurface()
         Library:Connect(Items.Holder.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshCardSurface)
@@ -6339,6 +6378,12 @@ local Library = { } do
             Z = 3
         })
 
+        local Caption = DescriptionHeight(Params.Description, Section.Width - 24)
+        local HeaderHeight = 28 + Caption
+        Section.HasDetails = Caption > 0
+        Items.Label.Instance.Size = UDim2.new(1, -24, 0, 28)
+        Items.Description = DescriptionLabel(Items.Header.Instance, Params.Description, 12, 26, Caption, 4)
+        Items.Frame.Instance.Position = UDim2.fromOffset(0, HeaderHeight)
         Section.Items = Items
 
         function Section:RefreshDividerGeometry(Data)
@@ -6347,8 +6392,8 @@ local Library = { } do
             local Scale = Library:GetScreenScale()
             local Origin, Bounds = Row.AbsolutePosition, Row.AbsoluteSize
             local Pixels = math.max(1, math.floor(Scale + 0.5))
-            local Left = math.floor(Origin.X + 15 * Scale + 0.5)
-            local Right = math.floor(Origin.X + Bounds.X - 15 * Scale + 0.5)
+            local Left = math.floor(Origin.X + 12 * Scale + 0.5)
+            local Right = math.floor(Origin.X + Bounds.X - 12 * Scale + 0.5)
             local Top = math.floor(Origin.Y + Bounds.Y + 0.5) - Pixels
             Divider.Position = UDim2.fromOffset((Left - Origin.X) / Scale, (Top - Origin.Y) / Scale)
             Divider.Size = UDim2.fromOffset(math.max(0, Right - Left) / Scale, Pixels / Scale)
@@ -6374,20 +6419,20 @@ local Library = { } do
 
         function Section:GetContentWidth()
             if Section.GridWidth then return Section.GridWidth end
-            if Params.Compact == false then return Section.Width end
+            if Section.HasDetails or Params.Compact == false then return Section.Width end
             local Width = math.max(160, math.ceil(MeasureText(Section.Name, 14, Section.Width, UiFont).X) + 24)
             for _, Data in Section.Rows do
                 if Data.Visible == false then continue end
                 -- Sliders and custom rows keep their full control space.
                 if not Data.PreferredWidth then return Section.Width end
-                Width = math.max(Width, Data.PreferredWidth)
+                Width = math.max(Width, Data.PreferredWidth + (Data.LeadingInset or 0))
             end
             return math.min(Section.Width, Width)
         end
         function Section:Reflow()
             local RenderWidth = Section:GetContentWidth()
             Section.RenderWidth = RenderWidth
-            Items.Header.Instance.Size = UDim2.fromOffset(RenderWidth, 28)
+            Items.Header.Instance.Size = UDim2.fromOffset(RenderWidth, HeaderHeight)
             local Y = 2
             local Visible = 0
 
@@ -6410,7 +6455,7 @@ local Library = { } do
 
             Items.Frame.Instance.Size = UDim2.fromOffset(RenderWidth, FrameHeight)
             Items.Holder.Instance.Visible = Visible > 0
-            Section.Height = Visible > 0 and (28 + FrameHeight) or 0
+            Section.Height = Visible > 0 and (HeaderHeight + FrameHeight) or 0
             Items.Holder.Instance.Size = UDim2.fromOffset(RenderWidth, math.max(Section.Height, 1))
 
             Column:Reflow()
@@ -6479,7 +6524,7 @@ local Library = { } do
             Items = { }
         }
 
-        local Row, RowData = Section:AddRow(34, Toggle.Name)
+        local Row, RowData = ControlRow(Section, 32, Toggle.Name, Params, "toggle-left")
         local Items = { Row = Row }
 
         Items.Label = MakeText({
@@ -6520,7 +6565,7 @@ local Library = { } do
         local function RefreshGeometry()
             local Scale = Library:GetScreenScale()
             local function Even(Value) return math.max(2, math.floor(Value * Scale / 2 + 0.5) * 2) end
-            local HeightPixels = Even(20)
+            local HeightPixels = Even(18)
             local WidthPixels = HeightPixels + Even(14)
             Pad = math.max(1, math.floor(2 * Scale + 0.5))
             KnobSize = HeightPixels - Pad * 2
@@ -6557,7 +6602,7 @@ local Library = { } do
             local Token = Toggle.Token
             if Toggle.SnapTween then Toggle.SnapTween:Cancel() Toggle.SnapTween = nil end
             local BoxColor = State and "AccentSoft" or "Element"
-            local CircleKey = State and "Accent" or "Hover"
+            local CircleKey = State and "Accent" or "KnobOff"
             local LabelColor = State and "Text" or "DimText"
             local EndPos = State and RightPos or LeftPos
             Items.Box:ChangeItemTheme({ BackgroundColor3 = BoxColor })
@@ -6647,12 +6692,12 @@ local Library = { } do
                 Z = 6
             })
 
-            FitControlIcon(Glyph, Row.Instance, X, 16, false, Items.Box.Instance)
+            FitControlIcon(Glyph, Row.Instance, X, 14, false, Items.Box.Instance)
             local Hit = MakeButton({
                 Parent = Row.Instance,
                 Anchor = Vector2.new(1, 0.5),
                 Pos = UDim2.new(1, X + 2, 0.5, 0),
-                Size = UDim2.fromOffset(22, 22),
+                Size = UDim2.fromOffset(24, 28),
                 Z = 9
             })
 
@@ -6923,7 +6968,7 @@ local Library = { } do
                 IsOpen = false,
                 Debounce = false,
                 NextY = 30,
-                Width = EParams.Width or 220
+                Width = EParams.Width or 240
             }
 
             local X = TakeSlot(20)
@@ -6932,17 +6977,21 @@ local Library = { } do
             local Frame = MakeFrame({
                 Parent = Library.UnusedHolder.Instance,
                 Size = UDim2.fromOffset(Extra.Width, 38),
-                Color = "Section",
-                Round = 8,
+                Color = "Light",
+                Round = 6,
                 Z = 2
             })
 
+            local Caption = DescriptionHeight(EParams.Description, Extra.Width - 24)
+            DescriptionLabel(Frame.Instance, EParams.Description, 12, 28, Caption, 3)
+            Extra.NextY += Caption
+            Frame.Instance.Size = UDim2.fromOffset(Extra.Width, Extra.NextY + 8)
             Frame.Instance.Visible = false
 
             MakeText({
                 Parent = Frame.Instance,
                 Text = Toggle.Name,
-                TextSize = 12,
+                TextSize = 13,
                 Pos = UDim2.fromOffset(12, 8),
                 Size = UDim2.fromOffset(Extra.Width - 24, 14),
                 Color = "DimText",
@@ -7082,26 +7131,24 @@ local Library = { } do
         return setmetatable(Toggle, Library)
     end
 
-    local SlideInfo = TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-    local KnobColor = Color3.fromRGB(245, 245, 247)
+    local SlideInfo = TweenInfo.new(0.10, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 
     local function MakeKnob(Parent)
         local Knob = MakeFrame({
             Parent = Parent,
             Anchor = Vector2.new(0.5, 0.5),
             Pos = UDim2.new(0, 0, 0.5, 0),
-            Size = UDim2.fromOffset(13, 13),
-            Raw = KnobColor,
+            Size = UDim2.fromOffset(12, 12),
+            Color = "Text",
             Round = 20,
             Z = 7
         })
 
-        MakeShadow(Knob.Instance, KnobColor, UDim2.fromOffset(0, 0), UDim.new(0, 5), 0.5)
         return Knob
     end
 
-    local function BuildSliderRow(Section, Name, SearchName)
-        local Row, RowData = Section:AddRow(44, SearchName or Name)
+    local function BuildSliderRow(Section, Name, Params)
+        local Row, RowData = ControlRow(Section, 44, Name, Params, "sliders-horizontal")
         local Width = Section.Width
         local TrackW = Width - 30
         local Items = { Row = Row }
@@ -7134,16 +7181,15 @@ local Library = { } do
             Parent = Row.Instance,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 15, 0, 30),
-            Size = UDim2.new(1, -30, 0, 8),
+            Size = UDim2.new(1, -30, 0, 4),
             Color = "Element",
             Round = 20,
-            Stroke = "Border", StrokeTransparency = 0.7,
             Z = 5
         })
 
         Items.Fill = MakeFrame({
             Parent = Items.Track.Instance,
-            Size = UDim2.fromOffset(0, 8),
+            Size = UDim2.fromOffset(0, 4),
             Color = "Accent",
             Round = 20,
             Z = 6
@@ -7186,7 +7232,7 @@ local Library = { } do
             Sliding = false
         }
 
-        local Items = BuildSliderRow(Section, Slider.Name)
+        local Items = BuildSliderRow(Section, Slider.Name, Params)
         local TrackW = Items.TrackWidth
 
         Slider.Items = Items
@@ -7204,7 +7250,7 @@ local Library = { } do
             local Fraction = Span == 0 and 0 or (Slider.Value - Slider.Min) / Span
             local Info = Instant and TweenInfo.new(0) or SlideInfo
 
-            Library:Tween({ Size = UDim2.new(Fraction, 0, 0, 10) }, Info, Items.Fill.Instance)
+            Library:Tween({ Size = UDim2.new(Fraction, 0, 1, 0) }, Info, Items.Fill.Instance)
             Library:Tween({ Position = UDim2.new(Fraction, 0, 0.5, 0) }, Info, Items.Knob.Instance)
 
             Items.Value.Instance.Text = tostring(Slider.Value) .. Slider.Suffix
@@ -7268,7 +7314,7 @@ local Library = { } do
         Slider.MinGap = Params.MinGap or Slider.Decimals
         Slider.Default = Slider.Default or { Slider.Min, Slider.Max }
 
-        local Items = BuildSliderRow(Section, Slider.Name)
+        local Items = BuildSliderRow(Section, Slider.Name, Params)
         local TrackW = Items.TrackWidth
 
         Slider.Items = Items
@@ -7307,7 +7353,7 @@ local Library = { } do
 
             Library:Tween({
                 Position = UDim2.new(MinF, 0, 0, 0),
-                Size = UDim2.new(MaxF - MinF, 0, 0, 10)
+                Size = UDim2.new(MaxF - MinF, 0, 1, 0)
             }, Info, Items.Fill.Instance)
 
             Library:Tween({ Position = UDim2.new(MinF, 0, 0.5, 0) }, Info, Items.MinKnob.Instance)
@@ -7361,18 +7407,19 @@ local Library = { } do
         return setmetatable(Slider, Library)
     end
 
-    local function MakeFieldRow(Section, Name, SearchName, Flat)
-        local RowHeight = 38
+    local function MakeFieldRow(Section, Name, Params, Flat)
+        local RowHeight = 32
         -- Center between both dividers; reserve equal space above and below.
         local CenterY = RowHeight / 2
-        local Row, RowData = Section:AddRow(RowHeight, SearchName or Name)
+        local Row, RowData = ControlRow(Section, RowHeight, Name, Params, Flat and "list" or "pencil")
         local Items = { Row = Row }
         -- Reserve only the label's measured width plus a small gap, instead of
         -- pushing every field halfway across the card (even for short names).
+        local ContentWidth = Section.Width - (RowData and RowData.LeadingInset or 0)
         local LabelGap = 12
-        local MinField = math.min(120, math.floor((Section.Width - 30) / 2))
+        local MinField = math.min(120, math.floor((ContentWidth - 30) / 2))
         local LabelWidth = math.min(math.ceil(MeasureText(Name, 14, Section.Width, UiFont).X),
-            math.max(0, Section.Width - 30 - LabelGap - MinField))
+            math.max(0, ContentWidth - 30 - LabelGap - MinField))
         local FieldLeft = 15 + LabelWidth + LabelGap
 
         Items.Label = MakeText({
@@ -7393,7 +7440,7 @@ local Library = { } do
             Pos = UDim2.fromOffset(FieldLeft, CenterY),
             Size = UDim2.fromOffset(Section.Width - FieldLeft - 15, 24),
             Color = "Element", Alpha = Flat and 0.3 or 0,
-            Round = 2,
+            Round = 4,
             Stroke = "Border", StrokeTransparency = Flat and 0.94 or 0.55,
             Clip = true,
             Z = 5
@@ -7406,7 +7453,7 @@ local Library = { } do
             local Height = math.max(2, math.min(math.floor((Flat and 22 or 24) * Scale + 0.5), math.floor(Bounds.Y) - Gap * 2))
             local Left = math.floor(Origin.X + FieldLeft * Scale + 0.5)
             local Right = math.floor(Origin.X + Bounds.X - 15 * Scale + 0.5)
-            if Items.FieldWidth then Right = math.min(Right, Left + math.floor(Items.FieldWidth * Scale + 0.5)) end
+            if Items.FieldWidth then Left = math.max(Left, Right - math.floor(Items.FieldWidth * Scale + 0.5)) end
             local Top = math.floor(Origin.Y + (Bounds.Y - Height) / 2 + 0.5)
             Items.Box.Instance.AnchorPoint = Vector2.new(0, 0)
             Items.Box.Instance.Position = UDim2.fromOffset((Left - Origin.X) / Scale, (Top - Origin.Y) / Scale)
@@ -7494,7 +7541,7 @@ local Library = { } do
             Dropdown.Value = { }
         end
 
-        local Items = MakeFieldRow(Section, Dropdown.Name, nil, true)
+        local Items = MakeFieldRow(Section, Dropdown.Name, Params, true)
         local function RefreshWidth()
             local Widest = MeasureText("None", 13, 2000, UiFont).X
             for _, Option in Dropdown.Options do
@@ -7680,22 +7727,35 @@ local Library = { } do
             Width = Self.Width
         }
 
+        Group.CaptionHeight = DescriptionHeight(Params.Description, Self.Width - 24)
+        Group.Caption = DescriptionLabel(Row.Instance, Params.Description, 12, 32, Group.CaptionHeight, 6)
+        if Group.CaptionHeight > 0 then
+            if rawget(Self, "Rows") then Self.HasDetails = true end
+        end
+
         function Group:Reflow()
             local Available = math.max(1, self.Width - 30)
             local X, Y = 0, 5
             local UsedWidth = 0
+            local LineHeight = 22
             local Names = { }
             for _, Button in self.Buttons do
                 local TextW = math.ceil(MeasureText(Button.Name, 13, 2000, UiFont).X)
                 local Width = math.clamp(Button.RequestedWidth or (TextW + 36 + Button.StatusWidth), math.min(54, Available), Available)
-                if X > 0 and X + Width > Available then X = 0; Y += 22 + self.Gap end
+                if Button.CaptionHeight > 0 then Width = Available end
+                if X > 0 and X + Width > Available then
+                    Y += LineHeight + self.Gap
+                    X, LineHeight = 0, 22
+                end
+                LineHeight = math.max(LineHeight, 22 + Button.CaptionHeight)
                 Button.Items.Frame.Instance.Position = UDim2.fromOffset(15 + X, Y)
                 Button.Items.Frame.Instance.Size = UDim2.fromOffset(Width, 22)
                 UsedWidth = math.max(UsedWidth, X + Width)
                 X += Width + self.Gap
                 table.insert(Names, Button.Name)
             end
-            local Height = Y + 22 + 5
+            local Height = Y + LineHeight + 5 + self.CaptionHeight
+            if self.Caption then self.Caption.Instance.Position = UDim2.fromOffset(12, Height - self.CaptionHeight) end
             self.Row.Instance.Size = UDim2.fromOffset(self.Width, Height)
             if self.Data then
                 local Delta = Height - self.Data.Height
@@ -7718,6 +7778,7 @@ local Library = { } do
                 end
             end
         end
+        if Group.Caption then Group:Reflow() end
         return setmetatable(Group, Library)
     end
 
@@ -7731,6 +7792,8 @@ local Library = { } do
             Callback = Params.Callback or function() end,
             StatusWidth = 0, StatusIcons = { }, Items = { }
         }
+        Button.CaptionHeight = DescriptionHeight(Params.Description, Group.Width - 42)
+        if Button.CaptionHeight > 0 and rawget(Group.Section, "Rows") then Group.Section.HasDetails = true end
         local Items = { Row = Group.Row }
         Items.Frame = MakeFrame({
             Parent = Group.Row.Instance, Size = UDim2.fromOffset(64, 22), Z = 5
@@ -7741,6 +7804,14 @@ local Library = { } do
             Size = UDim2.fromOffset(18, 18), Color = "Element", Round = 3,
             Stroke = "Border", StrokeTransparency = 0.5, Z = 6
         })
+        Items.Description = DescriptionLabel(Items.Frame.Instance, Params.Description, 0, 24, Button.CaptionHeight, 6)
+        if Params.Icon then
+            Items.Icon = MakeImage({
+                Parent = Items.Box.Instance, Icon = Params.Icon, Color = "AccentText",
+                Raw = typeof(Params.IconColor) == "Color3" and Params.IconColor or nil,
+                Pos = UDim2.fromOffset(2, 2), Size = UDim2.fromOffset(14, 14), Fit = true, Z = 7
+            })
+        end
         Items.Label = MakeText({
             Parent = Items.Frame.Instance, Text = Button.Name, TextSize = 13,
             Pos = UDim2.fromOffset(26, 0), Size = UDim2.new(1, -28, 1, 0),
@@ -7813,7 +7884,7 @@ local Library = { } do
             Items = { }
         }
 
-        local Items = MakeFieldRow(Section, Textbox.Name)
+        local Items = MakeFieldRow(Section, Textbox.Name, Params)
 
         Items.Input = MakeInput({
             Parent = Items.Box.Instance,
@@ -7886,16 +7957,16 @@ local Library = { } do
             Items = { }
         }
 
-        local Row = Section:AddRow(32, Keybind.Name)
+        local Row = ControlRow(Section, 32, Keybind.Name, Params, "keyboard")
         local Items = { Row = Row }
 
         Items.Label = MakeText({
             Parent = Row.Instance,
             Text = Keybind.Name,
-            TextSize = 15,
+            TextSize = 14,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 14, 0.5, 0),
-            Size = UDim2.fromOffset(Section.Width - 60, 20),
+            Size = UDim2.new(1, -116, 0, 20),
             Color = "Text",
             Truncate = true,
             Z = 5
@@ -7911,11 +7982,19 @@ local Library = { } do
             Z = 6
         })
 
+        Items.Keycap = MakeFrame({
+            Parent = Row.Instance, Anchor = Vector2.new(1, 0.5), Pos = UDim2.new(1, -38, 0.5, 0),
+            Size = UDim2.fromOffset(66, 20), Color = "Element", Round = 4, Z = 5
+        })
+        Items.KeyName = MakeText({
+            Parent = Items.Keycap.Instance, Text = KeyName(Keybind.Key), TextSize = 12,
+            Size = UDim2.fromScale(1, 1), Align = Enum.TextXAlignment.Center, Truncate = true, Z = 6
+        })
         Items.Hit = MakeButton({
             Parent = Row.Instance,
             Anchor = Vector2.new(1, 0.5),
             Pos = UDim2.new(1, -8, 0.5, 0),
-            Size = UDim2.fromOffset(30, 26),
+            Size = UDim2.fromOffset(100, 28),
             Z = 8
         })
 
@@ -7933,8 +8012,8 @@ local Library = { } do
         local Panel = MakeFrame({
             Parent = Library.UnusedHolder.Instance,
             Size = UDim2.fromOffset(PanelW, 72),
-            Color = "Section",
-            Round = 8,
+            Color = "Light",
+            Round = 6,
             Z = 40
         })
 
@@ -7980,6 +8059,7 @@ local Library = { } do
         function Keybind:Set(Key)
             Keybind.Key = Key
             PanelKey.Instance.Text = KeyName(Key)
+            Items.KeyName.Instance.Text = PanelKey.Instance.Text
             Keybind.Picking = false
 
             if Keybind.Flag then
@@ -8065,22 +8145,27 @@ local Library = { } do
             Items = { }
         }
 
-        local Row = Section:AddRow(32, Colorpicker.Name)
+        local Row = ControlRow(Section, 32, Colorpicker.Name, Params, "palette")
         local Items = { Row = Row }
 
         Items.Label = MakeText({
             Parent = Row.Instance,
             Text = Colorpicker.Name,
-            TextSize = 15,
+            TextSize = 14,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 14, 0.5, 0),
-            Size = UDim2.fromOffset(Section.Width - 60, 20),
+            Size = UDim2.new(1, -122, 0, 20),
             Color = "Text",
             Truncate = true,
             Z = 5
         })
 
         Items.Swatch = MakeSwatch(Row.Instance, -13, Colorpicker.Default, 5)
+        Items.Hex = MakeText({
+            Parent = Row.Instance, Anchor = Vector2.new(1, 0.5), Pos = UDim2.new(1, -42, 0.5, 0),
+            Size = UDim2.fromOffset(66, 20), Align = Enum.TextXAlignment.Right, Color = "DimText",
+            Text = "", TextSize = 12, Z = 5
+        })
         Colorpicker.Items = Items
 
         local Picker = MakeColorPopup(function()
@@ -8088,6 +8173,7 @@ local Library = { } do
         end, Colorpicker.Name, Colorpicker.Default, Colorpicker.Transparency, function(Color, Alpha)
             Colorpicker.Color = Color
             Colorpicker.Transparency = Alpha
+            Items.Hex.Instance.Text = "#" .. string.upper(Color:ToHex())
             Items.Swatch:SetColor(Color, Alpha)
 
             if Colorpicker.Flag then
@@ -8133,7 +8219,7 @@ local Library = { } do
             Items = { }
         }
 
-        local Row = Section:AddRow(24, Label.Name)
+        local Row = ControlRow(Section, 24, Label.Name, Params)
 
         Label.Items.Text = MakeText({
             Parent = Row.Instance,
@@ -8141,7 +8227,7 @@ local Library = { } do
             TextSize = 15,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.new(0, 14, 0.5, 0),
-            Size = UDim2.fromOffset(Section.Width - 28, 20),
+            Size = UDim2.new(1, -28, 0, 20),
             Color = "DimText",
             Truncate = true,
             Z = 5
@@ -8165,12 +8251,12 @@ local Library = { } do
             Items = { }
         }
 
-        local Width = Section.Width - 28
+        local Width = Section.Width - 28 - (Params.Icon and 24 or 0)
         local TitleBounds = MeasureText(Paragraph.Title, 15, Width, UiFont)
         local BodyBounds = MeasureText(Paragraph.Content, 14, Width, UiFont)
         local Total = TitleBounds.Y + BodyBounds.Y + 16
 
-        local Row = Section:AddRow(Total, Paragraph.Title .. " " .. Paragraph.Content)
+        local Row = ControlRow(Section, Total, Paragraph.Title .. " " .. Paragraph.Content, Params)
 
         local function Block(Text, TextSize, Y, Height, Color)
             local Item = MakeText({
@@ -8326,7 +8412,7 @@ local Library = { } do
             Pos = UDim2.fromOffset(Col2X, 0),
             Size = UDim2.fromOffset(ColW, 204),
             Color = "Section",
-            Round = 10,
+            Round = 6,
             Z = 3
         })
 
@@ -8433,7 +8519,7 @@ local Library = { } do
             Pos = UDim2.fromOffset(Col2X, 216),
             Size = UDim2.fromOffset(ColW, 194),
             Color = "Section",
-            Round = 10,
+            Round = 6,
             Z = 3
         })
 
@@ -8500,7 +8586,16 @@ local Library = { } do
             table.insert(PresetDots, Dot)
         end
 
-        PresetDots[1].Ring.Instance.Thickness = 2
+        local function SyncPreset()
+            for Index, Preset in Library.ThemePresets do
+                local Matches = Preset.Accent == Library.Theme.Accent
+                for _, Key in Library.ThemeKeys do
+                    if Preset[Key] ~= Library.Theme[Key] then Matches = false break end
+                end
+                PresetDots[Index].Ring.Instance.Thickness = Matches and 2 or 0
+            end
+        end
+        SyncPreset()
 
         local ThemeCells = {
             { "Background", "Background" },
@@ -8580,6 +8675,7 @@ local Library = { } do
         end)
 
         RefreshThemeUI = function()
+            SyncPreset()
             Items.Swatch:SetColor(Library.Theme.Accent)
             Picker:Set(Library.Theme.Accent, 0, true)
 
@@ -8621,8 +8717,8 @@ local Library = { } do
 
             local BarShadow = MakeAccentShadow(
                 Bar.Instance,
-                UDim2.fromOffset(3, 15),
-                UDim.new(0, 10),
+                UDim2.fromOffset(0, 0),
+                UDim.new(0, 1),
                 0
             )
 
@@ -8917,7 +9013,7 @@ local Library = { } do
     Library.Keybinds = function(Self, Params)
         Params = Params or { }
         local Width = math.max(180, tonumber(Params.Width) or 250)
-        local HeaderHeight = 30
+        local HeaderHeight = 28
         local RowHeight = 28
         local EnterInfo = TweenInfo.new(0.12, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
         local Rows = { }
@@ -8929,11 +9025,11 @@ local Library = { } do
             Parent = Library.Holder.Instance,
             Pos = Params.Position or UDim2.fromOffset(20, 480),
             Size = UDim2.fromOffset(Width, HeaderHeight + 38),
-            Color = "Background", Round = 6, Clip = true, Z = 65, PreservePalette = true
+            Color = "Background", Round = 6, Clip = true, Z = 65, PreservePalette = false
         })
         Root.Instance.Active = false
         Root.Instance.Visible = false
-        SetRest(Root.Instance, "BackgroundTransparency", 0.3)
+        SetRest(Root.Instance, "BackgroundTransparency", 0.10)
         local Header = MakeFrame({
             Parent = Root.Instance, Size = UDim2.new(1, 0, 0, HeaderHeight),
             Color = "Section", Z = 66
@@ -9004,7 +9100,7 @@ local Library = { } do
             Badge.Instance.Active = false
             local Key = MakeText({
                 Parent = Badge.Instance, Size = UDim2.new(1, -4, 1, 0),
-                Pos = UDim2.fromOffset(2, 0), TextSize = 11,
+                Pos = UDim2.fromOffset(2, 0), TextSize = 12,
                 Align = Enum.TextXAlignment.Center, Truncate = true, Z = 69
             })
             for _, Text in { Name, Key } do Text.Instance.Active = false end
@@ -9016,7 +9112,9 @@ local Library = { } do
         local function SetRowState(Row, Enabled, Force)
             Row.Enabled = Enabled == true
             Row.Name:ChangeItemTheme({ TextColor3 = "DimText" })
-            Row.Key:ChangeItemTheme({ TextColor3 = "DimText" })
+            local KeyColor = Enabled and "AccentText" or "DimText"
+            Row.Key:ChangeItemTheme({ TextColor3 = KeyColor })
+            Row.Key.Instance.TextColor3 = Library.Theme[KeyColor]
             Row.Badge:ChangeItemTheme({ BackgroundColor3 = "Element" })
             SetRest(Row.Slot.Instance, "BackgroundTransparency", 1)
         end
@@ -9151,7 +9249,7 @@ local Library = { } do
     local function BuildNativeActions(Self, Params)
         Params = Params or { }
 
-        local HeaderHeight = 27
+        local HeaderHeight = 28
         local Width = math.max(40, tonumber(Params.Width) or 220)
         local Height = math.max(0, tonumber(Params.Height) or 240)
         local Size = Params.Size
@@ -9171,7 +9269,7 @@ local Library = { } do
         local Visible = Params.Visible ~= false
         local Rows = { }
         local Order = 0
-        local RowHeight = 23
+        local RowHeight = 24
         local Owner = type(rawget(Self, "Tabs")) == "table" and Self or Library.Windows[1]
         if Owner then Visible = Visible and Owner.ShowArrayList ~= false end
         local Actions = { OwnerWindow = Owner, Visible = Visible }
@@ -9179,7 +9277,7 @@ local Library = { } do
         local Root = MakeFrame({
             Parent = Library.Holder.Instance,
             Pos = Position + UDim2.fromOffset(0, 6),
-            PreservePalette = true,
+            PreservePalette = false,
             Size = Size,
             Z = 65
         })
@@ -9196,8 +9294,8 @@ local Library = { } do
             Text = tostring(Params.Name or Params.Title or "Actions list"),
             TextSize = 13,
             Size = UDim2.new(1, -12, 1, 0),
-            Pos = UDim2.fromOffset(6, 0),
-            Align = Enum.TextXAlignment.Center,
+            Pos = UDim2.fromOffset(12, 0),
+            Align = Enum.TextXAlignment.Left,
             Truncate = true,
             Z = 67
         })
@@ -9212,7 +9310,7 @@ local Library = { } do
             Z = 66
         })
         Body.Instance.Active = false
-        SetRest(Body.Instance, "BackgroundTransparency", 0.4)
+        SetRest(Body.Instance, "BackgroundTransparency", 0.12)
 
         local Padding = Library:Create("UIPadding", {
             Parent = Body.Instance,
@@ -9361,9 +9459,9 @@ local Library = { } do
             Order += 1
             local Prefix = Status == "warn" and "[!] "
                 or Status == "error" and "[-] " or "[+] "
-            local TextColor = Status == "warn" and Color3.fromRGB(190, 119, 55)
-                or Status == "error" and Color3.fromRGB(180, 74, 74)
-                or Color3.fromRGB(215, 215, 220)
+            local TextColor = Status == "warn" and Color3.fromRGB(244, 179, 106)
+                or Status == "error" and Color3.fromRGB(244, 140, 137)
+                or nil
 
             local Slot = MakeFrame({
                 Parent = Body.Instance,
@@ -9388,7 +9486,7 @@ local Library = { } do
             Label:ChangeItemTheme({
                 TextColor3 = function()
                     -- Keep the log palette independent of the menu accent/theme.
-                    return TextColor
+                    return TextColor or Library.Theme.Text
                 end
             })
             Label.Instance.TextColor3 = Library.ThemeMap[Label.Instance].Properties.TextColor3()
@@ -9624,9 +9722,9 @@ local Library = { } do
             Parent = Library.Holder.Instance,
             Anchor = Vector2.new(0.5, 0),
             Pos = UDim2.new(0.5, 0, 0, 14),
-            Size = UDim2.fromOffset(0, 32),
+            Size = UDim2.fromOffset(0, 28),
             Color = "Section",
-            Round = 8,
+            Round = 5,
             Z = 60
         })
 
@@ -9646,7 +9744,7 @@ local Library = { } do
             FillDirection = Enum.FillDirection.Horizontal,
             VerticalAlignment = Enum.VerticalAlignment.Center,
             SortOrder = Enum.SortOrder.LayoutOrder,
-            Padding = UDim.new(0, 10)
+            Padding = UDim.new(0, 8)
         })
 
         local function NextOrder()
@@ -9657,7 +9755,7 @@ local Library = { } do
         Items.Icon = MakeImage({
             Parent = Items.Bar.Instance,
             Icon = Icon,
-            Size = UDim2.fromOffset(20, 20),
+            Size = UDim2.fromOffset(16, 16),
             Raw = Color3.new(1, 1, 1),
             Fit = true,
             Z = 61
@@ -10601,17 +10699,17 @@ local Library = { } do
                 BorderSizePixel = 0, Text = "", Active = true, Modal = true, AutoButtonColor = false, ZIndex = 1
             }, gui)
             local palette = {
-                Surface = Color3.fromRGB(10, 11, 13),
-                Header = Color3.fromRGB(14, 15, 18),
-                Field = Color3.fromRGB(13, 14, 17),
-                Border = Color3.fromRGB(42, 45, 51),
-                Text = Color3.fromRGB(218, 222, 228),
-                Muted = Color3.fromRGB(126, 133, 144),
-                Dim = Color3.fromRGB(103, 110, 122),
-                Link = Color3.fromRGB(142, 172, 222),
-                Info = Color3.fromRGB(147, 166, 190),
-                Button = Color3.fromRGB(23, 25, 29),
-                Hover = Color3.fromRGB(32, 35, 40),
+                Surface = Library.Theme.Section,
+                Header = Library.Theme.Background,
+                Field = Library.Theme.Element,
+                Border = Library.Theme.Line,
+                Text = Library.Theme.Text,
+                Muted = Library.Theme.DimText,
+                Dim = Library.Theme.DimIcon,
+                Link = Library.Theme.AccentText,
+                Info = Library.Theme.DimText,
+                Button = Library.Theme.Light,
+                Hover = Library.Theme.Hover,
                 Green = Color3.fromRGB(120, 220, 165),
                 Success = Color3.fromRGB(15, 30, 23),
                 Amber = Color3.fromRGB(225, 173, 97)
@@ -10630,7 +10728,7 @@ local Library = { } do
             }, card)
             Round(header, 3)
             Make("TextLabel", {
-                Text = "KeySystem", BackgroundTransparency = 1, Font = Enum.Font.Code,
+                Text = "Nemesis access", BackgroundTransparency = 1, Font = Enum.Font.GothamMedium,
                 TextSize = 13, TextColor3 = palette.Text, TextXAlignment = Enum.TextXAlignment.Left,
                 AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 23, 0.5, 0),
                 Size = UDim2.fromOffset(350, 20), ZIndex = 4
@@ -10648,14 +10746,14 @@ local Library = { } do
             Resize()
             Connect(gui:GetPropertyChangedSignal("AbsoluteSize"), Resize)
             Make("TextLabel", {
-                Text = 'Get a key on <font color="#8EACDE">Discord</font>, then paste it below.', RichText = true,
-                BackgroundTransparency = 1, Font = Enum.Font.Code,
+                Text = ('Get a key on <font color="#%s">Discord</font>, then paste it below.'):format(palette.Link:ToHex()), RichText = true,
+                BackgroundTransparency = 1, Font = Enum.Font.GothamMedium,
                 TextSize = 12, TextColor3 = palette.Muted, TextXAlignment = Enum.TextXAlignment.Left,
                 Position = UDim2.fromOffset(24, 51), Size = UDim2.fromOffset(400, 20), ZIndex = 3
             }, card)
             Make("TextLabel", {
-                Text = "ACCESS KEY", BackgroundTransparency = 1, Font = Enum.Font.Code,
-                TextSize = 10, TextColor3 = palette.Dim, TextXAlignment = Enum.TextXAlignment.Left,
+                Text = "Access key", BackgroundTransparency = 1, Font = Enum.Font.GothamMedium,
+                TextSize = 12, TextColor3 = palette.Dim, TextXAlignment = Enum.TextXAlignment.Left,
                 Position = UDim2.fromOffset(24, 83), Size = UDim2.fromOffset(400, 14), ZIndex = 3
             }, card)
             local inputClip = Make("Frame", {
@@ -10666,7 +10764,7 @@ local Library = { } do
             local fieldStroke = Make("UIStroke", { Color = palette.Border, Thickness = 1, Transparency = 0 }, inputClip)
             local input = Make("TextBox", {
                 Name = "AccessKey", Text = "", PlaceholderText = "paste access key", ClearTextOnFocus = false,
-                Font = Enum.Font.Code, TextSize = 14, TextColor3 = palette.Text,
+                Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = palette.Text,
                 PlaceholderColor3 = palette.Muted, BackgroundColor3 = palette.Field,
                 BorderSizePixel = 0, TextEditable = true, Position = UDim2.fromScale(0, 0),
                 Size = UDim2.fromScale(1, 1), ZIndex = 4, MultiLine = false, TextWrapped = false,
@@ -10680,7 +10778,7 @@ local Library = { } do
                 local pixelWidth = input.AbsoluteSize and input.AbsoluteSize.X or 0
                 local width = pixelWidth > 0 and pixelWidth / math.max(scale.Scale, 0.01) or 400
                 local ok, bounds = pcall(function()
-                    return textService:GetTextSize(text, 14, Enum.Font.Code, Vector2.new(100000, 38))
+                    return textService:GetTextSize(text, 14, Enum.Font.GothamMedium, Vector2.new(100000, 38))
                 end)
                 local measured = ok and bounds.X or #text * 14 * 0.62
                 input.TextSize = math.clamp(math.floor(14 * math.min(1, math.max(1, width - 28) / math.max(1, measured))), 6, 14)
@@ -10694,7 +10792,7 @@ local Library = { } do
             end)
             local function Button(name, label, x, width)
                 local button = Make("TextButton", {
-                    Name = name, Text = label, Font = Enum.Font.Code, TextSize = 12,
+                    Name = name, Text = label, Font = Enum.Font.GothamMedium, TextSize = 12,
                     BackgroundColor3 = palette.Button, TextColor3 = palette.Text,
                     BorderSizePixel = 0, Position = UDim2.fromOffset(x, 188), Size = UDim2.fromOffset(width, 34),
                     Active = true, AutoButtonColor = false, ZIndex = 3
@@ -10717,7 +10815,7 @@ local Library = { } do
                 Position = UDim2.fromOffset(24, 151), Size = UDim2.fromOffset(400, 24), ZIndex = 3
             }, card)
             local status = Make("TextLabel", {
-                Name = "Status", Text = "awaiting access key_", BackgroundTransparency = 1, Font = Enum.Font.Code,
+                Name = "Status", Text = "awaiting access key_", BackgroundTransparency = 1, Font = Enum.Font.GothamMedium,
                 TextSize = 14, TextColor3 = palette.Muted, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd,
                 TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
                 AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 12, 0.5, 0),
