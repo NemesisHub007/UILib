@@ -4167,10 +4167,9 @@ local Library = { } do
             local State = {}
             for Key, Value in self.State do State[Key] = Value end
             local Revision = self.Revision
-            local Source = self.SourceSize
-            local Fit = math.min(BaseWidth / Source.X, BaseHeight / Source.Y)
-            local Width = Source.X * Fit * State.Zoom * State.Width / 10000
-            local Height = Source.Y * Fit * State.Zoom * State.Height / 10000
+            -- Stretch the complete source across the pane; never crop the texture.
+            local Width = BaseWidth * State.Zoom * State.Width / 10000
+            local Height = BaseHeight * State.Zoom * State.Height / 10000
             Host.Instance.Size = UDim2.fromOffset(Width, Height)
             Host.Instance.Position = UDim2.fromScale(0.5 + State.X / 100, 0.5 + State.Y / 100)
             Host.Instance.Rotation = State.Rotation
@@ -4387,7 +4386,7 @@ local Library = { } do
             Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
             BorderSizePixel = 0, Image = "", ImageTransparency = 0,
             ImageColor3 = Color3.new(1, 1, 1),
-            ScaleType = Enum.ScaleType.Fit, Active = false, ZIndex = 1
+            ScaleType = Enum.ScaleType.Stretch, Active = false, ZIndex = 1
         })
         local WallpaperRenderer = MakeWallpaperRenderer(Items, BodyW, H)
         Items.WallpaperTint = MakeFrame({
