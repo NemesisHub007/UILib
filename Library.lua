@@ -463,6 +463,7 @@ local Library = { } do
         T.Ripple = T.Accent:Lerp(Color3.new(1, 1, 1), 0.12)
         T.AccentSoft = T.Accent:Lerp(T.Background, 0.78)
         T.Border = T.Line:Lerp(T.DimIcon, 0.18)
+        T.Navigation = T.Section:Lerp(T.Light, 0.65)
     end
 
     DeriveTheme()
@@ -492,7 +493,8 @@ local Library = { } do
     Library.Searchables = { }
     Library.MenuKeybind = Enum.KeyCode.G
     Library.Binding = false
-    Library.UserScale = 1
+    Library.DefaultInterfaceScale = 0.9
+    Library.UserScale = Library.DefaultInterfaceScale
     Library.Silent = false
     Library.ThemeDirty = false
     Library.PreloadDirty = false
@@ -5201,7 +5203,7 @@ local Library = { } do
 
         local ScaleValue = MakeInput({
             Parent = ProfilePanel.Instance,
-            Text = "100%",
+            Text = FormatSliderNumber(Library.UserScale * 100) .. "%",
             TextSize = 14,
             Anchor = Vector2.new(1, 0),
             Pos = UDim2.new(1, -14, 0, 146),
@@ -5222,7 +5224,7 @@ local Library = { } do
 
         local ScaleFill = MakeFrame({
             Parent = ScaleTrack.Instance,
-            Size = UDim2.new(0.5, 0, 1, 0),
+            Size = UDim2.new((Library.UserScale - 0.5), 0, 1, 0),
             Raw = Color3.new(1, 1, 1),
             Round = 20,
             Z = 47
@@ -5235,7 +5237,7 @@ local Library = { } do
         local ScaleKnob = MakeFrame({
             Parent = ScaleTrack.Instance,
             Anchor = Vector2.new(0.5, 0.5),
-            Pos = UDim2.new(0.5, 0, 0.5, 0),
+            Pos = UDim2.new((Library.UserScale - 0.5), 0, 0.5, 0),
             Size = UDim2.fromOffset(12, 12),
             Raw = Color3.fromRGB(197, 197, 197),
             Round = 20,
@@ -5256,11 +5258,11 @@ local Library = { } do
             Pos = UDim2.new(1, -34, 0, 143), Size = UDim2.fromOffset(24, 24), Z = 49 })
         ScaleResetHit:Connect("Activated", function()
             AnimateResetIcon(ScaleReset)
-            Library:SetUIScale(1)
+            Library:SetUIScale(Library.DefaultInterfaceScale)
             Window:RefreshPreferenceControls()
         end)
         ScaleValue.Instance.Position = UDim2.new(1, -42, 0, 146)
-        local ScalePercent = 100
+        local ScalePercent = Library.UserScale * 100
         local SetScaleValueText = BindSliderValueEditor(ScaleValue,
             function() return FormatSliderNumber(Library.UserScale * 100) end,
             function(Text)
@@ -6223,6 +6225,38 @@ local Library = { } do
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Refresh)
         Refresh()
     end
+    -- Selection polish follows unslop by Damir Sokolovsky (@heydamir), CC BY 4.0.
+    -- One neutral surface and a low-contrast hairline across all navigation layers.
+    local function BindNavigationSelection(Surface, Hit, IsSelected)
+        Surface:ChangeItemTheme({ BackgroundColor3 = "Navigation" })
+        Surface.Instance.BackgroundColor3 = Library.Theme.Navigation
+        Surface.Stroke = Library:Create("UIStroke", {
+            Parent = Surface.Instance, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+            LineJoinMode = Enum.LineJoinMode.Round,
+            Thickness = 1, Color = Library.Theme.Text, Transparency = 1
+        }):AddToTheme({ Color = "Text" })
+        local Hovered = false
+        local function Refresh(Instant)
+            local Selected = IsSelected()
+            local Fill = Selected and 0.12 or (Hovered and 0.55 or 1)
+            local Edge = Selected and 0.93 or (Hovered and 0.97 or 1)
+            local Info = TweenInfo.new(Instant and 0 or 0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+            Library:StampResting(Surface.Instance, "BackgroundTransparency", Fill)
+            Library:StampResting(Surface.Stroke.Instance, "Transparency", Edge)
+            Surface:Tween({ BackgroundTransparency = Fill }, Info)
+            Surface.Stroke:Tween({ Transparency = Edge }, Info)
+        end
+        Hit:OnHover(function()
+            Hovered = true
+            Refresh()
+        end, function()
+            Hovered = false
+            Refresh()
+        end)
+        Refresh(true)
+        return Refresh
+    end
+
     Library.Tab = function(Self, Params)
         Params = Params or { }
 
@@ -6340,6 +6374,9 @@ local Library = { } do
             Parent = Items.DockRow.Instance,
             Size = UDim2.fromScale(1, 1), Z = 6
         })
+        Items.RefreshDockSelection = BindNavigationSelection(Items.DockRow, Items.DockHit, function()
+            return Tab.Active
+        end)
         SetRest(Items.Row.Instance, "BackgroundTransparency", 1)
 
         Items.Bar = MakeFrame({
@@ -6486,8 +6523,7 @@ local Library = { } do
         local function RefreshDock()
             Items.DockIcon:ChangeItemTheme({ ImageColor3 = DockIconColor })
             Items.DockIcon:Tween({ ImageColor3 = DockIconColor() })
-            Library:StampResting(Items.DockRow.Instance, "BackgroundTransparency", Tab.Active and 0 or 1)
-            Items.DockRow:Tween({ BackgroundTransparency = Tab.Active and 0 or 1 })
+            Items.RefreshDockSelection()
             Items.DockBar:Tween({ Size = UDim2.fromOffset(2, Tab.Active and 16 or 0) })
         end
 
@@ -6651,10 +6687,6 @@ local Library = { } do
             Z = 22
         })
 
-        Items.Pill.Stroke = Library:Create("UIStroke", {
-            Parent = Items.Pill.Instance, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-            Thickness = 1, Color = Color3.fromRGB(10, 10, 11), Transparency = 1
-        })
         SetRest(Items.Pill.Instance, "BackgroundTransparency", 1)
         Items.Pill.Instance.LayoutOrder = #Tab.Subs
 
@@ -6694,6 +6726,10 @@ local Library = { } do
             Parent = Items.Pill.Instance,
             Z = 25
         })
+
+        Items.RefreshPillSelection = BindNavigationSelection(Items.Pill, Items.Hit, function()
+            return Tab.Current == SubTab
+        end)
 
         Items.Page = MakeFrame({
             Parent = Tab.Items.Page.Instance,
@@ -6810,7 +6846,13 @@ local Library = { } do
             Align = PageIcon and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center, Truncate = true, Color = "DimText", Z = 23
         })
         Items.PageHit = MakeButton({ Parent = Items.PageButton.Instance, Z = 24 })
+        local PageSelected = false
+        Items.RefreshPageSelection = BindNavigationSelection(Items.PageButton, Items.PageHit, function()
+            return PageSelected
+        end)
         function SubTab:SetPageVisual(Active)
+            PageSelected = Active
+            Items.RefreshPageSelection()
             local Color = Active and SubTab.ActiveColor or "DimText"
             if Color == "Accent" then Color = "AccentText" end
             Items.PageLabel:ChangeItemTheme({ TextColor3 = Color })
@@ -6819,7 +6861,6 @@ local Library = { } do
                 Items.PageIcon:ChangeItemTheme({ ImageColor3 = Color })
                 Items.PageIcon:Tween({ ImageColor3 = Library.Theme[Color] })
             end
-            SetRest(Items.PageButton.Instance, "BackgroundTransparency", Active and 0.65 or 1)
         end
         Items.PageHit:Connect("Activated", function()
             RootSub.CurrentPage = SubTab
@@ -6827,16 +6868,11 @@ local Library = { } do
         end)
 
         function SubTab:SetVisual(Active, Instant)
-            if Items.Pill.Stroke then
-                local Alpha = Active and 0.25 or 1
-                Library:StampResting(Items.Pill.Stroke.Instance, "Transparency", Alpha)
-                Items.Pill.Stroke:Tween({ Transparency = Alpha }, Instant and TweenInfo.new(0) or nil)
-            end
+            Items.RefreshPillSelection(Instant)
             Items.Bar:Tween({ Size = UDim2.fromOffset(2, Active and 16 or 0) }, Instant and TweenInfo.new(0) or nil)
-            Library:StampResting(Items.Pill.Instance, "BackgroundTransparency", Active and 0 or 1)
 
             local Info = Instant and TweenInfo.new(0)
-            or TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+            or TweenInfo.new(0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 
             local LabelColor = Active and "AccentText" or "DimText"
             Items.Label:ChangeItemTheme({ TextColor3 = LabelColor })
@@ -6849,7 +6885,6 @@ local Library = { } do
                 ImageColor3 = StatusPreset and StatusPreset.Color or (Active and Library.Theme.Accent or Library.Theme.DimIcon)
             }, Info)
 
-            Items.Pill:Tween({ BackgroundTransparency = Active and 0 or 1 }, Info)
         end
 
         Items.Pill:OnHover(function()
