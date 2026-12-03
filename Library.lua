@@ -1683,12 +1683,13 @@ local Library = { } do
                 Report.Stopped.Instances += 1
             end
         end
-        local RootNames = { "Holder", "PopupHolder", "UnusedHolder", "InputShieldHolder" }
+        local RootNames = { "Holder", "PopupHolder", "UnusedHolder", "InputShieldHolder", "AudioHolder" }
         for _, Name in RootNames do
             local Root = rawget(Library, Name)
             if Root and Root.Instance then
                 if Clean("gui:" .. Name, function() Root.Instance:Destroy() end) then
                     Library[Name] = nil
+                    if Name == "AudioHolder" then Library.AudioFolder = nil end
                     Report.Stopped.Instances += 1
                 end
             end
@@ -4348,15 +4349,46 @@ local Library = { } do
     end
 
 
-    -- Cached, quiet UI feedback owned by the local menu GUI.
+    -- A dedicated protected GUI root isolates our local sounds from game-owned
+    -- SoundService containers/groups. Roblox master volume still applies.
+    function Library:EnsureAudioContainer()
+        assert(not self.Unloaded, "library.unloaded")
+        local Parent, Provider = GetSafeGui()
+        if not self.AudioHolder then
+            self.AudioHolder = self:Create("ScreenGui", {
+                Parent = Parent, ResetOnSpawn = false, IgnoreGuiInset = true,
+                ZIndexBehavior = Enum.ZIndexBehavior.Global,
+                DisplayOrder = self.PopupHolder.Instance.DisplayOrder + 1,
+                Enabled = true
+            })
+            self.AudioFolder = self:Create("Folder", { Parent = self.AudioHolder.Instance })
+        elseif self.AudioHolder.Instance.Parent ~= Parent then
+            ProtectGui(self.AudioHolder.Instance)
+            self.AudioHolder.Instance.Parent = Parent
+        end
+        self.AudioGuiProvider = Provider
+        assert(self.AudioHolder.Instance:IsDescendantOf(Parent)
+            and self.AudioFolder.Instance.Parent == self.AudioHolder.Instance, "audio.container_unavailable")
+        return self.AudioFolder.Instance
+    end
+
+    -- Cached, quiet UI feedback owned by the dedicated HUI audio container.
     Library.UISounds = {}
     Library.UISoundDefinitions = {
-        { Key = "Bootstrap", File = "ui-bootstrap-1796335803624.wav", Volume = 0.06,
+        { Key = "Bootstrap", File = "ui-bootstrap-1796335803624.wav", Volume = 0.20,
             Url = "https://www.image2url.com/r2/default/audio/1796335803624-64c1b569-9a63-4bfc-a443-d9a9a7dabcfa.wav" },
-        { Key = "Toggle", File = "ui-toggle-1796335424520.wav", Volume = 0.08,
+        { Key = "Toggle", File = "ui-toggle-1796335424520.wav", Volume = 0.25,
             Url = "https://www.image2url.com/r2/default/audio/1796335424520-db3e35d2-9f6f-4dd8-99d0-facfd906c943.wav" }
     }
     function Library:PreloadUISounds(Actions)
+        local Container
+        local function Mount()
+            Container = self:EnsureAudioContainer()
+        end
+        local Mounted, MountError
+        if Actions then Mounted, MountError = Actions:Run("audio.mount", Mount, 8)
+        else Mounted, MountError = pcall(Mount) end
+        if not Mounted then self.LastUISoundError = tostring(MountError) return end
         local Register = getcustomasset or getsynasset
         local function IsWav(Body)
             return type(Body) == "string" and #Body >= 44 and #Body <= 16 * 1024 * 1024
@@ -4386,9 +4418,10 @@ local Library = { } do
                 local Asset = Register(Path)
                 assert(type(Asset) == "string" and Asset ~= "", "audio.invalid_asset")
                 local Sound = self:Create("Sound", {
-                    Parent = cloneref(game:GetService("SoundService")), SoundId = Asset,
+                    Parent = Container, SoundId = Asset,
                     Volume = Definition.Volume, Looped = false, PlayOnRemove = false
                 }).Instance
+                Sound.SoundGroup = nil
                 self.ExternalInstances[Sound] = true
                 local Loaded = false
                 local Ok, Failure = pcall(function()
@@ -4431,6 +4464,9 @@ local Library = { } do
         local Revision = (self.UISoundPlayRevisions[Key] or 0) + 1
         self.UISoundPlayRevisions[Key] = Revision
         local Ok, Failure = pcall(function()
+            local Container = self:EnsureAudioContainer()
+            if Sound.Parent ~= Container then Sound.Parent = Container end
+            Sound.SoundGroup = nil
             assert(Sound.IsLoaded, "decoder not ready")
             Sound:Stop()
             Sound.TimePosition = 0
