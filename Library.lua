@@ -4177,6 +4177,7 @@ local Library = { } do
             Size = UDim2.fromScale(1, 1), Z = 1 })
         Items.Wallpaper.Instance.Parent = Host.Instance
         Renderer.Pool[1] = Items.Wallpaper
+        Corner(Items.Wallpaper.Instance, 14)
         function Renderer:Queue()
             if Library.Unloaded then return end
             self.Pending = true
@@ -4306,6 +4307,7 @@ local Library = { } do
                                 Parent = Host.Instance, BackgroundTransparency = 1, BorderSizePixel = 0,
                                 ImageColor3 = Color3.new(1, 1, 1), Active = false, ZIndex = 1
                             })
+                            Corner(Image.Instance, 14)
                             Pool[Index] = Image
                         end
                         local Object = Image.Instance
@@ -4625,7 +4627,7 @@ local Library = { } do
         Items.WallpaperClip = MakeFrame({
             Parent = Items.Main.Instance, Pos = UDim2.fromOffset(RailW, 0),
             Size = UDim2.fromOffset(BodyW, H), Clip = true,
-            Color = "Section", OutlineFree = true, Z = 1
+            Color = "Section", Round = 14, OutlineFree = true, Z = 1
         })
         Items.Wallpaper = Library:Create("ImageLabel", {
             Parent = Items.WallpaperClip.Instance,
@@ -4661,12 +4663,12 @@ local Library = { } do
         end
         Items.Wallpaper.Instance.Image = assert(Session.WallpaperAsset, "wallpaper.not_ready")
         WallpaperRenderer:Queue()
-        -- Four alpha masks share one native texture. The edge guard covers fractional
-        -- screen-pixel leakage while preserving the rounded photo boundary.
+        -- Keep the navigation join filled only on the left.
+        -- The right outside corners use native rounding, with no square color cap.
         local CornerAsset = GetWallpaperCornerAsset()
         Items.WallpaperCornerMasks = {}
         for Index, CornerData in {
-            { 0, 0, 0 }, { 1, 0, 90 }, { 1, 1, 180 }, { 0, 1, 270 }
+            { 0, 0, 0 }, { 0, 1, 270 }
         } do
             local Mask = MakeImage({ Parent = Items.WallpaperClip.Instance, Icon = CornerAsset,
                 Color = "Section", Anchor = Vector2.new(CornerData[1], CornerData[2]),
@@ -4675,26 +4677,19 @@ local Library = { } do
             Mask.Instance.Rotation = CornerData[3]
             Items.WallpaperCornerMasks[Index] = Mask
         end
-        Items.WallpaperEdgeMasks = {}
-        for Index = 1, 4 do
-            Items.WallpaperEdgeMasks[Index] = MakeFrame({
-                Parent = Items.WallpaperClip.Instance, Color = "Section", OutlineFree = true, Z = 3
-            })
-        end
+        Items.WallpaperEdgeMasks = {
+            MakeFrame({ Parent = Items.WallpaperClip.Instance,
+                Color = "Section", OutlineFree = true, Z = 3 })
+        }
         local function RefreshWallpaperCorners()
             local Scale = Library:GetScreenScale()
             local Bounds = Items.WallpaperClip.Instance.AbsoluteSize
             local Radius = math.max(1, math.min(14 * Scale, Bounds.X / 2, Bounds.Y / 2)) / Scale
             for _, Mask in Items.WallpaperCornerMasks do Mask.Instance.Size = UDim2.fromOffset(Radius, Radius) end
             local Pixel = 1 / Scale
-            for Index, Mask in Items.WallpaperEdgeMasks do
-                if Index <= 2 then
-                    Mask.Instance.Position = Index == 1 and UDim2.fromOffset(0, 0) or UDim2.new(1, -Pixel, 0, 0)
-                    Mask.Instance.Size = UDim2.new(0, Pixel, 1, 0)
-                else
-                    Mask.Instance.Position = Index == 3 and UDim2.fromOffset(0, 0) or UDim2.new(0, 0, 1, -Pixel)
-                    Mask.Instance.Size = UDim2.new(1, 0, 0, Pixel)
-                end
+            for _, Mask in Items.WallpaperEdgeMasks do
+                Mask.Instance.Position = UDim2.fromOffset(0, 0)
+                Mask.Instance.Size = UDim2.new(0, Pixel, 1, 0)
             end
         end
         RefreshWallpaperCorners()
