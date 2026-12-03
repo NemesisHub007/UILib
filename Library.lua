@@ -4415,6 +4415,41 @@ local Library = { } do
         end
         Items.Wallpaper.Instance.Image = assert(Session.WallpaperAsset, "wallpaper.not_ready")
         WallpaperRenderer:Queue()
+        -- UICorner on a frame does not mask its image descendants. Cover only
+        -- the four outside arcs with the same opaque color as layer-2 navigation.
+        Items.WallpaperCornerMasks = {}
+        local function RefreshWallpaperCorners()
+            local Scale = Library:GetScreenScale()
+            local Bounds = Items.WallpaperClip.Instance.AbsoluteSize
+            local Radius = math.max(1, math.floor(math.min(14 * Scale, Bounds.X / 2, Bounds.Y / 2) + 0.5))
+            local Index = 0
+            for Row = 0, Radius - 1 do
+                local Y = Radius - Row - 0.5
+                local Inset = math.ceil(Radius - math.sqrt(math.max(0, Radius * Radius - Y * Y)))
+                for CornerIndex = 1, 4 do
+                    Index += 1
+                    local Mask = Items.WallpaperCornerMasks[Index]
+                    if not Mask then
+                        Mask = MakeFrame({ Parent = Items.WallpaperClip.Instance,
+                            Color = "Section", OutlineFree = true, Z = 3 })
+                        Items.WallpaperCornerMasks[Index] = Mask
+                    end
+                    local Right = CornerIndex == 2 or CornerIndex == 4
+                    local Bottom = CornerIndex >= 3
+                    Mask.Instance.Visible = Inset > 0
+                    Mask.Instance.Position = UDim2.fromOffset(
+                        (Right and Bounds.X - Inset or 0) / Scale,
+                        (Bottom and Bounds.Y - Row - 1 or Row) / Scale)
+                    Mask.Instance.Size = UDim2.fromOffset(Inset / Scale, 1 / Scale)
+                end
+            end
+            for Extra = Index + 1, #Items.WallpaperCornerMasks do
+                Items.WallpaperCornerMasks[Extra].Instance.Visible = false
+            end
+        end
+        RefreshWallpaperCorners()
+        Library:Connect(Items.WallpaperClip.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshWallpaperCorners)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshWallpaperCorners)
         Items.Rail = MakeFrame({
             Parent = Items.Main.Instance,
             Size = UDim2.fromOffset(RailW, H),
