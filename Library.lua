@@ -315,7 +315,7 @@ local Library = { } do
 
     Library.__index = Library
     Library.Version = "1.2"
-    Library.StyleVersion = 4
+    Library.StyleVersion = 5
     Library.PageTabsVersion = 1
     Library.ButtonRowsVersion = 1
     Library.ControlDescriptionsVersion = 1
@@ -426,7 +426,7 @@ local Library = { } do
         })
     }
 
-    Library.Theme = {
+    local EmberTheme = {
         Background = Color3.fromHex("101011"),
         Section = Color3.fromHex("131314"),
         Element = Color3.fromHex("1C1C1E"),
@@ -438,8 +438,8 @@ local Library = { } do
         DimIcon = Color3.fromHex("92908D"),
         Accent = Color3.fromHex("D65206"),
     }
-    table.insert(Library.ThemePresets, MakePreset("Ember", Library.Theme))
-    table.insert(Library.AccentPresets, Library.Theme.Accent)
+    table.insert(Library.ThemePresets, MakePreset("Ember", EmberTheme))
+    table.insert(Library.AccentPresets, EmberTheme.Accent)
 
     Library.ThemeKeys = {
         "Background",
@@ -4121,7 +4121,7 @@ local Library = { } do
             State = { X = 0, Y = 0, Zoom = 100, Width = 100, Height = 100,
                 Rotation = 0, Blur = 0, Pixel = 0, Opacity = 100 },
             SourceSize = Library.WallpaperDimensions or Vector2.new(BaseWidth, BaseHeight),
-            Pool = {}, Pending = false
+            Pool = {}, PixelPool = {}, Pending = false
         }
         local Host = MakeFrame({ Parent = Items.WallpaperClip.Instance,
             Anchor = Vector2.new(0.5, 0.5), Pos = UDim2.fromScale(0.5, 0.5),
@@ -4167,15 +4167,13 @@ local Library = { } do
             local State = {}
             for Key, Value in self.State do State[Key] = Value end
             local Revision = self.Revision
-            local Width = BaseWidth * State.Zoom * State.Width / 10000
-            local Height = BaseHeight * State.Zoom * State.Height / 10000
+            local Source = self.SourceSize
+            local Fit = math.min(BaseWidth / Source.X, BaseHeight / Source.Y)
+            local Width = Source.X * Fit * State.Zoom * State.Width / 10000
+            local Height = Source.Y * Fit * State.Zoom * State.Height / 10000
             Host.Instance.Size = UDim2.fromOffset(Width, Height)
             Host.Instance.Position = UDim2.fromScale(0.5 + State.X / 100, 0.5 + State.Y / 100)
             Host.Instance.Rotation = State.Rotation
-            local Source = self.SourceSize
-            local Fit = math.max(BaseWidth / Source.X, BaseHeight / Source.Y)
-            local CropW, CropH = math.max(1, BaseWidth / Fit), math.max(1, BaseHeight / Fit)
-            local CropX, CropY = (Source.X - CropW) / 2, (Source.Y - CropH) / 2
             local Pixelated = false
             local PixelContent
             local Columns, Rows = 1, 1
@@ -4196,16 +4194,14 @@ local Library = { } do
                         local SourceImage = self.EditableSource
                         assert(SourceImage, "background.pixel_source_unavailable")
                         local SourceBounds = SourceImage.Size
-                        local FitScale = math.max(BaseWidth / SourceBounds.X, BaseHeight / SourceBounds.Y)
-                        local CropWidth, CropHeight = BaseWidth / FitScale, BaseHeight / FitScale
                         local OutWidth = math.clamp(math.ceil(Width / State.Pixel), 1, 1024)
                         local OutHeight = math.clamp(math.ceil(Height / State.Pixel), 1, 1024)
                         local Output = Assets:CreateEditableImage({ Size = Vector2.new(OutWidth, OutHeight) })
                         assert(Output, "background.pixel_memory_unavailable")
                         local DrawOk, DrawError = pcall(function()
                             Output:DrawImageTransformed(Vector2.new(0, 0),
-                                Vector2.new(OutWidth / CropWidth, OutHeight / CropHeight), 0, SourceImage, {
-                                    PivotPoint = Vector2.new((SourceBounds.X - CropWidth) / 2, (SourceBounds.Y - CropHeight) / 2),
+                                Vector2.new(OutWidth / SourceBounds.X, OutHeight / SourceBounds.Y), 0, SourceImage, {
+                                    PivotPoint = Vector2.new(0, 0),
                                     CombineType = Enum.ImageCombineType.Overwrite,
                                     SamplingMode = Enum.ResamplerMode.Default
                                 })
@@ -4244,6 +4240,11 @@ local Library = { } do
                     end
                 end
             end
+            -- Keep URI images separate from EditableImage views. Switching off the
+            -- effect restores untouched native image labels instead of rebinding content types.
+            local Pool = Pixelated and self.PixelPool or self.Pool
+            local InactivePool = Pixelated and self.Pool or self.PixelPool
+            for _, Image in InactivePool do Image.Instance.Visible = false end
             local Index = 0
             local Opacity = State.Opacity / 100
             for Row = 0, Rows - 1 do
@@ -4251,17 +4252,17 @@ local Library = { } do
                     local Remaining = Weight
                     for _, Sample in Samples do
                         Index += 1
-                        local Image = self.Pool[Index]
+                        local Image = Pool[Index]
                         if not Image then
                             Image = Library:Create("ImageLabel", {
                                 Parent = Host.Instance, BackgroundTransparency = 1, BorderSizePixel = 0,
                                 ImageColor3 = Color3.new(1, 1, 1), Active = false, ZIndex = 1
                             })
-                            self.Pool[Index] = Image
+                            Pool[Index] = Image
                         end
                         local Object = Image.Instance
                         Object.Visible = true
-                        Object.ImageContent = Content.fromUri(Asset)
+                        Object.Rotation = 0
                         Object.ScaleType = Enum.ScaleType.Stretch
                         Object.ResampleMode = Pixelated and Enum.ResamplerMode.Pixelated or Enum.ResamplerMode.Default
                         Object.AnchorPoint = Vector2.new(0, 0)
@@ -4272,8 +4273,13 @@ local Library = { } do
                             Object.ImageRectOffset = Vector2.new(0, 0)
                             Object.ImageRectSize = Vector2.new(0, 0)
                         else
-                            Object.ImageRectOffset = Vector2.new(math.floor(CropX), math.floor(CropY))
-                            Object.ImageRectSize = Vector2.new(math.max(1, math.floor(CropW)), math.max(1, math.floor(CropH)))
+                            if Image.SourceAsset ~= Asset then
+                                Object.Image = Asset
+                                Image.SourceAsset = Asset
+                            end
+                            -- Full original texture; no EditableImage state is applied to this pool.
+                            Object.ImageRectOffset = Vector2.new(0, 0)
+                            Object.ImageRectSize = Vector2.new(0, 0)
                         end
                         Remaining -= Sample.Weight
                         -- Front-to-back alpha gives the requested total opacity and normalized kernel weights.
@@ -4282,7 +4288,7 @@ local Library = { } do
                     end
                 end
             end
-            for Extra = Index + 1, #self.Pool do self.Pool[Extra].Instance.Visible = false end
+            for Extra = Index + 1, #Pool do Pool[Extra].Instance.Visible = false end
         end
         Library:OnUnload(function()
             if Renderer.EditableOutput then Renderer.EditableOutput:Destroy() Renderer.EditableOutput = nil end
@@ -4381,7 +4387,7 @@ local Library = { } do
             Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
             BorderSizePixel = 0, Image = "", ImageTransparency = 0,
             ImageColor3 = Color3.new(1, 1, 1),
-            ScaleType = Enum.ScaleType.Crop, Active = false, ZIndex = 1
+            ScaleType = Enum.ScaleType.Fit, Active = false, ZIndex = 1
         })
         local WallpaperRenderer = MakeWallpaperRenderer(Items, BodyW, H)
         Items.WallpaperTint = MakeFrame({
@@ -10266,7 +10272,11 @@ local Library = { } do
 
         -- Earlier autosaves contain the previous menu palette. Keep their
         -- control values, but migrate their menu palette to the new defaults.
-        local RestorePalette = Decoded.__style == Library.StyleVersion
+        -- Version 4 accidentally made Ember the startup palette. Migrate that
+        -- saved default to coral while retaining other deliberately selected colors.
+        local PreviousCustomPalette = Decoded.__style == 4
+            and string.upper(tostring(Decoded.__accent)) ~= "D65206"
+        local RestorePalette = Decoded.__style == Library.StyleVersion or PreviousCustomPalette
         if RestorePalette and type(Decoded.__theme) == "table" then
             for Key, Hex in Decoded.__theme do
                 if not table.find(Library.ThemeKeys, Key) then continue end
