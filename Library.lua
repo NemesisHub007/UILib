@@ -5365,11 +5365,85 @@ local Library = { } do
         return setmetatable(Window, Library)
     end
 
+    local function HintText(Value)
+        return type(Value) == "string" and Value:find("%S") and Value or nil
+    end
+
+    -- One non-interactive overlay for both the native and virtual menu cursor.
+    local CardHint = {}
+    function CardHint:Bind(Glyph, Text, OnPress, Z)
+        local Hit = MakeButton({
+            Parent = Glyph.Instance, Size = UDim2.fromScale(1, 1), Z = Z or Glyph.Instance.ZIndex + 1
+        })
+        Hit.Instance.Selectable = false
+        if OnPress then Hit:Connect("Activated", OnPress) end
+        local function ReadText()
+            return HintText(type(Text) == "function" and Text() or Text)
+        end
+        Hit:OnHover(function()
+            local CurrentText = ReadText()
+            if not CurrentText then return end
+            self.ReadText = ReadText
+            self.Anchor = Hit.Instance
+            if not self.Panel then
+                self.Panel = MakeFrame({ Parent = Library.PopupHolder.Instance, Color = "Light", Round = 4, Z = 101 })
+                self.Panel.Instance.Visible = false
+                self.Label = MakeText({ Parent = self.Panel.Instance, Wrap = true, TextSize = 13,
+                    Pos = UDim2.fromOffset(8, 4), Size = UDim2.new(1, -16, 1, -8), Z = 102 })
+                Library:Connect(RunService.RenderStepped, function()
+                    local Anchor = self.Anchor
+                    if not Anchor then return end
+                    local Camera = Workspace.CurrentCamera
+                    local Pointer = Library:GetGuiPointerLocation()
+                    if not Camera or not Library.VirtualInput:Layer(Anchor, Pointer) then
+                        self.Anchor = nil
+                        self.Panel.Instance.Visible = false
+                        return
+                    end
+                    local CurrentText = self.ReadText()
+                    if not CurrentText then
+                        self.Anchor = nil
+                        self.Panel.Instance.Visible = false
+                        return
+                    end
+                    if self.Label.Instance.Text ~= CurrentText then
+                        self.Label.Instance.Text = CurrentText
+                        self.Width = math.clamp(math.ceil(MeasureText(CurrentText, 13, 240, UiFont).X) + 18, 32, 256)
+                    end
+                    local Scale = Library:GetScreenScale()
+                    local Bounds = Camera.ViewportSize / Scale
+                    local Pos = (Anchor.AbsolutePosition + GuiService:GetGuiInset()) / Scale
+                    local Width = math.min(self.Width, math.max(17, Bounds.X - 8))
+                    local Panel = self.Panel.Instance
+                    -- Automatic height respects the actual font, wrapping and current scale.
+                    self.Label.Instance.Size = UDim2.fromOffset(Width - 16, 0)
+                    local Height = math.ceil(self.Label.Instance.AbsoluteSize.Y / Scale) + 8
+                    Panel.Size = UDim2.fromOffset(Width, Height)
+                    local Y = Pos.Y - Height - 5
+                    if Y < 4 then Y = Pos.Y + Anchor.AbsoluteSize.Y / Scale + 5 end
+                    Panel.Position = UDim2.fromOffset(math.clamp(Pos.X, 4, math.max(4, Bounds.X - Width - 4)),
+                        math.clamp(Y, 4, math.max(4, Bounds.Y - Height - 4)))
+                    Panel.Visible = true
+                end)
+                self.Label.Instance.AutomaticSize = Enum.AutomaticSize.Y
+            end
+            self.Label.Instance.Text = CurrentText
+            self.Width = math.clamp(math.ceil(MeasureText(CurrentText, 13, 240, UiFont).X) + 18, 32, 256)
+        end, function()
+            if self.Anchor == Hit.Instance then
+                self.Anchor = nil
+                self.Panel.Instance.Visible = false
+            end
+        end)
+    end
+
     -- Status icons describe a feature; they do not enable protective behavior.
     Library.StatusIconVersion = 1
     local StatusPresets = {
-        Shield = { Icon = "shield", Color = Color3.fromRGB(140, 240, 185) },
-        Warning = { Icon = "triangle-alert", Color = Color3.fromRGB(255, 197, 92) }
+        Shield = { Icon = "shield", Color = Color3.fromRGB(140, 240, 185),
+            Tooltip = "Safe: модуль предназначен для снижения вероятности обнаружения. Защита не гарантируется." },
+        Warning = { Icon = "triangle-alert", Color = Color3.fromRGB(255, 197, 92),
+            Tooltip = "Warning: функция может обнаруживаться сервером." }
     }
 
     local function ValidateStatus(Value)
@@ -5464,6 +5538,10 @@ local Library = { } do
             local Preset = StatusPresets[Badge.Kind]
             return Preset and Preset.Color or StatusPresets.Warning.Color
         end })
+        CardHint:Bind(Glyph, function()
+            local Preset = StatusPresets[Badge.Kind]
+            return Preset and Preset.Tooltip
+        end)
         Badge:Refresh()
         return Badge
     end
@@ -5799,6 +5877,12 @@ local Library = { } do
                     Items.Icon.Instance.Visible = self.Visible and self.Kind ~= false
                     return self
                 end
+                local function StatusHint()
+                    local Preset = StatusPresets[Badge.Kind]
+                    return Preset and Preset.Tooltip
+                end
+                CardHint:Bind(Items.Icon, StatusHint, function() Tab:Select() end, 7)
+                CardHint:Bind(Items.DockIcon, StatusHint, function() Tab:Select() end, 7)
                 self.StatusBadge = Badge
             end
             return self.StatusBadge:Set(Config)
@@ -6001,6 +6085,9 @@ local Library = { } do
         })
 
         FitControlIcon(Items.Icon, Items.Pill.Instance, 10, 15, true)
+        if StatusPreset then
+            CardHint:Bind(Items.Icon, StatusPreset.Tooltip, function() SubTab:Select() end, 26)
+        end
 
         Items.Label = MakeText({
             Parent = Items.Pill.Instance,
@@ -6509,66 +6596,6 @@ local Library = { } do
         Section:Reflow()
 
         return setmetatable(Section, Library)
-    end
-
-    local function HintText(Value)
-        return type(Value) == "string" and Value:find("%S") and Value or nil
-    end
-
-    -- One non-interactive overlay for both the native and virtual menu cursor.
-    local CardHint = {}
-    function CardHint:Bind(Glyph, Text)
-        local Hit = MakeButton({
-            Parent = Glyph.Instance, Size = UDim2.fromScale(1, 1), Z = Glyph.Instance.ZIndex + 1
-        })
-        Hit.Instance.Selectable = false
-        local PreferredWidth
-        Hit:OnHover(function()
-            self.Anchor = Hit.Instance
-            if not self.Panel then
-                self.Panel = MakeFrame({ Parent = Library.PopupHolder.Instance, Color = "Light", Round = 4, Z = 101 })
-                self.Panel.Instance.Visible = false
-                self.Label = MakeText({ Parent = self.Panel.Instance, Wrap = true, TextSize = 13,
-                    Pos = UDim2.fromOffset(8, 4), Size = UDim2.new(1, -16, 1, -8), Z = 102 })
-                Library:Connect(RunService.RenderStepped, function()
-                    local Anchor = self.Anchor
-                    if not Anchor then return end
-                    local Camera = Workspace.CurrentCamera
-                    local Pointer = Library:GetGuiPointerLocation()
-                    if not Camera or not Library.VirtualInput:Layer(Anchor, Pointer) then
-                        self.Anchor = nil
-                        self.Panel.Instance.Visible = false
-                        return
-                    end
-                    local Scale = Library:GetScreenScale()
-                    local Bounds = Camera.ViewportSize / Scale
-                    local Pos = (Anchor.AbsolutePosition + GuiService:GetGuiInset()) / Scale
-                    local Width = math.min(self.Width, math.max(17, Bounds.X - 8))
-                    local Panel = self.Panel.Instance
-                    -- Automatic height respects the actual font, wrapping and current scale.
-                    self.Label.Instance.Size = UDim2.fromOffset(Width - 16, 0)
-                    local Height = math.ceil(self.Label.Instance.AbsoluteSize.Y / Scale) + 8
-                    Panel.Size = UDim2.fromOffset(Width, Height)
-                    local Y = Pos.Y - Height - 5
-                    if Y < 4 then Y = Pos.Y + Anchor.AbsoluteSize.Y / Scale + 5 end
-                    Panel.Position = UDim2.fromOffset(math.clamp(Pos.X, 4, math.max(4, Bounds.X - Width - 4)),
-                        math.clamp(Y, 4, math.max(4, Bounds.Y - Height - 4)))
-                    Panel.Visible = true
-                end)
-                self.Label.Instance.AutomaticSize = Enum.AutomaticSize.Y
-            end
-            self.Label.Instance.Text = Text
-            self.Width = 256
-            if not PreferredWidth then
-                PreferredWidth = math.clamp(math.ceil(MeasureText(Text, 13, 240, UiFont).X) + 18, 32, 256)
-            end
-            if self.Anchor == Hit.Instance then self.Width = PreferredWidth end
-        end, function()
-            if self.Anchor == Hit.Instance then
-                self.Anchor = nil
-                self.Panel.Instance.Visible = false
-            end
-        end)
     end
 
     Library.Toggle = function(Self, Params)
