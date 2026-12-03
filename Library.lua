@@ -286,6 +286,8 @@ local Library = { } do
     end
 
     local function MeasureText(Text, Size, Width, FontFace)
+        local Scale = Library.UIScale and Library.UIScale.Instance.Scale or 1
+        Size, Width = math.max(1, math.floor(Size * Scale + 0.5)), Width * Scale
         local Params
         local Ok, Bounds = pcall(function()
             Params = Instance.new("GetTextBoundsParams")
@@ -301,12 +303,13 @@ local Library = { } do
             Library.ExternalInstances[Params] = nil
         end
 
-        if Ok and Bounds then
-            return Bounds
-        end
-
-        local Estimate = math.min(#Text * Size * 0.52, Width)
-        return Vector2.new(Estimate, Size * 1.25)
+        if Ok and Bounds then return Bounds / Scale end
+        local FallbackOk, Fallback = pcall(function()
+            return TextService:GetTextSize(Text, Size, Enum.Font.GothamMedium, Vector2.new(Width, 100000))
+        end)
+        if FallbackOk then return Fallback / Scale end
+        local Estimate = math.min((utf8.len(Text) or #Text) * Size * 0.52, Width)
+        return Vector2.new(Estimate, Size * 1.25) / Scale
     end
 
     Library.__index = Library
@@ -4285,8 +4288,12 @@ local Library = { } do
             Parent = Items.WallpaperClip.Instance,
             Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
             BorderSizePixel = 0, Image = "", ImageTransparency = 0,
-            ImageColor3 = Color3.fromRGB(55, 55, 55),
+            ImageColor3 = Color3.new(1, 1, 1),
             ScaleType = Enum.ScaleType.Crop, Active = false, ZIndex = 1
+        })
+        Items.WallpaperTint = MakeFrame({
+            Parent = Items.WallpaperClip.Instance, Size = UDim2.fromScale(1, 1),
+            Raw = Color3.new(0, 0, 0), Alpha = 0.22, Round = 14, OutlineFree = true, Z = 1
         })
         -- UICorner on the outer frame does not round its image descendants.
         Corner(Items.Wallpaper.Instance, 14)
@@ -4598,6 +4605,13 @@ local Library = { } do
             Items.SearchBox.Instance.Size = UDim2.fromOffset(
                 (WidthPixels - TextLeft - TextRight) / Scale, HeightPixels / Scale)
             Items.SearchBox.Instance.TextYAlignment = Enum.TextYAlignment.Center
+            local CloudSize = math.max(2, math.floor(20 * Scale + 0.5))
+            local CloudLeft = Left - math.floor(12 * Scale + 0.5) - CloudSize
+            local CenterY = Top + HeightPixels / 2
+            Items.SaveIcon.Instance.Position = UDim2.fromOffset(CloudLeft / Scale, (CenterY - CloudSize / 2) / Scale)
+            Items.SaveIcon.Instance.Size = UDim2.fromOffset(20, 20)
+            Items.SaveHit.Instance.Position = UDim2.fromOffset((CloudLeft - 6 * Scale) / Scale, (CenterY - 16 * Scale) / Scale)
+            Items.SaveHit.Instance.Size = UDim2.fromOffset(32, 32)
         end
         RefreshSearchGeometry()
         Library:Connect(Items.TopBar.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshSearchGeometry)
@@ -4905,7 +4919,7 @@ local Library = { } do
             KeyIcon:Tween({ ImageColor3 = Library.Theme.DimText })
         end)
 
-        local KeyPanelW, KeyPanelH = 190, 202
+        local KeyPanelW, KeyPanelH = 280, 424
         local KeyPanel = MakeFrame({
             Parent = Library.UnusedHolder.Instance,
             Size = UDim2.fromOffset(KeyPanelW, KeyPanelH),
@@ -4958,6 +4972,19 @@ local Library = { } do
             Window.ShowArrayList = Value
             Window:RefreshArrayList()
         end)
+        SettingsSwitch("Status bar", 148, function()
+            return Library.StatusBarVisible == true
+        end, function(Value)
+            Library.StatusBarVisible = Value
+            if Library.WatermarkBar then Library.WatermarkBar:FadeDescendants(Value) end
+            Library:SetControlFlag("UIStatusBar", Value)
+        end)
+        Library.Flags.UIStatusBar = Library.StatusBarVisible == true
+        Library.SetFlags.UIStatusBar = function(Value)
+            Library.StatusBarVisible = Value == true
+            Library.Flags.UIStatusBar = Library.StatusBarVisible
+            if Library.WatermarkBar then Library.WatermarkBar:FadeDescendants(Library.StatusBarVisible) end
+        end
         SettingsSwitch("Glass mode", 120, function() return Window.BlurEnabled end, function(Value)
             local Ok, Failure = Window:SetBlur(Value)
             if not Ok then
@@ -4975,7 +5002,7 @@ local Library = { } do
         local CursorSpeedSection = { Width = KeyPanelW }
         function CursorSpeedSection:AddRow(Height)
             return MakeFrame({ Parent = KeyPanel.Instance,
-                Pos = UDim2.fromOffset(0, 150), Size = UDim2.fromOffset(self.Width, Height), Z = 46 })
+                Pos = UDim2.fromOffset(0, 178), Size = UDim2.fromOffset(self.Width, Height), Z = 46 })
         end
         local CursorSpeedSlider
         local SyncingCursorSpeed = false
@@ -5004,6 +5031,98 @@ local Library = { } do
         CursorSpeedSlider.Items.Value.Instance.Size = UDim2.fromOffset(42, 20)
         table.insert(SettingsSwitches, function() Window:RefreshCursorSpeed() end)
         Window:RefreshCursorSpeed()
+
+        local BackgroundY = 228
+        local BackgroundHost = { Width = KeyPanelW }
+        function BackgroundHost:AddRow(Height)
+            local Row = MakeFrame({ Parent = KeyPanel.Instance, Pos = UDim2.fromOffset(0, BackgroundY),
+                Size = UDim2.fromOffset(self.Width, Height), Z = 46 })
+            BackgroundY += Height + 4
+            return Row
+        end
+        local function LiftControl(Control)
+            for _, Child in Control.Items.Row.Instance:GetDescendants() do
+                if Child:IsA("GuiObject") then Child.ZIndex += 42 end
+            end
+        end
+        local UrlRequest = 0
+        local function LoadBackgroundUrl(Url)
+            Url = tostring(Url):match("^%s*(.-)%s*$")
+            UrlRequest += 1
+            local Request = UrlRequest
+            if Url == "" then return end
+            Library:Thread(function()
+                local Actions = Library.NativeActions
+                local function Load()
+                    assert(Url:match("^https?://[^%s]+$") and #Url <= 2048, "background.invalid_url")
+                    local Body = SafeHttpGet(Url)
+                    assert(not Library.Unloaded and Request == UrlRequest, "background.cancelled")
+                    assert(type(Body) == "string" and #Body >= 57 and #Body <= 16 * 1024 * 1024,
+                        "background.invalid_png")
+                    assert(Body:sub(1, 8) == "\137PNG\13\10\26\10"
+                        and Body:sub(9, 16) == "\0\0\0\13IHDR"
+                        and Body:sub(-8, -5) == "IEND", "background.invalid_png")
+                    local function Read32(Pos)
+                        local A, B, C, D = string.byte(Body, Pos, Pos + 3)
+                        return ((A * 256 + B) * 256 + C) * 256 + D
+                    end
+                    local Width, Height = Read32(17), Read32(21)
+                    assert(Width > 0 and Height > 0 and Width <= 8192 and Height <= 8192
+                        and Width * Height <= 16777216, "background.png_too_large")
+                    local Register = getcustomasset or getsynasset
+                    assert(type(Register) == "function" and type(writefile) == "function", "background.assets_unavailable")
+                    local Path = Library.AssetsFolder .. "/background-" .. HttpService:GenerateGUID(false) .. ".png"
+                    writefile(Path, Body)
+                    local Asset = Register(Path)
+                    assert(type(Asset) == "string" and Asset ~= "", "background.invalid_asset")
+                    local Loaded = false
+                    ContentProvider:PreloadAsync({ Asset }, function(_, Status)
+                        Loaded = Status == Enum.AssetFetchStatus.Success
+                    end)
+                    assert(Loaded, "background.png_load_failed")
+                    assert(not Library.Unloaded and Request == UrlRequest and Items.Wallpaper.Instance.Parent,
+                        "background.cancelled")
+                    -- Commit only after download, format validation and image decoding succeed.
+                    Items.Wallpaper.Instance.Image = Asset
+                    Library:SetControlFlag("UIBackgroundUrl", Url)
+                end
+                if Actions then Actions:Run("background.load", Load, 12)
+                else
+                    local Ok, Failure = pcall(Load)
+                    if not Ok then warn("[Nemesis] " .. tostring(Failure)) end
+                end
+            end)
+        end
+        local UrlInput = Library.Textbox(BackgroundHost, {
+            Name = "Image URL", Placeholder = "https://.../image.png", Finished = true,
+            Callback = LoadBackgroundUrl
+        })
+        LiftControl(UrlInput)
+        Library.Flags.UIBackgroundUrl = ""
+        Library.SetFlags.UIBackgroundUrl = function(Value)
+            if type(Value) ~= "string" or Value == "" then return end
+            UrlInput.Items.Input.Instance.Text = Value
+            LoadBackgroundUrl(Value)
+        end
+        local Visibility = Library.Slider(BackgroundHost, {
+            Name = "Image visibility", Min = 0, Max = 100, Decimals = 1, Default = 100,
+            Suffix = "%", Flag = "UIImageVisibility", Callback = function(Value)
+                SetRest(Items.Wallpaper.Instance, "ImageTransparency", 1 - Value / 100)
+            end
+        })
+        LiftControl(Visibility)
+        local Darkness = Library.Slider(BackgroundHost, {
+            Name = "Darkening", Min = 0, Max = 100, Decimals = 1, Default = 78,
+            Suffix = "%", Flag = "UIBackgroundDarkness", Callback = function(Value)
+                SetRest(Items.WallpaperTint.Instance, "BackgroundTransparency", 1 - Value / 100)
+            end
+        })
+        LiftControl(Darkness)
+        local Tint = Library.Colorpicker(BackgroundHost, {
+            Name = "Background tint", Default = Color3.new(0, 0, 0), Flag = "UIBackgroundTint",
+            Callback = function(Color) Items.WallpaperTint.Instance.BackgroundColor3 = Color end
+        })
+        LiftControl(Tint)
 
         local KeyState = {
             IsOpen = false,
@@ -5418,6 +5537,10 @@ local Library = { } do
                         self.Width = math.clamp(math.ceil(MeasureText(CurrentText, 13, 240, UiFont).X) + 18, 32, 256)
                     end
                     local Scale = Library:GetScreenScale()
+                    if self.WidthText ~= CurrentText or self.WidthScale ~= Scale or self.WidthFontSize ~= self.Label.Instance.TextSize then
+                        self.Width = math.clamp(math.ceil(MeasureText(CurrentText, self.Label.Instance.TextSize, 240, UiFont).X) + 16, 32, 256)
+                        self.WidthText, self.WidthScale, self.WidthFontSize = CurrentText, Scale, self.Label.Instance.TextSize
+                    end
                     local Bounds = Camera.ViewportSize / Scale
                     local Pos = (Anchor.AbsolutePosition + GuiService:GetGuiInset()) / Scale
                     local Width = math.min(self.Width, math.max(17, Bounds.X - 8))
@@ -6518,6 +6641,7 @@ local Library = { } do
         end
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), function()
             Section:RefreshDividers()
+            Section:Reflow()
         end)
 
         function Section:GetContentWidth()
@@ -6778,8 +6902,8 @@ local Library = { } do
 
         Toggle.StatusIcons = { }
         Toggle.SlotX = -58
-        local ToggleTextWidth = math.ceil(MeasureText(Toggle.Name, 14, 2000, UiFont).X)
         local function UpdateCompactWidth()
+            local ToggleTextWidth = math.ceil(MeasureText(Toggle.Name, Items.Label.Instance.TextSize, 2000, UiFont).X)
             if RowData and rawget(Section, "Reflow") then
                 -- Include the switch, every reserved attachment slot and a small text gap.
                 RowData.PreferredWidth = 15 + ToggleTextWidth + 8 - Toggle.SlotX
@@ -7248,6 +7372,7 @@ local Library = { } do
 
         if Params.StatusIcon ~= nil then Toggle:StatusIcon(Params.StatusIcon) end
         UpdateCompactWidth()
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), UpdateCompactWidth)
         Toggle.SetVisual(Toggle.Value, true)
         Library:SafeCall(Toggle.Callback, Toggle.Value)
 
@@ -7902,6 +8027,7 @@ local Library = { } do
             end
         end
         if Group.Caption then Group:Reflow() end
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), function() Group:Reflow() end)
         return setmetatable(Group, Library)
     end
 
@@ -7928,9 +8054,10 @@ local Library = { } do
             Stroke = "Border", StrokeTransparency = 0.5, Z = 6
         })
         Items.Description = DescriptionLabel(Items.Frame.Instance, Params.Description, 0, 24, Button.CaptionHeight, 6)
-        if Params.Icon then
+        do
+            local Icon = Params.Icon or (string.lower(Button.Name) == "unload" and "log-out" or "mouse-pointer-click")
             Items.Icon = MakeImage({
-                Parent = Items.Box.Instance, Icon = Params.Icon, Color = "AccentText",
+                Parent = Items.Box.Instance, Icon = Icon, Color = "AccentText",
                 Raw = typeof(Params.IconColor) == "Color3" and Params.IconColor or nil,
                 Pos = UDim2.fromOffset(2, 2), Size = UDim2.fromOffset(14, 14), Fit = true, Z = 7
             })
@@ -9966,9 +10093,10 @@ local Library = { } do
         end
 
         function Watermark:SetVisible(Bool)
+            Library.StatusBarVisible = Bool == true
             Items.Bar:FadeDescendants(Bool)
         end
-
+        if Library.StatusBarVisible ~= nil then Watermark:SetVisible(Library.StatusBarVisible) end
         return Watermark
     end
 
