@@ -99,11 +99,12 @@ local Library = { } do
         error("[Nemesis] Strict mode: gethui() or getgui() is required.")
     end
 
-    local function SafeHttpGet(Url)
+    local function SafeHttpGet(Url, Headers)
         if HttpRequest then
             local Ok, Response = pcall(HttpRequest, {
                 Url = Url,
-                Method = "GET"
+                Method = "GET",
+                Headers = Headers
             })
 
             if Ok and type(Response) == "table" and Response.StatusCode == 200 and type(Response.Body) == "string" then
@@ -2326,196 +2327,6 @@ local Library = { } do
         Library:StampResting(Object, Property, Value)
     end
 
-    -- Local glass technique: a camera-facing transparent Glass mask plus an
-    -- extremely near DOF band. No BlurEffect and no far-field world blur.
-    -- The nine strips approximate the root's rounded corners without seams
-    -- from separately translucent navigation/background filler frames.
-    Library.MenuGlass = {
-        Roots = setmetatable({}, { __mode = "k" }),
-        Surfaces = setmetatable({}, { __mode = "k" }),
-        Rigs = {}, Depth = 0.101, Binding = GenerateSafeName()
-    }
-
-    function Library.MenuGlass:Track(Object, Window, GlassAlpha, Original)
-        self.Surfaces[Object] = { Owner = Window, Glass = GlassAlpha, Solid = Original }
-        if Window.BlurEnabled then
-            Library:StampResting(Object, "BackgroundTransparency", GlassAlpha)
-            Object.BackgroundTransparency = GlassAlpha
-        end
-    end
-
-    function Library.MenuGlass:ApplyWindow(Window, Instant)
-        local Gradient = Window.Items and Window.Items.GlassGradient
-        if Gradient then Gradient.Instance.Enabled = Window.BlurEnabled end
-
-        for Object, Data in self.Surfaces do
-            if Data.Owner ~= Window or not Object.Parent then continue end
-            local Alpha = Window.BlurEnabled and Data.Glass or Data.Solid
-            Library:StampResting(Object, "BackgroundTransparency", Alpha)
-            if Data.Tween then Data.Tween:Cancel() Data.Tween = nil end
-            if Window.IsOpen then
-                if Instant then Object.BackgroundTransparency = Alpha
-                else Data.Tween = Library:Tween({ BackgroundTransparency = Alpha },
-                    TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), Object) end
-            end
-        end
-    end
-
-    function Library.MenuGlass:DropRig(Window)
-        local Rig = self.Rigs[Window]
-        if Rig then Rig.Model:Destroy() self.Rigs[Window] = nil end
-    end
-
-    function Library.MenuGlass:EnsureRig(Window)
-        local Rig = self.Rigs[Window]
-        if Rig then return Rig end
-        local Model = Instance.new("Model")
-        Model.Name = GenerateSafeName()
-        Rig = { Model = Model, Strips = {} }
-        self.Rigs[Window] = Rig -- retain partial construction for cleanup on failure
-        for Index = 1, 9 do
-            local Part = Instance.new("Part")
-            Part.Name = GenerateSafeName()
-            Part.Anchored, Part.CanCollide, Part.CanTouch, Part.CanQuery = true, false, false, false
-            Part.CastShadow = false
-            Part.Material = Enum.Material.Glass
-            Part.Color = Color3.new(1, 1, 1)
-            Part.Transparency, Part.Reflectance = 1, 0
-            Part.Size = Vector3.new(1, 1, 0.001)
-            local Mesh = Instance.new("BlockMesh")
-            Mesh.Parent = Part
-            -- A disabled highlight keeps fully transparent Glass in the render
-            -- path used by this renderer-dependent local-blur technique.
-            local Highlight = Instance.new("Highlight")
-            Highlight.Enabled = false
-            Highlight.FillTransparency, Highlight.OutlineTransparency = 1, 1
-            Highlight.Adornee = Part
-            Highlight.Parent = Part
-            Part.Parent = Model
-            Rig.Strips[Index] = { Part = Part, Mesh = Mesh }
-        end
-        Model.Parent = Workspace.CurrentCamera
-        return Rig
-    end
-
-    function Library.MenuGlass:PlaceStrip(Strip, Camera, X, Y, Width, Height)
-        local Depth = self.Depth
-        local Frame = Camera.CFrame
-        local Normal = Frame.LookVector
-        local Plane = Frame.Position + Normal * Depth
-        local function Project(PX, PY)
-            local Ray = Camera:ViewportPointToRay(PX, PY)
-            local T = (Plane - Ray.Origin):Dot(Normal) / Ray.Direction:Dot(Normal)
-            return Ray.Origin + Ray.Direction * T
-        end
-        local TopLeft = Project(X, Y)
-        local TopRight = Project(X + Width, Y)
-        local BottomLeft = Project(X, Y + Height)
-        local Center = Project(X + Width * 0.5, Y + Height * 0.5)
-        Strip.Mesh.Scale = Vector3.new((TopRight - TopLeft).Magnitude, (BottomLeft - TopLeft).Magnitude, 1)
-        Strip.Part.CFrame = CFrame.new(Center) * Frame.Rotation
-    end
-
-    function Library.MenuGlass:Render()
-        local Camera = Workspace.CurrentCamera
-        if not Camera then return end
-        if Camera ~= self.Camera then
-            self.Camera = Camera
-            self:Update()
-            return
-        end
-        local Inset = GuiService:GetGuiInset()
-        for Window, Rig in self.Rigs do
-            local Root = Window.Items and Window.Items.Main and Window.Items.Main.Instance
-            local Visible = not Library.Unloaded and Window.IsOpen and Window.BlurEnabled
-                and Root and Root.Parent and Root.Visible
-            if not Visible then
-                Rig.Model.Parent = nil
-                continue
-            end
-            if Rig.Model.Parent ~= Camera then Rig.Model.Parent = Camera end
-            local Pos, Size = Root.AbsolutePosition + Inset, Root.AbsoluteSize
-            local Radius = math.min(14 * Library:GetScreenScale(), Size.X * 0.5, Size.Y * 0.5)
-            self:PlaceStrip(Rig.Strips[1], Camera, Pos.X, Pos.Y + Radius, Size.X, Size.Y - 2 * Radius)
-            local Band = Radius / 4
-            for Index = 1, 4 do
-                -- Use the outer edge of each band, so no blur leaks past the
-                -- rounded root. The tint frame retains its native UICorner.
-                local Y = (Index - 1) * Band
-                local DX = Radius - math.sqrt(math.max(0, Radius * Radius - (Radius - Y) ^ 2))
-                self:PlaceStrip(Rig.Strips[Index + 1], Camera,
-                    Pos.X + DX, Pos.Y + Y, Size.X - 2 * DX, Band)
-                self:PlaceStrip(Rig.Strips[Index + 5], Camera,
-                    Pos.X + DX, Pos.Y + Size.Y - Y - Band, Size.X - 2 * DX, Band)
-            end
-        end
-    end
-
-    function Library.MenuGlass:Stop()
-        if self.Bound then Library:UnbindRenderStep(self.Binding) self.Bound = false end
-        if self.Effect then self.Effect.Enabled = false end
-        for Window in self.Rigs do self:DropRig(Window) end
-    end
-
-    function Library.MenuGlass:Update()
-        local Active = {}
-        if not Library.Unloaded then
-            for _, Window in Library.Windows do
-                if Window.IsOpen and Window.BlurEnabled then Active[Window] = true end
-            end
-        end
-        for Window in self.Rigs do if not Active[Window] then self:DropRig(Window) end end
-        if not next(Active) then self:Stop() return true end
-        local Camera = Workspace.CurrentCamera
-        if not Camera then self:Stop() return false, "glass.camera_unavailable" end
-        -- Never change or override a game's active depth-of-field setup.
-        for _, Parent in { game:GetService("Lighting"), Camera } do
-            for _, Effect in Parent:GetChildren() do
-                if Effect ~= self.Effect and Effect:IsA("DepthOfFieldEffect") and Effect.Enabled
-                    and (Effect.NearIntensity > 0 or Effect.FarIntensity > 0) then
-                    self:Stop()
-                    self.LastError = "glass.existing_depth_of_field"
-                    return false, self.LastError
-                end
-            end
-        end
-        local Ok, Failure = pcall(function()
-            if not self.Effect or not self.Effect.Parent then
-                self.Effect = Instance.new("DepthOfFieldEffect")
-                self.Effect.Name = GenerateSafeName()
-                self.Effect.FarIntensity = 0
-                self.Effect.NearIntensity = 1
-                self.Effect.FocusDistance = 0.103
-                self.Effect.InFocusRadius = 0.102
-                self.Effect.Parent = Camera
-            end
-            self.Effect.Parent = Camera
-            for Window in Active do self:EnsureRig(Window) end
-            self.Effect.Enabled = true
-            self.Camera = Camera
-            if not self.Bound then
-                self.Bound = Library:BindRenderStep(self.Binding, Enum.RenderPriority.Last.Value + 2, function()
-                    local Rendered, Error = pcall(function() self:Render() end)
-                    if not Rendered then self.LastError = tostring(Error) self:Stop() end
-                end)
-                assert(self.Bound, "glass.render_binding_failed")
-            end
-            self:Render()
-        end)
-        if not Ok then self:Stop() self.LastError = tostring(Failure) return false, self.LastError end
-        self.LastError = nil
-        return true
-    end
-
-    function Library.MenuGlass:Destroy()
-        self:Stop()
-        if self.Effect then self.Effect:Destroy() self.Effect = nil end
-        for _, Data in self.Surfaces do if Data.Tween then Data.Tween:Cancel() end end
-        table.clear(self.Roots)
-        table.clear(self.Surfaces)
-    end
-    Library:OnUnload(function() Library.MenuGlass:Destroy() end)
-
     local function MakeFrame(Params)
         local Frame = Library:Create("Frame", {
             Parent = Params.Parent,
@@ -2559,17 +2370,6 @@ local Library = { } do
             }):AddToTheme({ Color = Params.Stroke })
         end
 
-        if Params.GlassSurface then
-            local Root = Frame.Instance.Parent
-            while Root do
-                local Owner = Library.MenuGlass.Roots[Root]
-                if Owner then
-                    Library.MenuGlass:Track(Frame.Instance, Owner, Params.GlassSurface, Params.Alpha or 0)
-                    break
-                end
-                Root = Root.Parent
-            end
-        end
         return Frame
     end
 
@@ -4219,7 +4019,6 @@ local Library = { } do
             Name = Params.Name or "Nemesis",
             ShowKeybinds = true,
             ShowArrayList = true,
-            BlurEnabled = Params.Blur == true,
             Icon = Params.Icon or "layers",
             IsOpen = Params.Visible ~= false and not Session.UIBootRunning,
             Tabs = { },
@@ -4256,27 +4055,13 @@ local Library = { } do
         Items.Main = MakeFrame({
             Parent = Items.Root.Instance,
             Size = UDim2.fromOffset(W, H),
-            Color = "Background", GlassSurface = 1,
+            Color = "Background",
             Round = 14,
             OutlineFree = true,
             Clip = true,
             Z = 1
         })
 
-        Library.MenuGlass.Roots[Items.Main.Instance] = Window
-        Library.MenuGlass:Track(Items.Main.Instance, Window, 0.10, 0)
-        -- Let the actual scene colors pass through a subtle vertical variation
-        -- in the single tint layer. Text/icons/controls retain their own opacity.
-        Items.GlassGradient = Library:Create("UIGradient", {
-            Parent = Items.Main.Instance, Rotation = 90, Enabled = Window.BlurEnabled,
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0.025),
-                NumberSequenceKeypoint.new(0.18, 0.01),
-                NumberSequenceKeypoint.new(0.55, 0),
-                NumberSequenceKeypoint.new(0.86, 0.008),
-                NumberSequenceKeypoint.new(1, 0.015)
-            })
-        })
         -- The third visual pane spans the header and every content page.
         -- Keep both navigation columns outside this clipped wallpaper area.
         Items.WallpaperClip = MakeFrame({
@@ -4321,7 +4106,7 @@ local Library = { } do
         Items.Rail = MakeFrame({
             Parent = Items.Main.Instance,
             Size = UDim2.fromOffset(RailW, H),
-            Color = "Section", GlassSurface = 1,
+            Color = "Section",
             Round = 14,
             Z = 2
         })
@@ -4388,7 +4173,7 @@ local Library = { } do
             Parent = Items.Main.Instance,
             Pos = UDim2.fromOffset(RailW, 0),
             Size = UDim2.fromOffset(BodyW, TopH),
-            Color = "Section", Alpha = 0.86, GlassSurface = 0.86,
+            Color = "Section", Alpha = 0.86,
             Round = 14,
             Z = 2
         })
@@ -4396,14 +4181,14 @@ local Library = { } do
         MakeFrame({
             Parent = Items.TopBar.Instance,
             Size = UDim2.fromOffset(14, TopH),
-            Color = "Section", Alpha = 0.86, GlassSurface = 0.86,
+            Color = "Section", Alpha = 0.86,
             Z = 2
         })
         MakeFrame({
             Parent = Items.TopBar.Instance,
             Pos = UDim2.fromOffset(0, TopH - 14),
             Size = UDim2.fromOffset(BodyW, 14),
-            Color = "Section", Alpha = 0.86, GlassSurface = 0.86,
+            Color = "Section", Alpha = 0.86,
             Z = 2
         })
 
@@ -4919,7 +4704,7 @@ local Library = { } do
             KeyIcon:Tween({ ImageColor3 = Library.Theme.DimText })
         end)
 
-        local KeyPanelW, KeyPanelH = 280, 424
+        local KeyPanelW, KeyPanelH = 280, 396
         local KeyPanel = MakeFrame({
             Parent = Library.UnusedHolder.Instance,
             Size = UDim2.fromOffset(KeyPanelW, KeyPanelH),
@@ -4972,7 +4757,7 @@ local Library = { } do
             Window.ShowArrayList = Value
             Window:RefreshArrayList()
         end)
-        SettingsSwitch("Status bar", 148, function()
+        SettingsSwitch("Status bar", 120, function()
             return Library.StatusBarVisible == true
         end, function(Value)
             Library.StatusBarVisible = Value
@@ -4985,24 +4770,11 @@ local Library = { } do
             Library.Flags.UIStatusBar = Library.StatusBarVisible
             if Library.WatermarkBar then Library.WatermarkBar:FadeDescendants(Library.StatusBarVisible) end
         end
-        SettingsSwitch("Glass mode", 120, function() return Window.BlurEnabled end, function(Value)
-            local Ok, Failure = Window:SetBlur(Value)
-            if not Ok then
-                Library:Notification({
-                    Name = "Glass unavailable",
-                    Description = Failure == "glass.existing_depth_of_field"
-                        and "The game already uses depth of field. Solid style was restored."
-                        or "Could not create local glass. Solid style was restored.",
-                    Icon = "info", Duration = 5
-                })
-            end
-        end)
-
         -- Reuse the library slider and its virtual-pointer drag handling.
         local CursorSpeedSection = { Width = KeyPanelW }
         function CursorSpeedSection:AddRow(Height)
             return MakeFrame({ Parent = KeyPanel.Instance,
-                Pos = UDim2.fromOffset(0, 178), Size = UDim2.fromOffset(self.Width, Height), Z = 46 })
+                Pos = UDim2.fromOffset(0, 150), Size = UDim2.fromOffset(self.Width, Height), Z = 46 })
         end
         local CursorSpeedSlider
         local SyncingCursorSpeed = false
@@ -5032,7 +4804,7 @@ local Library = { } do
         table.insert(SettingsSwitches, function() Window:RefreshCursorSpeed() end)
         Window:RefreshCursorSpeed()
 
-        local BackgroundY = 228
+        local BackgroundY = 200
         local BackgroundHost = { Width = KeyPanelW }
         function BackgroundHost:AddRow(Height)
             local Row = MakeFrame({ Parent = KeyPanel.Instance, Pos = UDim2.fromOffset(0, BackgroundY),
@@ -5045,6 +4817,47 @@ local Library = { } do
                 if Child:IsA("GuiObject") then Child.ZIndex += 42 end
             end
         end
+        local function ResolveBackgroundUrl(Url)
+            local Host = string.lower(Url:match("^https?://([^/%?#]+)") or "")
+            if Host ~= "pinterest.com" and not Host:match("%.pinterest%.com$") then return Url end
+            local Pin = Url:match("^https?://[^/]+/pin/(%d+)/?[%?#]?")
+            assert(Pin, "background.pinterest_invalid_pin")
+            local Page = SafeHttpGet("https://www.pinterest.com/pin/" .. Pin .. "/", {
+                ["User-Agent"] = "Mozilla/5.0",
+                ["Accept"] = "text/html",
+                ["Accept-Language"] = "en-US,en;q=0.9"
+            })
+            assert(not Library.Unloaded, "library.unloaded")
+            assert(type(Page) == "string" and #Page > 0 and #Page <= 8 * 1024 * 1024,
+                "background.pinterest_page_unavailable")
+            local function ImageUrl(Value)
+                if type(Value) ~= "string" then return nil end
+                Value = Value:gsub("&amp;", "&"):gsub("&#38;", "&"):gsub("&#x26;", "&")
+                    :gsub("&quot;", '"'):gsub("&#39;", "'"):gsub("\\u002[fF]", "/")
+                    :gsub("\\u0026", "&"):gsub("\\/", "/")
+                if Value:sub(1, 2) == "//" then Value = "https:" .. Value end
+                local ImageHost = string.lower(Value:match("^https?://([^/%?#]+)") or "")
+                if #Value <= 2048 and not Value:find("%s")
+                    and (ImageHost == "pinimg.com" or ImageHost:match("%.pinimg%.com$")) then return Value end
+                return nil
+            end
+            local TwitterImage
+            for Attributes in Page:gmatch("<[mM][eE][tT][aA]%s+([^>]+)>") do
+                local Values = {}
+                for Name, _, Value in Attributes:gmatch("([%w_:%-]+)%s*=%s*([\"'])(.-)%2") do
+                    Values[string.lower(Name)] = Value
+                end
+                local Property = string.lower(Values.property or Values.name or "")
+                if Property == "og:image" or Property == "og:image:secure_url" then
+                    local Image = ImageUrl(Values.content)
+                    if Image then return Image end
+                elseif Property == "twitter:image" or Property == "twitter:image:src" then
+                    TwitterImage = ImageUrl(Values.content) or TwitterImage
+                end
+            end
+            assert(TwitterImage, "background.pinterest_image_not_found")
+            return TwitterImage
+        end
         local UrlRequest = 0
         local function LoadBackgroundUrl(Url)
             Url = tostring(Url):match("^%s*(.-)%s*$")
@@ -5055,23 +4868,58 @@ local Library = { } do
                 local Actions = Library.NativeActions
                 local function Load()
                     assert(Url:match("^https?://[^%s]+$") and #Url <= 2048, "background.invalid_url")
-                    local Body = SafeHttpGet(Url)
+                    local ImageUrl = ResolveBackgroundUrl(Url)
                     assert(not Library.Unloaded and Request == UrlRequest, "background.cancelled")
-                    assert(type(Body) == "string" and #Body >= 57 and #Body <= 16 * 1024 * 1024,
-                        "background.invalid_png")
-                    assert(Body:sub(1, 8) == "\137PNG\13\10\26\10"
-                        and Body:sub(9, 16) == "\0\0\0\13IHDR"
-                        and Body:sub(-8, -5) == "IEND", "background.invalid_png")
-                    local function Read32(Pos)
-                        local A, B, C, D = string.byte(Body, Pos, Pos + 3)
-                        return ((A * 256 + B) * 256 + C) * 256 + D
+                    local Body = SafeHttpGet(ImageUrl, {
+                        ["User-Agent"] = "Mozilla/5.0",
+                        ["Accept"] = "image/jpeg,image/png,*/*;q=0.5"
+                    })
+                    assert(not Library.Unloaded and Request == UrlRequest, "background.cancelled")
+                    assert(type(Body) == "string", "background.image_download_failed")
+                    assert(type(Body) == "string" and #Body >= 24 and #Body <= 16 * 1024 * 1024,
+                        "background.invalid_image")
+                    local function Read16(Pos)
+                        assert(Pos > 0 and Pos + 1 <= #Body, "background.truncated_image")
+                        return string.byte(Body, Pos) * 256 + string.byte(Body, Pos + 1)
                     end
-                    local Width, Height = Read32(17), Read32(21)
+                    local function Read32(Pos)
+                        return Read16(Pos) * 65536 + Read16(Pos + 2)
+                    end
+                    local Extension, Width, Height
+                    if Body:sub(1, 8) == "\137PNG\13\10\26\10" then
+                        assert(#Body >= 57 and Body:sub(9, 16) == "\0\0\0\13IHDR"
+                            and Body:sub(-8, -5) == "IEND", "background.invalid_png")
+                        Extension, Width, Height = ".png", Read32(17), Read32(21)
+                    elseif Body:sub(1, 3) == "\255\216\255" then
+                        Extension = ".jpg"
+                        local Pos = 3
+                        while Pos <= #Body do
+                            assert(string.byte(Body, Pos) == 255, "background.invalid_jpeg")
+                            repeat Pos += 1 until Pos > #Body or string.byte(Body, Pos) ~= 255
+                            assert(Pos <= #Body, "background.truncated_image")
+                            local Marker = string.byte(Body, Pos)
+                            Pos += 1
+                            if Marker == 218 or Marker == 217 then break end
+                            -- Standalone markers have no length; all other headers are length-prefixed.
+                            if Marker == 1 or (Marker >= 208 and Marker <= 216) then continue end
+                            local Length = Read16(Pos)
+                            assert(Length >= 2 and Pos + Length - 1 <= #Body, "background.truncated_image")
+                            if Marker >= 192 and Marker <= 207 and Marker ~= 196 and Marker ~= 200 and Marker ~= 204 then
+                                assert(Length >= 8, "background.invalid_jpeg")
+                                Height, Width = Read16(Pos + 3), Read16(Pos + 5)
+                                break
+                            end
+                            Pos += Length
+                        end
+                        assert(Width and Height, "background.invalid_jpeg")
+                    else
+                        error("background.unsupported_format: use PNG or JPG/JPEG", 0)
+                    end
                     assert(Width > 0 and Height > 0 and Width <= 8192 and Height <= 8192
-                        and Width * Height <= 16777216, "background.png_too_large")
+                        and Width * Height <= 16777216, "background.image_too_large")
                     local Register = getcustomasset or getsynasset
                     assert(type(Register) == "function" and type(writefile) == "function", "background.assets_unavailable")
-                    local Path = Library.AssetsFolder .. "/background-" .. HttpService:GenerateGUID(false) .. ".png"
+                    local Path = Library.AssetsFolder .. "/background-" .. HttpService:GenerateGUID(false) .. Extension
                     writefile(Path, Body)
                     local Asset = Register(Path)
                     assert(type(Asset) == "string" and Asset ~= "", "background.invalid_asset")
@@ -5079,14 +4927,18 @@ local Library = { } do
                     ContentProvider:PreloadAsync({ Asset }, function(_, Status)
                         Loaded = Status == Enum.AssetFetchStatus.Success
                     end)
-                    assert(Loaded, "background.png_load_failed")
+                    assert(Loaded, "background.image_load_failed")
                     assert(not Library.Unloaded and Request == UrlRequest and Items.Wallpaper.Instance.Parent,
                         "background.cancelled")
                     -- Commit only after download, format validation and image decoding succeed.
                     Items.Wallpaper.Instance.Image = Asset
                     Library:SetControlFlag("UIBackgroundUrl", Url)
                 end
-                if Actions then Actions:Run("background.load", Load, 12)
+                if Actions then
+                    local Ok, Failure = Actions:Run("background.load", Load, 12)
+                    if not Ok then
+                        Actions:Fail(tostring(Failure):match("background%.[%w_]+") or "background.load_failed", 12)
+                    end
                 else
                     local Ok, Failure = pcall(Load)
                     if not Ok then warn("[Nemesis] " .. tostring(Failure)) end
@@ -5094,7 +4946,7 @@ local Library = { } do
             end)
         end
         local UrlInput = Library.Textbox(BackgroundHost, {
-            Name = "Image URL", Placeholder = "https://.../image.png", Finished = true,
+            Name = "Image URL", Placeholder = "PNG / JPG / Pinterest URL", Finished = true,
             Callback = LoadBackgroundUrl
         })
         LiftControl(UrlInput)
@@ -5277,14 +5129,6 @@ local Library = { } do
         for _, Refresh in SettingsSwitches do Refresh() end
 
         Window.Items = Items
-        function Window:SetBlur(Value, Instant)
-            self.BlurEnabled = Value == true
-            local Ok, Failure = Library.MenuGlass:Update()
-            if not Ok then self.BlurEnabled = false end
-            self.BlurError = Failure
-            Library.MenuGlass:ApplyWindow(self, Instant)
-            return Ok, Failure
-        end
         Items.Username:ChangeItemTheme({ TextColor3 = function()
             Library.RefreshNavigationTitle(Window)
             return Library.Theme.Text
@@ -5297,7 +5141,6 @@ local Library = { } do
 
         table.insert(Library.Windows, Window)
         Library:UpdateInputCapture()
-        Window:SetBlur(Window.BlurEnabled, true)
 
         function Window:Center()
             local CScale = Library:GetScreenScale()
@@ -5359,7 +5202,6 @@ local Library = { } do
             Window.IsOpen = Bool
             if Bool then Library:CompleteBootstrap() end
             Library:UpdateInputCapture()
-            if not Library.MenuGlass:Update() then Window:SetBlur(false, true) end
 
             if not Bool then
                 Library:CloseAllPopups()
@@ -5532,28 +5374,30 @@ local Library = { } do
                         self.Panel.Instance.Visible = false
                         return
                     end
-                    if self.Label.Instance.Text ~= CurrentText then
-                        self.Label.Instance.Text = CurrentText
-                        self.Width = math.clamp(math.ceil(MeasureText(CurrentText, 13, 240, UiFont).X) + 18, 32, 256)
-                    end
                     local Scale = Library:GetScreenScale()
-                    if self.WidthText ~= CurrentText or self.WidthScale ~= Scale or self.WidthFontSize ~= self.Label.Instance.TextSize then
-                        self.Width = math.clamp(math.ceil(MeasureText(CurrentText, self.Label.Instance.TextSize, 240, UiFont).X) + 16, 32, 256)
-                        self.WidthText, self.WidthScale, self.WidthFontSize = CurrentText, Scale, self.Label.Instance.TextSize
-                    end
-                    local Bounds = Camera.ViewportSize / Scale
-                    local Pos = (Anchor.AbsolutePosition + GuiService:GetGuiInset()) / Scale
-                    local Width = math.min(self.Width, math.max(17, Bounds.X - 8))
-                    local Panel = self.Panel.Instance
                     local TextSize = self.Label.Instance.TextSize
-                    if self.LayoutText ~= CurrentText or self.LayoutWidth ~= Width or self.LayoutTextSize ~= TextSize then
-                        local Bounds = MeasureText(CurrentText, TextSize, math.max(1, Width - 16), UiFont)
-                        self.TextHeight = math.ceil(Bounds.Y) + 2
-                        self.LayoutText, self.LayoutWidth, self.LayoutTextSize = CurrentText, Width, TextSize
+                    local Bounds = Camera.ViewportSize / Scale
+                    local MaxWidth = math.min(256, math.max(17, Bounds.X - 8))
+                    local Layout = self.Layout
+                    if not Layout or Layout.Text ~= CurrentText or Layout.Scale ~= Scale
+                        or Layout.TextSize ~= TextSize or Layout.MaxWidth ~= MaxWidth then
+                        local Measured = MeasureText(CurrentText, TextSize, math.max(1, MaxWidth - 16), UiFont)
+                        -- Measuring a font can yield. Discard results from an old hover or scale.
+                        if self.Anchor ~= Anchor or self.ReadText() ~= CurrentText
+                            or Library:GetScreenScale() ~= Scale or self.Label.Instance.TextSize ~= TextSize then return end
+                        Layout = {
+                            Text = CurrentText, Scale = Scale, TextSize = TextSize, MaxWidth = MaxWidth,
+                            Width = math.min(MaxWidth, math.max(32, math.ceil(Measured.X) + 18)),
+                            TextHeight = math.ceil(Measured.Y) + 2
+                        }
+                        self.Layout = Layout
                     end
-                    self.Label.Instance.Size = UDim2.fromOffset(Width - 16, self.TextHeight)
-                    local Height = self.TextHeight + 8
+                    self.Label.Instance.Text = CurrentText
+                    self.Label.Instance.Size = UDim2.fromOffset(Layout.Width - 16, Layout.TextHeight)
+                    local Width, Height = Layout.Width, Layout.TextHeight + 8
+                    local Panel = self.Panel.Instance
                     Panel.Size = UDim2.fromOffset(Width, Height)
+                    local Pos = (Anchor.AbsolutePosition + GuiService:GetGuiInset()) / Scale
                     local Y = Pos.Y - Height - 5
                     if Y < 4 then Y = Pos.Y + Anchor.AbsoluteSize.Y / Scale + 5 end
                     Panel.Position = UDim2.fromOffset(math.clamp(Pos.X, 4, math.max(4, Bounds.X - Width - 4)),
@@ -5563,7 +5407,7 @@ local Library = { } do
                 self.Label.Instance.TextYAlignment = Enum.TextYAlignment.Top
             end
             self.Label.Instance.Text = CurrentText
-            self.Width = math.clamp(math.ceil(MeasureText(CurrentText, 13, 240, UiFont).X) + 18, 32, 256)
+            self.Layout = nil
         end, function()
             if self.Anchor == Hit.Instance then
                 self.Anchor = nil
@@ -6012,12 +5856,6 @@ local Library = { } do
                     Items.Icon.Instance.Visible = self.Visible and self.Kind ~= false
                     return self
                 end
-                local function StatusHint()
-                    local Preset = StatusPresets[Badge.Kind]
-                    return Preset and Preset.Tooltip
-                end
-                CardHint:Bind(Items.Icon, StatusHint, function() Tab:Select() end, 7)
-                CardHint:Bind(Items.DockIcon, StatusHint, function() Tab:Select() end, 7)
                 self.StatusBadge = Badge
             end
             return self.StatusBadge:Set(Config)
@@ -6220,9 +6058,6 @@ local Library = { } do
         })
 
         FitControlIcon(Items.Icon, Items.Pill.Instance, 10, 15, true)
-        if StatusPreset then
-            CardHint:Bind(Items.Icon, StatusPreset.Tooltip, function() SubTab:Select() end, 26)
-        end
 
         Items.Label = MakeText({
             Parent = Items.Pill.Instance,
@@ -6561,7 +6396,7 @@ local Library = { } do
         })
         Items.Surface = MakeFrame({
             Parent = Items.Holder.Instance, Size = UDim2.fromScale(1, 1),
-            Color = "Section", Alpha = 0.05, GlassSurface = 0.08,
+            Color = "Section", Alpha = 0.05,
             Round = 6, OutlineFree = true, Z = 3
         })
         local function RefreshCardSurface()
@@ -10309,7 +10144,7 @@ local Library = { } do
         for Index, Window in self.Windows do
             local Position = Window.Items.Root.Instance.Position
             UI.Windows[tostring(Index)] = {
-                Name = Window.Name, ShowKeybinds = Window.ShowKeybinds, ShowArrayList = Window.ShowArrayList, BlurEnabled = Window.BlurEnabled,
+                Name = Window.Name, ShowKeybinds = Window.ShowKeybinds, ShowArrayList = Window.ShowArrayList,
                 XScale = Position.X.Scale, X = Position.X.Offset,
                 YScale = Position.Y.Scale, Y = Position.Y.Offset,
                 Tab = Window.Current and Window.Current.Name or nil,
@@ -10412,7 +10247,7 @@ local Library = { } do
             local Sub = Tab and Tab.Current
             local Page = Sub and Sub.CurrentPage
             if Saved.Name ~= Window.Name or Saved.ShowKeybinds ~= Window.ShowKeybinds
-                or Saved.ShowArrayList ~= Window.ShowArrayList or (Saved.BlurEnabled == true) ~= Window.BlurEnabled or Saved.X ~= Pos.X.Offset
+                or Saved.ShowArrayList ~= Window.ShowArrayList or Saved.X ~= Pos.X.Offset
                 or Saved.Y ~= Pos.Y.Offset or Saved.XScale ~= Pos.X.Scale or Saved.YScale ~= Pos.Y.Scale
                 or Saved.Tab ~= (Tab and Tab.Name) or Saved.SubTab ~= (Sub and Sub.Name)
                 or Saved.PageTab ~= (Page and Page.Name) then return false end
@@ -10468,7 +10303,6 @@ local Library = { } do
                     if type(Saved) == "table" and Saved.Name == Window.Name then
                         if type(Saved.ShowKeybinds) == "boolean" then Window.ShowKeybinds = Saved.ShowKeybinds end
                         if type(Saved.ShowArrayList) == "boolean" then Window.ShowArrayList = Saved.ShowArrayList end
-                        Window:SetBlur(Saved.BlurEnabled == true, true)
                         if type(Saved.X) == "number" and type(Saved.Y) == "number"
                             and type(Saved.XScale) == "number" and type(Saved.YScale) == "number" then
                             Window.Items.Root.Instance.Position = UDim2.new(Saved.XScale, Saved.X, Saved.YScale, Saved.Y)
