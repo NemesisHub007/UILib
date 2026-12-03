@@ -575,39 +575,46 @@ local Library = { } do
         return setmetatable(Data, Library)
     end
 
-    Library.PreloadAll = function(Self)
-        local Roots = {
-            Library.Holder,
-            Library.PopupHolder,
-            Library.UnusedHolder
-        }
-
-        local AssetIds = { }
-
+    -- Startup waits for these same assets before showing the menu. Later images
+    -- use background loading, and changed image sources can be loaded again.
+    Library.PreloadAll = function(Self, WaitForAssets, AvatarsOnly)
+        local Roots = { Library.Holder, Library.PopupHolder, Library.UnusedHolder }
+        local AssetIds, Seen, Images = {}, {}, {}
         for _, Root in Roots do
             if not Root or not Root.Instance then continue end
-
             for _, Child in Root.Instance:GetDescendants() do
-                if Library.Preloaded[Child] then continue end
                 if not Child:IsA("ImageLabel") and not Child:IsA("ImageButton") then continue end
-
                 local Image = Child.Image
-                if type(Image) ~= "string" or Image == "" or Image == "rbxassetid://0" then
-                    continue
+                if type(Image) ~= "string" or Image == "" or Image == "rbxassetid://0" then continue end
+                local IsAvatar = string.find(Image, "rbxthumb://type=AvatarHeadShot", 1, true) == 1
+                if AvatarsOnly ~= nil and IsAvatar ~= AvatarsOnly then continue end
+                if Library.Preloaded[Child] == Image then continue end
+                Images[Child] = Image
+                if not Seen[Image] then
+                    Seen[Image] = true
+                    table.insert(AssetIds, Image)
                 end
-
-                Library.Preloaded[Child] = true
-                table.insert(AssetIds, Image)
             end
         end
-
-        if #AssetIds == 0 then return end
-
-        Library:Thread(function()
-            pcall(function()
-                ContentProvider:PreloadAsync(AssetIds)
+        if #AssetIds == 0 then return 0 end
+        local function Load()
+            local Failed = {}
+            ContentProvider:PreloadAsync(AssetIds, function(Asset, Status)
+                if Status ~= Enum.AssetFetchStatus.Success then table.insert(Failed, tostring(Asset)) end
             end)
+            assert(not Library.Unloaded, "library.unloaded")
+            assert(#Failed == 0, "ui.assets_failed: " .. table.concat(Failed, ", "))
+            for Child, Image in Images do
+                if Child.Parent and Child.Image == Image then Library.Preloaded[Child] = Image end
+            end
+            return #AssetIds
+        end
+        if WaitForAssets then return Load() end
+        Library:Thread(function()
+            local Ok = pcall(Load)
+            if not Ok and not Library.Unloaded then warn("[Nemesis] background image preload failed") end
         end)
+        return #AssetIds
     end
 
     local function OwnedCallback(Callback)
@@ -5415,9 +5422,14 @@ local Library = { } do
                     local Pos = (Anchor.AbsolutePosition + GuiService:GetGuiInset()) / Scale
                     local Width = math.min(self.Width, math.max(17, Bounds.X - 8))
                     local Panel = self.Panel.Instance
-                    -- Automatic height respects the actual font, wrapping and current scale.
-                    self.Label.Instance.Size = UDim2.fromOffset(Width - 16, 0)
-                    local Height = math.ceil(self.Label.Instance.AbsoluteSize.Y / Scale) + 8
+                    local TextSize = self.Label.Instance.TextSize
+                    if self.LayoutText ~= CurrentText or self.LayoutWidth ~= Width or self.LayoutTextSize ~= TextSize then
+                        local Bounds = MeasureText(CurrentText, TextSize, math.max(1, Width - 16), UiFont)
+                        self.TextHeight = math.ceil(Bounds.Y) + 2
+                        self.LayoutText, self.LayoutWidth, self.LayoutTextSize = CurrentText, Width, TextSize
+                    end
+                    self.Label.Instance.Size = UDim2.fromOffset(Width - 16, self.TextHeight)
+                    local Height = self.TextHeight + 8
                     Panel.Size = UDim2.fromOffset(Width, Height)
                     local Y = Pos.Y - Height - 5
                     if Y < 4 then Y = Pos.Y + Anchor.AbsoluteSize.Y / Scale + 5 end
@@ -5425,7 +5437,7 @@ local Library = { } do
                         math.clamp(Y, 4, math.max(4, Bounds.Y - Height - 4)))
                     Panel.Visible = true
                 end)
-                self.Label.Instance.AutomaticSize = Enum.AutomaticSize.Y
+                self.Label.Instance.TextYAlignment = Enum.TextYAlignment.Top
             end
             self.Label.Instance.Text = CurrentText
             self.Width = math.clamp(math.ceil(MeasureText(CurrentText, 13, 240, UiFont).X) + 18, 32, 256)
@@ -5441,9 +5453,9 @@ local Library = { } do
     Library.StatusIconVersion = 1
     local StatusPresets = {
         Shield = { Icon = "shield", Color = Color3.fromRGB(140, 240, 185),
-            Tooltip = "Safe: модуль предназначен для снижения вероятности обнаружения. Защита не гарантируется." },
+            Tooltip = "Safe: снижает вероятность обнаружения" },
         Warning = { Icon = "triangle-alert", Color = Color3.fromRGB(255, 197, 92),
-            Tooltip = "Warning: функция может обнаруживаться сервером." }
+            Tooltip = "Warning: может задетектить" }
     }
 
     local function ValidateStatus(Value)
@@ -6237,7 +6249,7 @@ local Library = { } do
                 Items.PageIcon:ChangeItemTheme({ ImageColor3 = Color })
                 Items.PageIcon:Tween({ ImageColor3 = Library.Theme[Color] })
             end
-            SetRest(Items.PageButton.Instance, "BackgroundTransparency", Active and 0.1 or 1)
+            SetRest(Items.PageButton.Instance, "BackgroundTransparency", Active and 0.65 or 1)
         end
         Items.PageHit:Connect("Activated", function()
             RootSub.CurrentPage = SubTab
@@ -10475,6 +10487,7 @@ local Library = { } do
         end
 
         if not Library.PreloadDirty then return end
+        if Library.Bootstrapping or (Library.BootSession and not Library.BootSession.Completed) then return end
 
         Library.PreloadClock += Delta or 0
 
@@ -11382,6 +11395,15 @@ local Library = { } do
         Library.Silent = WasSilent
         if not Built then return Fail("ui.commit", Result) end
         Session.UIResult = Result
+        local IconsReady, IconsError = Step("icons.preload", function()
+            return Library:PreloadAll(true, false)
+        end)
+        if not IconsReady then Actions:Warn("icons.preload: images unavailable", Duration) end
+        local AvatarReady, AvatarError = Step("avatar.preload", function()
+            return Library:PreloadAll(true, true)
+        end)
+        if not AvatarReady then Actions:Warn("avatar.preload: image unavailable", Duration) end
+        Session.IconsReady, Session.AvatarReady = IconsReady, AvatarReady
         local Configured, Config = Step("cfg.load", function()
             assert(#Library.Windows >= FirstWindow, "ui.no_window")
             local Status = Library:CommitConfig()
