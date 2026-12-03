@@ -3969,6 +3969,16 @@ local Library = { } do
             assert(IsPng(Body), "wallpaper.invalid_download")
             writefile(Path, Body)
         end
+        if type(readfile) == "function" then
+            local HeaderOk, Header = pcall(readfile, Path)
+            if HeaderOk and IsPng(Header) and #Header >= 24 then
+                local function Read32(Pos)
+                    local A, B, C, D = string.byte(Header, Pos, Pos + 3)
+                    return ((A * 256 + B) * 256 + C) * 256 + D
+                end
+                self.WallpaperDimensions = Vector2.new(Read32(17), Read32(21))
+            end
+        end
         local Asset = RegisterAsset(Path)
         assert(type(Asset) == "string" and #Asset > 0, "wallpaper.invalid_asset")
         local Loaded = false
@@ -3985,6 +3995,127 @@ local Library = { } do
         end
         return Asset
     end
+    -- Image-only effects. Bounded sample pools are reused across slider changes.
+    local function MakeWallpaperRenderer(Items, BaseWidth, BaseHeight)
+        local Renderer = {
+            State = { X = 0, Y = 0, Zoom = 100, Width = 100, Height = 100,
+                Rotation = 0, Blur = 0, Pixel = 0, Opacity = 100 },
+            SourceSize = Library.WallpaperDimensions or Vector2.new(BaseWidth, BaseHeight),
+            Pool = {}, Pending = false
+        }
+        local Host = MakeFrame({ Parent = Items.WallpaperClip.Instance,
+            Anchor = Vector2.new(0.5, 0.5), Pos = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromScale(1, 1), Z = 1 })
+        Items.Wallpaper.Instance.Parent = Host.Instance
+        Renderer.Pool[1] = Items.Wallpaper
+        function Renderer:Queue()
+            if self.Pending or Library.Unloaded then return end
+            self.Pending = true
+            Library:Defer(function()
+                self.Pending = false
+                if Library.Unloaded or not Host.Instance.Parent then return end
+                self:Render()
+            end)
+        end
+        function Renderer:Set(Key, Value)
+            local Ranges = {
+                X = { -100, 100 }, Y = { -100, 100 }, Zoom = { 10, 300 },
+                Width = { 10, 300 }, Height = { 10, 300 }, Rotation = { -180, 180 },
+                Blur = { 0, 24 }, Pixel = { 0, 80 }, Opacity = { 0, 100 }
+            }
+            local Range = Ranges[Key]
+            if not Range or type(Value) ~= "number" or Value ~= Value then return end
+            Value = math.clamp(Value, Range[1], Range[2])
+            self.State[Key] = Value
+            self:Queue()
+        end
+        function Renderer:SetSource(Asset, Width, Height)
+            self.Asset = Asset
+            self.SourceSize = Vector2.new(Width, Height)
+            self:Queue()
+        end
+        function Renderer:Render()
+            local State = self.State
+            local Width = BaseWidth * State.Zoom * State.Width / 10000
+            local Height = BaseHeight * State.Zoom * State.Height / 10000
+            Host.Instance.Size = UDim2.fromOffset(Width, Height)
+            Host.Instance.Position = UDim2.fromScale(0.5 + State.X / 100, 0.5 + State.Y / 100)
+            Host.Instance.Rotation = State.Rotation
+            local Source = self.SourceSize
+            local Fit = math.max(BaseWidth / Source.X, BaseHeight / Source.Y)
+            local CropW, CropH = math.max(1, BaseWidth / Fit), math.max(1, BaseHeight / Fit)
+            local CropX, CropY = (Source.X - CropW) / 2, (Source.Y - CropH) / 2
+            local Pixelated = State.Pixel > 0
+            local Columns, Rows = 1, 1
+            if Pixelated then
+                local Limit = State.Blur > 0 and 16 or 24
+                local Cell = math.max(State.Pixel, Width / Limit, Height / Limit)
+                Columns, Rows = math.max(1, math.ceil(Width / Cell)), math.max(1, math.ceil(Height / Cell))
+            end
+            local Samples = { { X = 0, Y = 0, Weight = 1 } }
+            local Weight = 1
+            if State.Blur > 0 then
+                local Radius = Pixelated and 1 or 2
+                for Y = -Radius, Radius do
+                    for X = -Radius, Radius do
+                        if X == 0 and Y == 0 then continue end
+                        local SampleWeight = math.exp(-(X * X + Y * Y) / 2)
+                        table.insert(Samples, { X = X * State.Blur / Radius,
+                            Y = Y * State.Blur / Radius, Weight = SampleWeight })
+                        Weight += SampleWeight
+                    end
+                end
+            end
+            local Index = 0
+            local Opacity = State.Opacity / 100
+            local Asset = self.Asset or Items.Wallpaper.Instance.Image
+            for Row = 0, Rows - 1 do
+                for Column = 0, Columns - 1 do
+                    local Remaining = Weight
+                    for _, Sample in Samples do
+                        Index += 1
+                        local Image = self.Pool[Index]
+                        if not Image then
+                            Image = Library:Create("ImageLabel", {
+                                Parent = Host.Instance, BackgroundTransparency = 1, BorderSizePixel = 0,
+                                ImageColor3 = Color3.new(1, 1, 1), Active = false, ZIndex = 1
+                            })
+                            self.Pool[Index] = Image
+                        end
+                        local Object = Image.Instance
+                        Object.Visible = true
+                        Object.Image = Asset
+                        Object.ScaleType = Enum.ScaleType.Stretch
+                        Object.ResampleMode = Pixelated and Enum.ResamplerMode.Pixelated or Enum.ResamplerMode.Default
+                        Object.AnchorPoint = Vector2.new(0, 0)
+                        if Pixelated then
+                            Object.Position = UDim2.fromScale(Column / Columns, Row / Rows)
+                            Object.Size = UDim2.new(1 / Columns, 0.5, 1 / Rows, 0.5)
+                            local X = CropX + (Column + 0.5) / Columns * CropW + Sample.X * CropW / Width
+                            local Y = CropY + (Row + 0.5) / Rows * CropH + Sample.Y * CropH / Height
+                            Object.ImageRectOffset = Vector2.new(
+                                math.clamp(math.floor(X), 0, math.max(0, Source.X - 1)),
+                                math.clamp(math.floor(Y), 0, math.max(0, Source.Y - 1)))
+                            Object.ImageRectSize = Vector2.new(1, 1)
+                        else
+                            Object.Position = UDim2.fromOffset(Sample.X, Sample.Y)
+                            Object.Size = UDim2.fromScale(1, 1)
+                            Object.ImageRectOffset = Vector2.new(math.floor(CropX), math.floor(CropY))
+                            Object.ImageRectSize = Vector2.new(math.max(1, math.floor(CropW)), math.max(1, math.floor(CropH)))
+                        end
+                        Remaining -= Sample.Weight
+                        -- Front-to-back alpha gives the requested total opacity and normalized kernel weights.
+                        local Alpha = Opacity * Sample.Weight / math.max(0.000001, Weight - Opacity * Remaining)
+                        SetRest(Object, "ImageTransparency", 1 - math.clamp(Alpha, 0, 1))
+                    end
+                end
+            end
+            for Extra = Index + 1, #self.Pool do self.Pool[Extra].Instance.Visible = false end
+        end
+        return Renderer
+    end
+
+
     Library.Window = function(Self, Params)
         Params = Params or { }
         local Session, Reason = Library:Bootstrap()
@@ -4076,17 +4207,16 @@ local Library = { } do
             ImageColor3 = Color3.new(1, 1, 1),
             ScaleType = Enum.ScaleType.Crop, Active = false, ZIndex = 1
         })
+        local WallpaperRenderer = MakeWallpaperRenderer(Items, BodyW, H)
         Items.WallpaperTint = MakeFrame({
             Parent = Items.WallpaperClip.Instance, Size = UDim2.fromScale(1, 1),
-            Raw = Color3.new(0, 0, 0), Alpha = 0.22, Round = 14, OutlineFree = true, Z = 1
+            Raw = Color3.new(0, 0, 0), Alpha = 0.22, Round = 14, OutlineFree = true, Z = 2
         })
-        -- UICorner on the outer frame does not round its image descendants.
-        Corner(Items.Wallpaper.Instance, 14)
         -- Two crossed gradients make a soft vignette without extra assets.
         for _, Rotation in { 0, 90 } do
             local Shade = MakeFrame({
                 Parent = Items.WallpaperClip.Instance, Size = UDim2.fromScale(1, 1),
-                Raw = Color3.new(0, 0, 0), Round = 14, OutlineFree = true, Z = 1
+                Raw = Color3.new(0, 0, 0), Round = 14, OutlineFree = true, Z = 2
             })
             Library:Create("UIGradient", {
                 Parent = Shade.Instance, Rotation = Rotation,
@@ -4103,6 +4233,7 @@ local Library = { } do
             })
         end
         Items.Wallpaper.Instance.Image = assert(Session.WallpaperAsset, "wallpaper.not_ready")
+        WallpaperRenderer:Queue()
         Items.Rail = MakeFrame({
             Parent = Items.Main.Instance,
             Size = UDim2.fromOffset(RailW, H),
@@ -4704,7 +4835,7 @@ local Library = { } do
             KeyIcon:Tween({ ImageColor3 = Library.Theme.DimText })
         end)
 
-        local KeyPanelW, KeyPanelH = 280, 396
+        local KeyPanelW, KeyPanelH = 280, 440
         local KeyPanel = MakeFrame({
             Parent = Library.UnusedHolder.Instance,
             Size = UDim2.fromOffset(KeyPanelW, KeyPanelH),
@@ -4718,17 +4849,26 @@ local Library = { } do
             Pos = UDim2.fromOffset(29, 5), Size = UDim2.fromOffset(120, 20), Z = 47 })
         MakeFrame({ Parent = KeyPanel.Instance, Pos = UDim2.fromOffset(9, 28),
             Size = UDim2.fromOffset(KeyPanelW - 18, 1), Color = "Line", Alpha = 0.5, Z = 47 })
-        MakeText({ Parent = KeyPanel.Instance, Text = "Bind", TextSize = 13,
+        local KeyScroll = Library:Create("ScrollingFrame", {
+            Parent = KeyPanel.Instance, Position = UDim2.fromOffset(0, 32),
+            Size = UDim2.new(1, 0, 1, -40), BackgroundTransparency = 1,
+            BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = Library.Theme.DimIcon,
+            ScrollingDirection = Enum.ScrollingDirection.Y, CanvasSize = UDim2.fromOffset(0, 0),
+            Active = true, ZIndex = 47, ClipsDescendants = true
+        }):AddToTheme({ ScrollBarImageColor3 = "DimIcon" })
+        local KeyBody = MakeFrame({ Parent = KeyScroll.Instance, Pos = UDim2.fromOffset(0, -32),
+            Size = UDim2.fromOffset(KeyPanelW - 6, 820), Z = 47 })
+        MakeText({ Parent = KeyBody.Instance, Text = "Bind", TextSize = 13,
             Pos = UDim2.fromOffset(11, 35), Size = UDim2.fromOffset(100, 20), Color = "DimText", Z = 47 })
         local KeyBox, KeyText, KeyBoxHit = MakeKeyButton({
-            Parent = KeyPanel.Instance, Pos = UDim2.fromOffset(KeyPanelW - 51, 35),
+            Parent = KeyBody.Instance, Pos = UDim2.fromOffset(KeyPanelW - 51, 35),
             Key = Library.MenuKeybind, Z = 47
         })
         local SettingsSwitches = {}
         local function SettingsSwitch(Name, Y, Get, Set)
-            MakeText({ Parent = KeyPanel.Instance, Text = Name, TextSize = 13,
+            MakeText({ Parent = KeyBody.Instance, Text = Name, TextSize = 13,
                 Pos = UDim2.fromOffset(11, Y), Size = UDim2.fromOffset(110, 22), Color = "DimText", Z = 47 })
-            local Track = MakeFrame({ Parent = KeyPanel.Instance,
+            local Track = MakeFrame({ Parent = KeyBody.Instance,
                 Pos = UDim2.fromOffset(KeyPanelW - 37, Y + 4), Size = UDim2.fromOffset(26, 14),
                 Color = "Element", Round = 7, Z = 47 })
             local Dot = MakeFrame({ Parent = Track.Instance, Pos = UDim2.fromOffset(2, 2),
@@ -4741,7 +4881,7 @@ local Library = { } do
                 Track:Tween({ BackgroundColor3 = Library.Theme[TrackKey] })
                 Dot:Tween({ BackgroundColor3 = Library.Theme[DotKey], Position = UDim2.fromOffset(On and 14 or 2, 2) })
             end
-            local Hit = MakeButton({ Parent = KeyPanel.Instance,
+            local Hit = MakeButton({ Parent = KeyBody.Instance,
                 Pos = UDim2.fromOffset(7, Y), Size = UDim2.fromOffset(KeyPanelW - 14, 23), Z = 49 })
             Hit:Connect("MouseButton1Down", function() Set(not Get()) Refresh() end)
             table.insert(SettingsSwitches, Refresh)
@@ -4771,9 +4911,9 @@ local Library = { } do
             if Library.WatermarkBar then Library.WatermarkBar:FadeDescendants(Library.StatusBarVisible) end
         end
         -- Reuse the library slider and its virtual-pointer drag handling.
-        local CursorSpeedSection = { Width = KeyPanelW }
+        local CursorSpeedSection = { Width = KeyPanelW - 6 }
         function CursorSpeedSection:AddRow(Height)
-            return MakeFrame({ Parent = KeyPanel.Instance,
+            return MakeFrame({ Parent = KeyBody.Instance,
                 Pos = UDim2.fromOffset(0, 150), Size = UDim2.fromOffset(self.Width, Height), Z = 46 })
         end
         local CursorSpeedSlider
@@ -4805,9 +4945,9 @@ local Library = { } do
         Window:RefreshCursorSpeed()
 
         local BackgroundY = 200
-        local BackgroundHost = { Width = KeyPanelW }
+        local BackgroundHost = { Width = KeyPanelW - 6 }
         function BackgroundHost:AddRow(Height)
-            local Row = MakeFrame({ Parent = KeyPanel.Instance, Pos = UDim2.fromOffset(0, BackgroundY),
+            local Row = MakeFrame({ Parent = KeyBody.Instance, Pos = UDim2.fromOffset(0, BackgroundY),
                 Size = UDim2.fromOffset(self.Width, Height), Z = 46 })
             BackgroundY += Height + 4
             return Row
@@ -4931,7 +5071,7 @@ local Library = { } do
                     assert(not Library.Unloaded and Request == UrlRequest and Items.Wallpaper.Instance.Parent,
                         "background.cancelled")
                     -- Commit only after download, format validation and image decoding succeed.
-                    Items.Wallpaper.Instance.Image = Asset
+                    WallpaperRenderer:SetSource(Asset, Width, Height)
                     Library:SetControlFlag("UIBackgroundUrl", Url)
                 end
                 if Actions then
@@ -4959,7 +5099,7 @@ local Library = { } do
         local Visibility = Library.Slider(BackgroundHost, {
             Name = "Image visibility", Min = 0, Max = 100, Decimals = 1, Default = 100,
             Suffix = "%", Flag = "UIImageVisibility", Callback = function(Value)
-                SetRest(Items.Wallpaper.Instance, "ImageTransparency", 1 - Value / 100)
+                WallpaperRenderer:Set("Opacity", Value)
             end
         })
         LiftControl(Visibility)
@@ -4975,6 +5115,26 @@ local Library = { } do
             Callback = function(Color) Items.WallpaperTint.Instance.BackgroundColor3 = Color end
         })
         LiftControl(Tint)
+        for _, Setting in {
+            { "Image X", "X", -100, 100, 0, "%" },
+            { "Image Y", "Y", -100, 100, 0, "%" },
+            { "Zoom", "Zoom", 10, 300, 100, "%" },
+            { "Width", "Width", 10, 300, 100, "%" },
+            { "Height", "Height", 10, 300, 100, "%" },
+            { "Rotation", "Rotation", -180, 180, 0, "°" },
+            { "Blur", "Blur", 0, 24, 0, " px" },
+            { "Pixel blur", "Pixel", 0, 80, 0, " px" }
+        } do
+            local Key = Setting[2]
+            local Control = Library.Slider(BackgroundHost, {
+                Name = Setting[1], Min = Setting[3], Max = Setting[4], Default = Setting[5],
+                Decimals = 1, Suffix = Setting[6], Flag = "UIWallpaper" .. Key,
+                Callback = function(Value) WallpaperRenderer:Set(Key, Value) end
+            })
+            LiftControl(Control)
+        end
+        KeyBody.Instance.Size = UDim2.fromOffset(KeyPanelW - 6, BackgroundY + 8)
+        KeyScroll.Instance.CanvasSize = UDim2.fromOffset(0, BackgroundY - 24)
 
         local KeyState = {
             IsOpen = false,
@@ -4983,7 +5143,19 @@ local Library = { } do
             Host = Profile
         }
 
+        local function FitSettingsPanel()
+            local PScale = Library:GetScreenScale()
+            local Camera = Workspace.CurrentCamera
+            if not Camera then return end
+            local Bounds = Camera.ViewportSize / PScale
+            KeyPanelH = math.max(100, math.min(440, H * 0.8, Bounds.Y - 24))
+            KeyPanel.Instance.Size = UDim2.fromOffset(KeyPanelW, KeyPanelH)
+        end
+        FitSettingsPanel()
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), FitSettingsPanel)
+        Library:Connect(Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), FitSettingsPanel)
         local function KeyPlace(Off)
+            FitSettingsPanel()
             local Anchor = KeyIcon.Instance
             local PScale = Library:GetScreenScale()
             local Right = Anchor.AbsolutePosition.X + Anchor.AbsoluteSize.X
@@ -5420,9 +5592,9 @@ local Library = { } do
     Library.StatusIconVersion = 1
     local StatusPresets = {
         Shield = { Icon = "shield", Color = Color3.fromRGB(140, 240, 185),
-            Tooltip = "Safe: снижает вероятность обнаружения" },
+            Tooltip = "Safe: reduces detection risk and makes this function safer to use." },
         Warning = { Icon = "triangle-alert", Color = Color3.fromRGB(255, 197, 92),
-            Tooltip = "Warning: может задетектить" }
+            Tooltip = "Warning: high detection risk. Repeated calls may be detected by the server over time." }
     }
 
     local function ValidateStatus(Value)
