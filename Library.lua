@@ -3944,8 +3944,128 @@ local Library = { } do
         Library:Delay(Duration, Dismiss)
     end
 
+    local function ResolveBackgroundUrl(Url)
+        local Host = string.lower(Url:match("^https?://([^/%?#]+)") or "")
+        if Host ~= "pinterest.com" and not Host:match("%.pinterest%.com$") then return Url end
+        local Pin = Url:match("^https?://[^/]+/pin/(%d+)/?[%?#]?")
+        assert(Pin, "background.pinterest_invalid_pin")
+        local Page = SafeHttpGet("https://www.pinterest.com/pin/" .. Pin .. "/", {
+            ["User-Agent"] = "Mozilla/5.0",
+            ["Accept"] = "text/html",
+            ["Accept-Language"] = "en-US,en;q=0.9"
+        })
+        assert(not Library.Unloaded, "library.unloaded")
+        assert(type(Page) == "string" and #Page > 0 and #Page <= 8 * 1024 * 1024,
+            "background.pinterest_page_unavailable")
+        local function ImageUrl(Value)
+            if type(Value) ~= "string" then return nil end
+            Value = Value:gsub("&amp;", "&"):gsub("&#38;", "&"):gsub("&#x26;", "&")
+                :gsub("&quot;", '"'):gsub("&#39;", "'"):gsub("\\u002[fF]", "/")
+                :gsub("\\u0026", "&"):gsub("\\/", "/")
+            if Value:sub(1, 2) == "//" then Value = "https:" .. Value end
+            local ImageHost = string.lower(Value:match("^https?://([^/%?#]+)") or "")
+            if #Value <= 2048 and not Value:find("%s")
+                and (ImageHost == "pinimg.com" or ImageHost:match("%.pinimg%.com$")) then return Value end
+            return nil
+        end
+        local TwitterImage
+        for Attributes in Page:gmatch("<[mM][eE][tT][aA]%s+([^>]+)>") do
+            local Values = {}
+            for Name, _, Value in Attributes:gmatch("([%w_:%-]+)%s*=%s*([\"'])(.-)%2") do
+                Values[string.lower(Name)] = Value
+            end
+            local Property = string.lower(Values.property or Values.name or "")
+            if Property == "og:image" or Property == "og:image:secure_url" then
+                local Image = ImageUrl(Values.content)
+                if Image then return Image end
+            elseif Property == "twitter:image" or Property == "twitter:image:src" then
+                TwitterImage = ImageUrl(Values.content) or TwitterImage
+            end
+        end
+        assert(TwitterImage, "background.pinterest_image_not_found")
+        return TwitterImage
+    end
+
+    function Library:LoadBackgroundAsset(Url, Alive)
+        assert(Url:match("^https?://[^%s]+$") and #Url <= 2048, "background.invalid_url")
+        local ImageUrl = ResolveBackgroundUrl(Url)
+        assert(not Library.Unloaded and (not Alive or Alive()), "background.cancelled")
+        local Body = SafeHttpGet(ImageUrl, {
+            ["User-Agent"] = "Mozilla/5.0",
+            ["Accept"] = "image/jpeg,image/png,*/*;q=0.5"
+        })
+        assert(not Library.Unloaded and (not Alive or Alive()), "background.cancelled")
+        assert(type(Body) == "string", "background.image_download_failed")
+        assert(type(Body) == "string" and #Body >= 24 and #Body <= 16 * 1024 * 1024,
+            "background.invalid_image")
+        local function Read16(Pos)
+            assert(Pos > 0 and Pos + 1 <= #Body, "background.truncated_image")
+            return string.byte(Body, Pos) * 256 + string.byte(Body, Pos + 1)
+        end
+        local function Read32(Pos)
+            return Read16(Pos) * 65536 + Read16(Pos + 2)
+        end
+        local Extension, Width, Height
+        if Body:sub(1, 8) == "\137PNG\13\10\26\10" then
+            assert(#Body >= 57 and Body:sub(9, 16) == "\0\0\0\13IHDR"
+                and Body:sub(-8, -5) == "IEND", "background.invalid_png")
+            Extension, Width, Height = ".png", Read32(17), Read32(21)
+        elseif Body:sub(1, 3) == "\255\216\255" then
+            Extension = ".jpg"
+            local Pos = 3
+            while Pos <= #Body do
+                assert(string.byte(Body, Pos) == 255, "background.invalid_jpeg")
+                repeat Pos += 1 until Pos > #Body or string.byte(Body, Pos) ~= 255
+                assert(Pos <= #Body, "background.truncated_image")
+                local Marker = string.byte(Body, Pos)
+                Pos += 1
+                if Marker == 218 or Marker == 217 then break end
+                -- Standalone markers have no length; all other headers are length-prefixed.
+                if Marker == 1 or (Marker >= 208 and Marker <= 216) then continue end
+                local Length = Read16(Pos)
+                assert(Length >= 2 and Pos + Length - 1 <= #Body, "background.truncated_image")
+                if Marker >= 192 and Marker <= 207 and Marker ~= 196 and Marker ~= 200 and Marker ~= 204 then
+                    assert(Length >= 8, "background.invalid_jpeg")
+                    Height, Width = Read16(Pos + 3), Read16(Pos + 5)
+                    break
+                end
+                Pos += Length
+            end
+            assert(Width and Height, "background.invalid_jpeg")
+        else
+            error("background.unsupported_format: use PNG or JPG/JPEG", 0)
+        end
+        assert(Width > 0 and Height > 0 and Width <= 8192 and Height <= 8192
+            and Width * Height <= 16777216, "background.image_too_large")
+        local Register = getcustomasset or getsynasset
+        assert(type(Register) == "function" and type(writefile) == "function", "background.assets_unavailable")
+        local Path = Library.AssetsFolder .. "/background-" .. HttpService:GenerateGUID(false) .. Extension
+        writefile(Path, Body)
+        local Asset = Register(Path)
+        assert(type(Asset) == "string" and Asset ~= "", "background.invalid_asset")
+        local Loaded = false
+        ContentProvider:PreloadAsync({ Asset }, function(_, Status)
+            Loaded = Status == Enum.AssetFetchStatus.Success
+        end)
+        assert(Loaded, "background.image_load_failed")
+        assert(not Library.Unloaded and (not Alive or Alive()),
+            "background.cancelled")
+        return Asset, Width, Height
+    end
+
     -- Run synchronously inside the visible bootstrap Actions queue.
     function Library:PreloadWallpaper()
+        self:InitAutoSave()
+        local Config = self.AutoSave.Record and self.AutoSave.Record.Config
+        local SavedUrl = Config and Config.UIBackgroundUrl
+        if type(SavedUrl) == "string" and SavedUrl:find("%S") then
+            if not self.WallpaperAsset or self.WallpaperUrl ~= SavedUrl then
+                local Asset, Width, Height = self:LoadBackgroundAsset(SavedUrl)
+                self.WallpaperAsset, self.WallpaperUrl = Asset, SavedUrl
+                self.WallpaperDimensions = Vector2.new(Width, Height)
+            end
+            return self.WallpaperAsset
+        end
         if self.WallpaperAsset then
             if self.BootSession then
                 self.BootSession.WallpaperAsset = self.WallpaperAsset
@@ -4009,12 +4129,21 @@ local Library = { } do
         Items.Wallpaper.Instance.Parent = Host.Instance
         Renderer.Pool[1] = Items.Wallpaper
         function Renderer:Queue()
-            if self.Pending or Library.Unloaded then return end
+            if Library.Unloaded then return end
             self.Pending = true
+            self.Revision = (self.Revision or 0) + 1
+            if self.Running then return end
+            self.Running = true
             Library:Defer(function()
-                self.Pending = false
-                if Library.Unloaded or not Host.Instance.Parent then return end
-                self:Render()
+                while self.Pending and not Library.Unloaded and Host.Instance.Parent do
+                    self.Pending = false
+                    local Ok, Failure = pcall(self.Render, self)
+                    if not Ok then
+                        warn("[Nemesis] wallpaper render: " .. tostring(Failure))
+                        if Library.NativeActions then Library.NativeActions:Fail("background.render_failed", 12) end
+                    end
+                end
+                self.Running = false
             end)
         end
         function Renderer:Set(Key, Value)
@@ -4035,7 +4164,9 @@ local Library = { } do
             self:Queue()
         end
         function Renderer:Render()
-            local State = self.State
+            local State = {}
+            for Key, Value in self.State do State[Key] = Value end
+            local Revision = self.Revision
             local Width = BaseWidth * State.Zoom * State.Width / 10000
             local Height = BaseHeight * State.Zoom * State.Height / 10000
             Host.Instance.Size = UDim2.fromOffset(Width, Height)
@@ -4045,17 +4176,64 @@ local Library = { } do
             local Fit = math.max(BaseWidth / Source.X, BaseHeight / Source.Y)
             local CropW, CropH = math.max(1, BaseWidth / Fit), math.max(1, BaseHeight / Fit)
             local CropX, CropY = (Source.X - CropW) / 2, (Source.Y - CropH) / 2
-            local Pixelated = State.Pixel > 0
+            local Pixelated = false
+            local PixelContent
             local Columns, Rows = 1, 1
-            if Pixelated then
-                local Limit = State.Blur > 0 and 16 or 24
-                local Cell = math.max(State.Pixel, Width / Limit, Height / Limit)
-                Columns, Rows = math.max(1, math.ceil(Width / Cell)), math.max(1, math.ceil(Height / Cell))
+            local Asset = self.Asset or Items.Wallpaper.Instance.Image
+            self.Asset = Asset
+            if State.Pixel > 1 then
+                local Key = Asset .. ":" .. tostring(Width) .. ":" .. tostring(Height) .. ":" .. tostring(State.Pixel)
+                if self.PixelKey ~= Key then
+                    local Ok, Failure = pcall(function()
+                        local Assets = game:GetService("AssetService")
+                        if self.EditableAsset ~= Asset then
+                            local SourceImage = Assets:CreateEditableImageAsync(Content.fromUri(Asset))
+                            assert(SourceImage, "background.pixel_memory_unavailable")
+                            if Library.Unloaded then SourceImage:Destroy() return end
+                            if self.EditableSource then self.EditableSource:Destroy() end
+                            self.EditableSource, self.EditableAsset = SourceImage, Asset
+                        end
+                        local SourceImage = self.EditableSource
+                        assert(SourceImage, "background.pixel_source_unavailable")
+                        local SourceBounds = SourceImage.Size
+                        local FitScale = math.max(BaseWidth / SourceBounds.X, BaseHeight / SourceBounds.Y)
+                        local CropWidth, CropHeight = BaseWidth / FitScale, BaseHeight / FitScale
+                        local OutWidth = math.clamp(math.ceil(Width / State.Pixel), 1, 1024)
+                        local OutHeight = math.clamp(math.ceil(Height / State.Pixel), 1, 1024)
+                        local Output = Assets:CreateEditableImage({ Size = Vector2.new(OutWidth, OutHeight) })
+                        assert(Output, "background.pixel_memory_unavailable")
+                        local DrawOk, DrawError = pcall(function()
+                            Output:DrawImageTransformed(Vector2.new(0, 0),
+                                Vector2.new(OutWidth / CropWidth, OutHeight / CropHeight), 0, SourceImage, {
+                                    PivotPoint = Vector2.new((SourceBounds.X - CropWidth) / 2, (SourceBounds.Y - CropHeight) / 2),
+                                    CombineType = Enum.ImageCombineType.Overwrite,
+                                    SamplingMode = Enum.ResamplerMode.Default
+                                })
+                            if Library.Unloaded then error("library.unloaded", 0) end
+                        end)
+                        if not DrawOk then Output:Destroy() error(DrawError, 0) end
+                        if self.EditableOutput then self.EditableOutput:Destroy() end
+                        self.EditableOutput = Output
+                    end)
+                    self.PixelKey, self.PixelOk = Key, Ok and not Library.Unloaded
+                    if not Ok and not self.PixelWarned then
+                        self.PixelWarned = true
+                        if Library.NativeActions then
+                            Library.NativeActions:Fail("background.pixel_unavailable", 12)
+                        end
+                        warn("[Nemesis] pixel blur: " .. tostring(Failure))
+                    end
+                end
+                if self.PixelOk and self.EditableOutput then
+                    Pixelated = true
+                    PixelContent = Content.fromObject(self.EditableOutput)
+                end
             end
+            if Library.Unloaded or self.Revision ~= Revision then return end
             local Samples = { { X = 0, Y = 0, Weight = 1 } }
             local Weight = 1
             if State.Blur > 0 then
-                local Radius = Pixelated and 1 or 2
+                local Radius = 2
                 for Y = -Radius, Radius do
                     for X = -Radius, Radius do
                         if X == 0 and Y == 0 then continue end
@@ -4068,7 +4246,6 @@ local Library = { } do
             end
             local Index = 0
             local Opacity = State.Opacity / 100
-            local Asset = self.Asset or Items.Wallpaper.Instance.Image
             for Row = 0, Rows - 1 do
                 for Column = 0, Columns - 1 do
                     local Remaining = Weight
@@ -4084,22 +4261,17 @@ local Library = { } do
                         end
                         local Object = Image.Instance
                         Object.Visible = true
-                        Object.Image = Asset
+                        Object.ImageContent = Content.fromUri(Asset)
                         Object.ScaleType = Enum.ScaleType.Stretch
                         Object.ResampleMode = Pixelated and Enum.ResamplerMode.Pixelated or Enum.ResamplerMode.Default
                         Object.AnchorPoint = Vector2.new(0, 0)
+                        Object.Position = UDim2.fromOffset(Sample.X, Sample.Y)
+                        Object.Size = UDim2.fromScale(1, 1)
                         if Pixelated then
-                            Object.Position = UDim2.fromScale(Column / Columns, Row / Rows)
-                            Object.Size = UDim2.new(1 / Columns, 0.5, 1 / Rows, 0.5)
-                            local X = CropX + (Column + 0.5) / Columns * CropW + Sample.X * CropW / Width
-                            local Y = CropY + (Row + 0.5) / Rows * CropH + Sample.Y * CropH / Height
-                            Object.ImageRectOffset = Vector2.new(
-                                math.clamp(math.floor(X), 0, math.max(0, Source.X - 1)),
-                                math.clamp(math.floor(Y), 0, math.max(0, Source.Y - 1)))
-                            Object.ImageRectSize = Vector2.new(1, 1)
+                            Object.ImageContent = PixelContent
+                            Object.ImageRectOffset = Vector2.new(0, 0)
+                            Object.ImageRectSize = Vector2.new(0, 0)
                         else
-                            Object.Position = UDim2.fromOffset(Sample.X, Sample.Y)
-                            Object.Size = UDim2.fromScale(1, 1)
                             Object.ImageRectOffset = Vector2.new(math.floor(CropX), math.floor(CropY))
                             Object.ImageRectSize = Vector2.new(math.max(1, math.floor(CropW)), math.max(1, math.floor(CropH)))
                         end
@@ -4112,6 +4284,10 @@ local Library = { } do
             end
             for Extra = Index + 1, #self.Pool do self.Pool[Extra].Instance.Visible = false end
         end
+        Library:OnUnload(function()
+            if Renderer.EditableOutput then Renderer.EditableOutput:Destroy() Renderer.EditableOutput = nil end
+            if Renderer.EditableSource then Renderer.EditableSource:Destroy() Renderer.EditableSource = nil end
+        end)
         return Renderer
     end
 
@@ -4753,6 +4929,15 @@ local Library = { } do
         })
 
         local ScaleGrab = false
+        local ScaleReset = MakeImage({ Parent = ProfilePanel.Instance, Icon = "rotate-ccw",
+            Pos = UDim2.new(1, -29, 0, 148), Size = UDim2.fromOffset(13, 13), Color = "DimText", Z = 48 })
+        local ScaleResetHit = MakeButton({ Parent = ProfilePanel.Instance,
+            Pos = UDim2.new(1, -34, 0, 143), Size = UDim2.fromOffset(24, 24), Z = 49 })
+        ScaleResetHit:Connect("Activated", function()
+            Library:SetUIScale(1)
+            Window:RefreshPreferenceControls()
+        end)
+        ScaleValue.Instance.Position = UDim2.new(1, -42, 0, 146)
         local ScalePercent = 100
 
         local function ApplyScale(Input)
@@ -4957,47 +5142,6 @@ local Library = { } do
                 if Child:IsA("GuiObject") then Child.ZIndex += 42 end
             end
         end
-        local function ResolveBackgroundUrl(Url)
-            local Host = string.lower(Url:match("^https?://([^/%?#]+)") or "")
-            if Host ~= "pinterest.com" and not Host:match("%.pinterest%.com$") then return Url end
-            local Pin = Url:match("^https?://[^/]+/pin/(%d+)/?[%?#]?")
-            assert(Pin, "background.pinterest_invalid_pin")
-            local Page = SafeHttpGet("https://www.pinterest.com/pin/" .. Pin .. "/", {
-                ["User-Agent"] = "Mozilla/5.0",
-                ["Accept"] = "text/html",
-                ["Accept-Language"] = "en-US,en;q=0.9"
-            })
-            assert(not Library.Unloaded, "library.unloaded")
-            assert(type(Page) == "string" and #Page > 0 and #Page <= 8 * 1024 * 1024,
-                "background.pinterest_page_unavailable")
-            local function ImageUrl(Value)
-                if type(Value) ~= "string" then return nil end
-                Value = Value:gsub("&amp;", "&"):gsub("&#38;", "&"):gsub("&#x26;", "&")
-                    :gsub("&quot;", '"'):gsub("&#39;", "'"):gsub("\\u002[fF]", "/")
-                    :gsub("\\u0026", "&"):gsub("\\/", "/")
-                if Value:sub(1, 2) == "//" then Value = "https:" .. Value end
-                local ImageHost = string.lower(Value:match("^https?://([^/%?#]+)") or "")
-                if #Value <= 2048 and not Value:find("%s")
-                    and (ImageHost == "pinimg.com" or ImageHost:match("%.pinimg%.com$")) then return Value end
-                return nil
-            end
-            local TwitterImage
-            for Attributes in Page:gmatch("<[mM][eE][tT][aA]%s+([^>]+)>") do
-                local Values = {}
-                for Name, _, Value in Attributes:gmatch("([%w_:%-]+)%s*=%s*([\"'])(.-)%2") do
-                    Values[string.lower(Name)] = Value
-                end
-                local Property = string.lower(Values.property or Values.name or "")
-                if Property == "og:image" or Property == "og:image:secure_url" then
-                    local Image = ImageUrl(Values.content)
-                    if Image then return Image end
-                elseif Property == "twitter:image" or Property == "twitter:image:src" then
-                    TwitterImage = ImageUrl(Values.content) or TwitterImage
-                end
-            end
-            assert(TwitterImage, "background.pinterest_image_not_found")
-            return TwitterImage
-        end
         local UrlRequest = 0
         local function LoadBackgroundUrl(Url)
             Url = tostring(Url):match("^%s*(.-)%s*$")
@@ -5007,71 +5151,13 @@ local Library = { } do
             Library:Thread(function()
                 local Actions = Library.NativeActions
                 local function Load()
-                    assert(Url:match("^https?://[^%s]+$") and #Url <= 2048, "background.invalid_url")
-                    local ImageUrl = ResolveBackgroundUrl(Url)
-                    assert(not Library.Unloaded and Request == UrlRequest, "background.cancelled")
-                    local Body = SafeHttpGet(ImageUrl, {
-                        ["User-Agent"] = "Mozilla/5.0",
-                        ["Accept"] = "image/jpeg,image/png,*/*;q=0.5"
-                    })
-                    assert(not Library.Unloaded and Request == UrlRequest, "background.cancelled")
-                    assert(type(Body) == "string", "background.image_download_failed")
-                    assert(type(Body) == "string" and #Body >= 24 and #Body <= 16 * 1024 * 1024,
-                        "background.invalid_image")
-                    local function Read16(Pos)
-                        assert(Pos > 0 and Pos + 1 <= #Body, "background.truncated_image")
-                        return string.byte(Body, Pos) * 256 + string.byte(Body, Pos + 1)
-                    end
-                    local function Read32(Pos)
-                        return Read16(Pos) * 65536 + Read16(Pos + 2)
-                    end
-                    local Extension, Width, Height
-                    if Body:sub(1, 8) == "\137PNG\13\10\26\10" then
-                        assert(#Body >= 57 and Body:sub(9, 16) == "\0\0\0\13IHDR"
-                            and Body:sub(-8, -5) == "IEND", "background.invalid_png")
-                        Extension, Width, Height = ".png", Read32(17), Read32(21)
-                    elseif Body:sub(1, 3) == "\255\216\255" then
-                        Extension = ".jpg"
-                        local Pos = 3
-                        while Pos <= #Body do
-                            assert(string.byte(Body, Pos) == 255, "background.invalid_jpeg")
-                            repeat Pos += 1 until Pos > #Body or string.byte(Body, Pos) ~= 255
-                            assert(Pos <= #Body, "background.truncated_image")
-                            local Marker = string.byte(Body, Pos)
-                            Pos += 1
-                            if Marker == 218 or Marker == 217 then break end
-                            -- Standalone markers have no length; all other headers are length-prefixed.
-                            if Marker == 1 or (Marker >= 208 and Marker <= 216) then continue end
-                            local Length = Read16(Pos)
-                            assert(Length >= 2 and Pos + Length - 1 <= #Body, "background.truncated_image")
-                            if Marker >= 192 and Marker <= 207 and Marker ~= 196 and Marker ~= 200 and Marker ~= 204 then
-                                assert(Length >= 8, "background.invalid_jpeg")
-                                Height, Width = Read16(Pos + 3), Read16(Pos + 5)
-                                break
-                            end
-                            Pos += Length
-                        end
-                        assert(Width and Height, "background.invalid_jpeg")
-                    else
-                        error("background.unsupported_format: use PNG or JPG/JPEG", 0)
-                    end
-                    assert(Width > 0 and Height > 0 and Width <= 8192 and Height <= 8192
-                        and Width * Height <= 16777216, "background.image_too_large")
-                    local Register = getcustomasset or getsynasset
-                    assert(type(Register) == "function" and type(writefile) == "function", "background.assets_unavailable")
-                    local Path = Library.AssetsFolder .. "/background-" .. HttpService:GenerateGUID(false) .. Extension
-                    writefile(Path, Body)
-                    local Asset = Register(Path)
-                    assert(type(Asset) == "string" and Asset ~= "", "background.invalid_asset")
-                    local Loaded = false
-                    ContentProvider:PreloadAsync({ Asset }, function(_, Status)
-                        Loaded = Status == Enum.AssetFetchStatus.Success
+                    local Asset, Width, Height = Library:LoadBackgroundAsset(Url, function()
+                        return Request == UrlRequest and Items.Wallpaper.Instance.Parent ~= nil
                     end)
-                    assert(Loaded, "background.image_load_failed")
-                    assert(not Library.Unloaded and Request == UrlRequest and Items.Wallpaper.Instance.Parent,
-                        "background.cancelled")
                     -- Commit only after download, format validation and image decoding succeed.
                     WallpaperRenderer:SetSource(Asset, Width, Height)
+                    Library.WallpaperAsset, Library.WallpaperUrl = Asset, Url
+                    Library.WallpaperDimensions = Vector2.new(Width, Height)
                     Library:SetControlFlag("UIBackgroundUrl", Url)
                 end
                 if Actions then
@@ -5090,10 +5176,15 @@ local Library = { } do
             Callback = LoadBackgroundUrl
         })
         LiftControl(UrlInput)
-        Library.Flags.UIBackgroundUrl = ""
+        Library.Flags.UIBackgroundUrl = Library.WallpaperUrl or ""
+        UrlInput.Items.Input.Instance.Text = Library.Flags.UIBackgroundUrl
         Library.SetFlags.UIBackgroundUrl = function(Value)
             if type(Value) ~= "string" or Value == "" then return end
             UrlInput.Items.Input.Instance.Text = Value
+            if Value == Library.WallpaperUrl then
+                Library:SetControlFlag("UIBackgroundUrl", Value)
+                return
+            end
             LoadBackgroundUrl(Value)
         end
         local Visibility = Library.Slider(BackgroundHost, {
@@ -7464,6 +7555,18 @@ local Library = { } do
                 math.max(220, math.ceil(MeasureText(Name, 14, 2000, UiFont).X) + 120))
             Section:Reflow()
         end
+        Items.Value.Instance.Position = UDim2.new(1, -41, 0, 3)
+        Items.Value.Instance.Size = UDim2.fromOffset(78, 20)
+        Items.ResetIcon = MakeImage({ Parent = Row.Instance, Icon = "rotate-ccw",
+            Pos = UDim2.new(1, -29, 0, 5), Size = UDim2.fromOffset(14, 14), Color = "DimText", Z = 7 })
+        Items.ResetHit = MakeButton({ Parent = Row.Instance, Pos = UDim2.new(1, -34, 0, 0),
+            Size = UDim2.fromOffset(24, 22), Z = 9 })
+        CardHint:Bind(Items.ResetIcon, "Reset to the default value.", function()
+            if Items.Reset then Items.Reset() end
+        end, 10)
+        Items.ResetHit:Connect("Activated", function()
+            if Items.Reset then Items.Reset() end
+        end)
         Items.TrackWidth = TrackW
         return Items
     end
@@ -7536,6 +7639,10 @@ local Library = { } do
             end
         })
 
+        function Slider:Reset()
+            self:Set(self.Default)
+        end
+        Items.Reset = function() Slider:Reset() end
         Slider:Set(Slider.Default, true)
 
         if Slider.Flag then
@@ -7651,7 +7758,10 @@ local Library = { } do
             end
         })
 
-        Slider:Set(Slider.Default[1], Slider.Default[2], true)
+        local DefaultMin, DefaultMax = Slider.Default[1], Slider.Default[2]
+        function Slider:Reset() self:Set(DefaultMin, DefaultMax) end
+        Items.Reset = function() Slider:Reset() end
+        Slider:Set(DefaultMin, DefaultMax, true)
 
         if Slider.Flag then
             Library.SetFlags[Slider.Flag] = function(Value)
