@@ -6289,8 +6289,9 @@ local Library = { } do
             Parent = Outer.Instance, Pos = UDim2.fromOffset(Inset, 0),
             Size = UDim2.new(1, -Inset, 0, Height), Z = Outer.Instance.ZIndex
         })
+        local Glyph
         if Icon then
-            MakeImage({
+            Glyph = MakeImage({
                 Parent = Outer.Instance, Icon = Icon, Color = "AccentText",
                 Raw = typeof(Params.IconColor) == "Color3" and Params.IconColor or nil,
                 Size = UDim2.fromOffset(16, 16), Pos = UDim2.fromOffset(12, math.floor((math.min(Height, 32) - 16) / 2)),
@@ -6298,7 +6299,7 @@ local Library = { } do
             })
         end
         DescriptionLabel(Outer.Instance, Params.Description, Inset + 12, Height, Caption, Outer.Instance.ZIndex + 1)
-        return Body, Data
+        return Body, Data, Glyph
     end
 
     Library.Section = function(Self, Params)
@@ -6314,6 +6315,9 @@ local Library = { } do
 
         local Section = {
             Name = Params.Name or "Section",
+            Icon = Params.Icon,
+            Tooltip = Params.Tooltip,
+            Description = Params.Description,
             SubTab = SubTab,
             Column = Column,
             Width = Column.Width,
@@ -6507,6 +6511,66 @@ local Library = { } do
         return setmetatable(Section, Library)
     end
 
+    local function HintText(Value)
+        return type(Value) == "string" and Value:find("%S") and Value or nil
+    end
+
+    -- One non-interactive overlay for both the native and virtual menu cursor.
+    local CardHint = {}
+    function CardHint:Bind(Glyph, Text)
+        local Hit = MakeButton({
+            Parent = Glyph.Instance, Size = UDim2.fromScale(1, 1), Z = Glyph.Instance.ZIndex + 1
+        })
+        Hit.Instance.Selectable = false
+        local PreferredWidth
+        Hit:OnHover(function()
+            self.Anchor = Hit.Instance
+            if not self.Panel then
+                self.Panel = MakeFrame({ Parent = Library.PopupHolder.Instance, Color = "Light", Round = 4, Z = 101 })
+                self.Panel.Instance.Visible = false
+                self.Label = MakeText({ Parent = self.Panel.Instance, Wrap = true, TextSize = 13,
+                    Pos = UDim2.fromOffset(8, 4), Size = UDim2.new(1, -16, 1, -8), Z = 102 })
+                Library:Connect(RunService.RenderStepped, function()
+                    local Anchor = self.Anchor
+                    if not Anchor then return end
+                    local Camera = Workspace.CurrentCamera
+                    local Pointer = Library:GetGuiPointerLocation()
+                    if not Camera or not Library.VirtualInput:Layer(Anchor, Pointer) then
+                        self.Anchor = nil
+                        self.Panel.Instance.Visible = false
+                        return
+                    end
+                    local Scale = Library:GetScreenScale()
+                    local Bounds = Camera.ViewportSize / Scale
+                    local Pos = (Anchor.AbsolutePosition + GuiService:GetGuiInset()) / Scale
+                    local Width = math.min(self.Width, math.max(17, Bounds.X - 8))
+                    local Panel = self.Panel.Instance
+                    -- Automatic height respects the actual font, wrapping and current scale.
+                    self.Label.Instance.Size = UDim2.fromOffset(Width - 16, 0)
+                    local Height = math.ceil(self.Label.Instance.AbsoluteSize.Y / Scale) + 8
+                    Panel.Size = UDim2.fromOffset(Width, Height)
+                    local Y = Pos.Y - Height - 5
+                    if Y < 4 then Y = Pos.Y + Anchor.AbsoluteSize.Y / Scale + 5 end
+                    Panel.Position = UDim2.fromOffset(math.clamp(Pos.X, 4, math.max(4, Bounds.X - Width - 4)),
+                        math.clamp(Y, 4, math.max(4, Bounds.Y - Height - 4)))
+                    Panel.Visible = true
+                end)
+                self.Label.Instance.AutomaticSize = Enum.AutomaticSize.Y
+            end
+            self.Label.Instance.Text = Text
+            self.Width = 256
+            if not PreferredWidth then
+                PreferredWidth = math.clamp(math.ceil(MeasureText(Text, 13, 240, UiFont).X) + 18, 32, 256)
+            end
+            if self.Anchor == Hit.Instance then self.Width = PreferredWidth end
+        end, function()
+            if self.Anchor == Hit.Instance then
+                self.Anchor = nil
+                self.Panel.Instance.Visible = false
+            end
+        end)
+    end
+
     Library.Toggle = function(Self, Params)
         Params = Params or { }
         if Params.Flag then Library.AutoSaveVisualFlags[Params.Flag] = true end
@@ -6524,7 +6588,16 @@ local Library = { } do
             Items = { }
         }
 
-        local Row, RowData = ControlRow(Section, 32, Toggle.Name, Params, "toggle-left")
+        local Master = string.lower(Toggle.Name) == "enabled" and rawget(Section, "Rows") ~= nil
+        local DefaultIcon = Master and (rawget(Section, "Icon") or "power") or "toggle-left"
+        local Row, RowData, Glyph = ControlRow(Section, 32, Toggle.Name, Params, DefaultIcon)
+        if Glyph and Params.Tooltip ~= false then
+            local Text = HintText(Params.Tooltip) or HintText(Params.Description)
+            if Master then
+                Text = Text or HintText(Section.Tooltip) or HintText(Section.Description)
+            end
+            CardHint:Bind(Glyph, Text or ("Enable or disable " .. (Master and Section.Name or Toggle.Name) .. "."))
+        end
         local Items = { Row = Row }
 
         Items.Label = MakeText({
@@ -6561,29 +6634,40 @@ local Library = { } do
 
         Toggle.Items = Items
 
-        local Pad, KnobSize, LeftPos, RightPos, Small
+        local LeftPos, RightPos, Small
         local function RefreshGeometry()
             local Scale = Library:GetScreenScale()
             local function Even(Value) return math.max(2, math.floor(Value * Scale / 2 + 0.5) * 2) end
             local HeightPixels = Even(18)
             local WidthPixels = HeightPixels + Even(14)
-            Pad = math.max(1, math.floor(2 * Scale + 0.5))
-            KnobSize = HeightPixels - Pad * 2
+            local KnobSize = HeightPixels
             local Bounds = Row.Instance.AbsoluteSize
             Items.Label.Instance.Size = UDim2.fromOffset(
                 math.max(0, Bounds.X / Scale + (Toggle.SlotX or -58) - 15), 20)
             local Origin = Row.Instance.AbsolutePosition
             local Left = math.floor(Origin.X + Bounds.X - 15 * Scale - WidthPixels + 0.5) - Origin.X
             local Top = math.floor(Origin.Y + (Bounds.Y - HeightPixels) / 2 + 0.5) - Origin.Y
-            Items.PixelRoot.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
+            if Glyph then
+                local Parent = Glyph.Instance.Parent
+                local Size, Start = Parent.AbsoluteSize, Parent.AbsolutePosition
+                if Size.X > 0 and Size.Y > 0 then
+                    local X = math.round(Start.X + 12 * Scale) - Start.X
+                    local Y = Origin.Y + Top - Start.Y
+                    Glyph.Instance.Position = UDim2.fromScale(X / Size.X, Y / Size.Y)
+                    Glyph.Instance.Size = UDim2.fromScale(HeightPixels / Size.X, HeightPixels / Size.Y)
+                end
+            end
+            if Bounds.X > 0 and Bounds.Y > 0 then
+                Items.PixelRoot.Instance.Position = UDim2.fromScale(Left / Bounds.X, Top / Bounds.Y)
+            end
             Items.PixelScale.Instance.Scale = 1 / Scale
             Items.Box.Instance.Position = UDim2.fromOffset(0, 0)
             Items.Box.Instance.Size = UDim2.fromOffset(WidthPixels, HeightPixels)
             Items.Box.Instance:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, HeightPixels / 2)
             Items.Circle.Instance.AnchorPoint = Vector2.new(0, 0)
             Items.Circle.Instance:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, KnobSize / 2)
-            LeftPos = UDim2.fromOffset(Pad, Pad)
-            RightPos = UDim2.fromOffset(WidthPixels - Pad - KnobSize, Pad)
+            LeftPos = UDim2.fromOffset(0, 0)
+            RightPos = UDim2.fromOffset(WidthPixels - KnobSize, 0)
             Small = UDim2.fromOffset(KnobSize, KnobSize)
             if Toggle.SetVisual then
                 Toggle.Visual = nil
@@ -6621,7 +6705,7 @@ local Library = { } do
             Library:Tween({ BackgroundColor3 = Library.Theme[BoxColor] }, Info, Items.Box.Instance)
             Library:Tween({ BackgroundColor3 = Library.Theme[CircleKey] }, Info, Items.Circle.Instance)
             Library:Tween({ TextColor3 = Library.Theme[LabelColor] }, Info, Items.Label.Instance)
-            -- Fixed diameter and zero anchor: equal pixel padding on both ends,
+            -- Fixed diameter and zero anchor: flush rounded ends,
             -- with a slide only; no stretch, anchor switch or overshoot.
             Toggle.SnapTween = Library:Tween({ Position = EndPos }, Info, Items.Circle.Instance)
             Library:Delay(0.18, function()
