@@ -6227,7 +6227,7 @@ local Library = { } do
     end
     -- Selection polish follows unslop by Damir Sokolovsky (@heydamir), CC BY 4.0.
     -- One neutral surface and a low-contrast hairline across all navigation layers.
-    local function BindNavigationSelection(Surface, Hit, IsSelected)
+    local function BindNavigationSelection(Surface, Hit, IsSelected, SelectedTransparency)
         Surface:ChangeItemTheme({ BackgroundColor3 = "Navigation" })
         Surface.Instance.BackgroundColor3 = Library.Theme.Navigation
         Surface.Stroke = Library:Create("UIStroke", {
@@ -6238,7 +6238,7 @@ local Library = { } do
         local Hovered = false
         local function Refresh(Instant)
             local Selected = IsSelected()
-            local Fill = Selected and 0.12 or (Hovered and 0.55 or 1)
+            local Fill = Selected and (SelectedTransparency or 0.12) or (Hovered and 0.55 or 1)
             local Edge = Selected and 0.93 or (Hovered and 0.97 or 1)
             local Info = TweenInfo.new(Instant and 0 or 0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
             Library:StampResting(Surface.Instance, "BackgroundTransparency", Fill)
@@ -6849,7 +6849,7 @@ local Library = { } do
         local PageSelected = false
         Items.RefreshPageSelection = BindNavigationSelection(Items.PageButton, Items.PageHit, function()
             return PageSelected
-        end)
+        end, 0.65)
         function SubTab:SetPageVisual(Active)
             PageSelected = Active
             Items.RefreshPageSelection()
