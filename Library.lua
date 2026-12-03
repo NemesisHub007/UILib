@@ -2607,6 +2607,7 @@ local Library = { } do
             Position = Params.Pos or UDim2.fromOffset(0, 0),
             Size = Params.Size or UDim2.new(1, 0, 1, 0),
             TextXAlignment = Params.Align or Enum.TextXAlignment.Left,
+            AnchorPoint = Params.Anchor or Vector2.new(0, 0),
             ZIndex = Params.Z or 6,
             BorderSizePixel = 0
         }):AddToTheme({
@@ -2626,9 +2627,19 @@ local Library = { } do
                 Parent = Params.Parent,
                 Pos = Params.Pos,
                 Size = Params.Size or UDim2.new(1, 0, 1, 0),
-                Z = (Params.Z or 6) + 2
+                Z = (Params.Z or 6) + 2,
+                Anchor = Params.Anchor or Vector2.new(0, 0)
             })
 
+            local function RefreshFocusTarget()
+                Focus.Instance.Position = Input.Instance.Position
+                Focus.Instance.Size = Input.Instance.Size
+                Focus.Instance.AnchorPoint = Input.Instance.AnchorPoint
+            end
+            Library:Connect(Input.Instance:GetPropertyChangedSignal("Position"), RefreshFocusTarget)
+            Library:Connect(Input.Instance:GetPropertyChangedSignal("Size"), RefreshFocusTarget)
+            Library:Connect(Input.Instance:GetPropertyChangedSignal("AnchorPoint"), RefreshFocusTarget)
+            RefreshFocusTarget()
             Focus:Connect("MouseButton1Down", function()
                 Input.Instance:CaptureFocus()
             end)
@@ -3387,7 +3398,7 @@ local Library = { } do
 
         Items.Window = MakeFrame({
             Parent = Library.UnusedHolder.Instance,
-            Size = UDim2.fromOffset(PanelW, Field + 110),
+            Size = UDim2.fromOffset(PanelW, Field + 126),
             Color = "Section",
             Round = 8,
             Z = Level
@@ -3504,7 +3515,12 @@ local Library = { } do
             })
         })
 
-        Items.AlphaBar, Items.AlphaCursor = MakeBar(Field + 50)
+        Items.AlphaValue = MakeText({
+            Parent = Items.Window.Instance, Text = "Transparency: 0%", TextSize = 11,
+            Color = "DimText", Pos = UDim2.fromOffset(16, Field + 46),
+            Size = UDim2.fromOffset(Field, 14), Z = Level + 1
+        })
+        Items.AlphaBar, Items.AlphaCursor = MakeBar(Field + 66)
 
         local AlphaGradient = Library:Create("UIGradient", {
             Parent = Items.AlphaBar.Instance,
@@ -3516,7 +3532,7 @@ local Library = { } do
 
         Items.Hex = MakeFrame({
             Parent = Items.Window.Instance,
-            Pos = UDim2.fromOffset(16, Field + 72),
+            Pos = UDim2.fromOffset(16, Field + 88),
             Size = UDim2.fromOffset(Field, 26),
             Color = "Element",
             Round = 5,
@@ -3543,6 +3559,7 @@ local Library = { } do
             local Pure = Color3.fromHSV(Picker.Hue, 1, 1)
             local Info = Instant and TweenInfo.new(0) or SlideInfo
 
+            Items.AlphaValue.Instance.Text = "Transparency: " .. tostring(math.floor(Picker.Transparency * 100 + 0.5)) .. "%"
             AlphaGradient.Instance.Color = ColorSequence.new(Picker.Color)
             Library:Tween({ BackgroundColor3 = Pure }, Info, Items.Field.Instance)
 
@@ -3570,7 +3587,10 @@ local Library = { } do
             end
 
             Picker.Hue, Picker.Saturation, Picker.Value = Color:ToHSV()
-            Picker.Transparency = Alpha or Picker.Transparency or 0
+            if Alpha ~= nil then
+                assert(type(Alpha) == "number" and Alpha == Alpha, "colorpicker.invalid_transparency")
+                Picker.Transparency = math.clamp(Alpha, 0, 1)
+            end
 
             if Silent then
                 Picker.Color = Color3.fromHSV(Picker.Hue, Picker.Saturation, Picker.Value)
@@ -4297,6 +4317,154 @@ local Library = { } do
     end
 
 
+    -- Cached, quiet UI feedback owned by the local menu GUI.
+    Library.UISounds = {}
+    Library.UISoundDefinitions = {
+        { Key = "Bootstrap", File = "ui-bootstrap-1796335803624.wav", Volume = 0.06,
+            Url = "https://www.image2url.com/r2/default/audio/1796335803624-64c1b569-9a63-4bfc-a443-d9a9a7dabcfa.wav" },
+        { Key = "Toggle", File = "ui-toggle-1796335424520.wav", Volume = 0.08,
+            Url = "https://www.image2url.com/r2/default/audio/1796335424520-db3e35d2-9f6f-4dd8-99d0-facfd906c943.wav" }
+    }
+    function Library:PreloadUISounds(Actions)
+        local Register = getcustomasset or getsynasset
+        local function IsWav(Body)
+            return type(Body) == "string" and #Body >= 44 and #Body <= 16 * 1024 * 1024
+                and Body:sub(1, 4) == "RIFF" and Body:sub(9, 12) == "WAVE"
+        end
+        for _, Definition in self.UISoundDefinitions do
+            if self.Unloaded then return end
+            if self.UISounds[Definition.Key] then continue end
+            local function Load()
+                assert(type(Register) == "function" and type(writefile) == "function", "audio.custom_assets_unavailable")
+                local Path = self.AssetsFolder .. "/" .. Definition.File
+                local Body
+                if type(readfile) == "function" then
+                    local Ok, Cached = pcall(readfile, Path)
+                    if Ok and IsWav(Cached) then Body = Cached end
+                end
+                if not Body then
+                    Body = SafeHttpGet(Definition.Url)
+                    assert(not self.Unloaded, "library.unloaded")
+                    assert(IsWav(Body), "audio.invalid_download")
+                    writefile(Path, Body)
+                end
+                local Asset = Register(Path)
+                assert(type(Asset) == "string" and Asset ~= "", "audio.invalid_asset")
+                local Sound = self:Create("Sound", {
+                    Parent = self.Holder.Instance, SoundId = Asset,
+                    Volume = Definition.Volume, Looped = false, PlayOnRemove = false
+                }).Instance
+                local Loaded = false
+                local Ok, Failure = pcall(function()
+                    ContentProvider:PreloadAsync({ Sound }, function(_, Status)
+                        Loaded = Status == Enum.AssetFetchStatus.Success
+                    end)
+                    assert(not self.Unloaded, "library.unloaded")
+                    assert(Loaded, "audio.preload_failed")
+                end)
+                if not Ok then Sound:Destroy() error(Failure, 0) end
+                self.UISounds[Definition.Key] = Sound
+            end
+            if Actions then
+                Actions:Run("audio.preload." .. string.lower(Definition.Key), Load, 8)
+            else
+                local Ok, Failure = pcall(Load)
+                if not Ok then warn("[Nemesis] UI audio: " .. tostring(Failure)) end
+            end
+        end
+    end
+    function Library:PlayUISound(Key)
+        local Session = self.BootSession
+        if self.Unloaded or not Session or not Session.UIBootCompleted then return false end
+        local Sound = self.UISounds[Key]
+        if not Sound or not Sound.Parent then return false end
+        local Ok, Failure = pcall(function()
+            Sound:Stop()
+            Sound:Play()
+        end)
+        if not Ok then self.LastUISoundError = tostring(Failure) end
+        return Ok
+    end
+    local function AnimateResetIcon(Glyph)
+        if Library.Unloaded or not Glyph or not Glyph.Instance.Parent then return end
+        if Glyph.ResetTween then Glyph.ResetTween:Cancel() end
+        Glyph.ResetRevision = (Glyph.ResetRevision or 0) + 1
+        local Revision = Glyph.ResetRevision
+        local Start = Glyph.Instance.Rotation % 360
+        Glyph.Instance.Rotation = Start
+        Glyph.ResetTween = Library:Tween({ Rotation = Start - 360 },
+            TweenInfo.new(0.38, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), Glyph.Instance)
+        Library:Delay(0.4, function()
+            if Glyph.ResetRevision ~= Revision or not Glyph.Instance.Parent then return end
+            Glyph.Instance.Rotation = 0
+            Glyph.ResetTween = nil
+        end)
+    end
+
+
+    local function ParseSliderNumber(Text, Suffix)
+        Text = tostring(Text):match("^%s*(.-)%s*$")
+        Suffix = Suffix or ""
+        if Suffix ~= "" and Text:sub(-#Suffix) == Suffix then
+            Text = Text:sub(1, -#Suffix - 1):match("^%s*(.-)%s*$")
+        end
+        local Value = tonumber((Text:gsub(",", ".")))
+        if not Value or Value ~= Value or Value == math.huge or Value == -math.huge then return nil end
+        return Value
+    end
+
+    local function NormalizeSliderNumber(Value, Min, Max, Step)
+        Value = tonumber(Value)
+        if not Value or Value ~= Value or Value == math.huge or Value == -math.huge then return nil end
+        Step = tonumber(Step) or 1
+        if Step <= 0 or Step ~= Step or Step == math.huge then Step = 1 end
+        local Clamped = math.clamp(Value, Min, Max)
+        local Rounded = math.floor(Clamped / Step + 0.5) * Step
+        if Rounded ~= Rounded or Rounded == math.huge or Rounded == -math.huge then return Clamped end
+        return math.clamp(tonumber(string.format("%.14g", Rounded)), Min, Max)
+    end
+
+    local function BindSliderValueEditor(Input, Read, Commit, Display)
+        local Object = Input.Instance
+        local Editing, Cancelled = false, false
+        Object.MultiLine = false
+        Object.TextEditable = true
+        Object.TextTruncate = Enum.TextTruncate.AtEnd
+        Object.TextColor3 = Library.Theme.DimText
+        Input:ChangeItemTheme({ TextColor3 = "DimText" })
+        Input:Connect("Focused", function()
+            Editing, Cancelled = true, false
+            Object.TextTruncate = Enum.TextTruncate.None
+            Object.Text = Read()
+            Library:Defer(function()
+                if not Library.Unloaded and Object.Parent and Object:IsFocused() then
+                    Object.CursorPosition = #Object.Text + 1
+                    Object.SelectionStart = 1
+                end
+            end)
+        end)
+        Input:Connect("InputBegan", function(Event)
+            if Event.KeyCode == Enum.KeyCode.Escape then
+                Cancelled = true
+                Object:ReleaseFocus(false)
+            end
+        end)
+        Input:Connect("FocusLost", function(_, Event)
+            if not Editing or Library.Unloaded then return end
+            local Text = Object.Text
+            Editing = false
+            if not Cancelled and not (Event and Event.KeyCode == Enum.KeyCode.Escape) then Commit(Text) end
+            if Object.Parent then
+                Object.Text = Display()
+                Object.TextTruncate = Enum.TextTruncate.AtEnd
+            end
+        end)
+        return function(Text)
+            if not Editing then Object.Text = Text end
+        end
+    end
+
+
     Library.Window = function(Self, Params)
         Params = Params or { }
         local Session, Reason = Library:Bootstrap()
@@ -4379,7 +4547,7 @@ local Library = { } do
         Items.WallpaperClip = MakeFrame({
             Parent = Items.Main.Instance, Pos = UDim2.fromOffset(RailW, 0),
             Size = UDim2.fromOffset(BodyW, H), Clip = true,
-            OutlineFree = true, Z = 1
+            Color = "Section", OutlineFree = true, Z = 1
         })
         Items.Wallpaper = Library:Create("ImageLabel", {
             Parent = Items.WallpaperClip.Instance,
@@ -4415,17 +4583,16 @@ local Library = { } do
         end
         Items.Wallpaper.Instance.Image = assert(Session.WallpaperAsset, "wallpaper.not_ready")
         WallpaperRenderer:Queue()
-        -- UICorner on a frame does not mask its image descendants. Cover only
-        -- the four outside arcs with the same opaque color as layer-2 navigation.
+        -- The pane has the navigation background behind the rounded photograph.
+        -- Subpixel coverage smooths the curved edge without opaque staircase protrusions.
         Items.WallpaperCornerMasks = {}
         local function RefreshWallpaperCorners()
             local Scale = Library:GetScreenScale()
             local Bounds = Items.WallpaperClip.Instance.AbsoluteSize
-            local Radius = math.max(1, math.floor(math.min(14 * Scale, Bounds.X / 2, Bounds.Y / 2) + 0.5))
+            local Radius = math.max(1, math.min(14 * Scale, Bounds.X / 2, Bounds.Y / 2))
             local Index = 0
-            for Row = 0, Radius - 1 do
-                local Y = Radius - Row - 0.5
-                local Inset = math.ceil(Radius - math.sqrt(math.max(0, Radius * Radius - Y * Y)))
+            local function Paint(Row, X, Width, Coverage)
+                if Width <= 0 or Coverage <= 0 then return end
                 for CornerIndex = 1, 4 do
                     Index += 1
                     local Mask = Items.WallpaperCornerMasks[Index]
@@ -4436,11 +4603,28 @@ local Library = { } do
                     end
                     local Right = CornerIndex == 2 or CornerIndex == 4
                     local Bottom = CornerIndex >= 3
-                    Mask.Instance.Visible = Inset > 0
+                    Mask.Instance.Visible = true
                     Mask.Instance.Position = UDim2.fromOffset(
-                        (Right and Bounds.X - Inset or 0) / Scale,
+                        (Right and Bounds.X - X - Width or X) / Scale,
                         (Bottom and Bounds.Y - Row - 1 or Row) / Scale)
-                    Mask.Instance.Size = UDim2.fromOffset(Inset / Scale, 1 / Scale)
+                    Mask.Instance.Size = UDim2.fromOffset(Width / Scale, 1 / Scale)
+                    SetRest(Mask.Instance, "BackgroundTransparency", 1 - Coverage)
+                end
+            end
+            local function Boundary(Y)
+                local DY = math.max(0, Radius - Y)
+                return Radius - math.sqrt(math.max(0, Radius * Radius - DY * DY))
+            end
+            for Row = 0, math.ceil(Radius) - 1 do
+                local Solid = math.max(0, math.floor(Boundary(Row + 1)))
+                Paint(Row, 0, Solid, 1)
+                local Last = math.ceil(Boundary(Row))
+                for X = Solid, Last - 1 do
+                    local Coverage = 0
+                    for Sample = 0, 15 do
+                        Coverage += math.clamp(Boundary(Row + (Sample + 0.5) / 16) - X, 0, 1) / 16
+                    end
+                    Paint(Row, X, 1, Coverage)
                 end
             end
             for Extra = Index + 1, #Items.WallpaperCornerMasks do
@@ -4918,7 +5102,7 @@ local Library = { } do
             Z = 46
         })
 
-        local ScaleValue = MakeText({
+        local ScaleValue = MakeInput({
             Parent = ProfilePanel.Instance,
             Text = "100%",
             TextSize = 14,
@@ -4974,11 +5158,23 @@ local Library = { } do
         local ScaleResetHit = MakeButton({ Parent = ProfilePanel.Instance,
             Pos = UDim2.new(1, -34, 0, 143), Size = UDim2.fromOffset(24, 24), Z = 49 })
         ScaleResetHit:Connect("Activated", function()
+            AnimateResetIcon(ScaleReset)
             Library:SetUIScale(1)
             Window:RefreshPreferenceControls()
         end)
         ScaleValue.Instance.Position = UDim2.new(1, -42, 0, 146)
         local ScalePercent = 100
+        local SetScaleValueText = BindSliderValueEditor(ScaleValue,
+            function() return tostring(math.floor(Library.UserScale * 100 + 0.5)) end,
+            function(Text)
+                local Value = ParseSliderNumber(Text, "%")
+                Value = Value and NormalizeSliderNumber(Value, 50, 150, 5)
+                if Value then
+                    Library:SetUIScale(Value / 100)
+                    Window:RefreshPreferenceControls()
+                end
+            end,
+            function() return tostring(math.floor(Library.UserScale * 100 + 0.5)) .. "%" end)
 
         local function ApplyScale(Input)
             local Base = ScaleTrack.Instance
@@ -4988,7 +5184,7 @@ local Library = { } do
 
             local Normal = (ScalePercent - 50) / 100
 
-            ScaleValue.Instance.Text = tostring(ScalePercent) .. "%"
+            SetScaleValueText(tostring(ScalePercent) .. "%")
             ScaleFill.Instance.Size = UDim2.new(Normal, 0, 1, 0)
             ScaleKnob.Instance.Position = UDim2.new(Normal, 0, 0.5, 0)
         end
@@ -5108,7 +5304,12 @@ local Library = { } do
             end
             local Hit = MakeButton({ Parent = KeyBody.Instance,
                 Pos = UDim2.fromOffset(7, Y), Size = UDim2.fromOffset(KeyPanelW - 14, 23), Z = 49 })
-            Hit:Connect("MouseButton1Down", function() Set(not Get()) Refresh() end)
+            Hit:Connect("MouseButton1Down", function()
+                local Value = not Get()
+                local Success, Result = Library:SafeCall(Set, Value)
+                Refresh()
+                if Success and Result ~= false and Value and Get() == true then Library:PlayUISound("Toggle") end
+            end)
             table.insert(SettingsSwitches, Refresh)
             Refresh()
         end
@@ -5234,16 +5435,27 @@ local Library = { } do
             end
         })
         LiftControl(Visibility)
+        local BackgroundTone = { Darkness = 0.78, Transparency = 0, Color = Color3.new(0, 0, 0) }
+        local function RefreshBackgroundTone()
+            Items.WallpaperTint.Instance.BackgroundColor3 = BackgroundTone.Color
+            local Opacity = BackgroundTone.Darkness * (1 - BackgroundTone.Transparency)
+            SetRest(Items.WallpaperTint.Instance, "BackgroundTransparency", 1 - Opacity)
+        end
         local Darkness = Library.Slider(BackgroundHost, {
             Name = "Darkening", Min = 0, Max = 100, Decimals = 1, Default = 78,
             Suffix = "%", Flag = "UIBackgroundDarkness", Callback = function(Value)
-                SetRest(Items.WallpaperTint.Instance, "BackgroundTransparency", 1 - Value / 100)
+                BackgroundTone.Darkness = math.clamp(Value / 100, 0, 1)
+                RefreshBackgroundTone()
             end
         })
         LiftControl(Darkness)
         local Tint = Library.Colorpicker(BackgroundHost, {
             Name = "Background tint", Default = Color3.new(0, 0, 0), Flag = "UIBackgroundTint",
-            Callback = function(Color) Items.WallpaperTint.Instance.BackgroundColor3 = Color end
+            Callback = function(Color, Alpha)
+                BackgroundTone.Color = Color
+                BackgroundTone.Transparency = math.clamp(Alpha or 0, 0, 1)
+                RefreshBackgroundTone()
+            end
         })
         LiftControl(Tint)
         for _, Setting in {
@@ -5389,7 +5601,7 @@ local Library = { } do
         function Window:RefreshPreferenceControls()
             ScalePercent = math.floor(Library.UserScale * 100 + 0.5)
             local Normal = math.clamp((ScalePercent - 50) / 100, 0, 1)
-            ScaleValue.Instance.Text = tostring(ScalePercent) .. "%"
+            SetScaleValueText(tostring(ScalePercent) .. "%")
             ScaleFill.Instance.Size = UDim2.new(Normal, 0, 1, 0)
             ScaleKnob.Instance.Position = UDim2.new(Normal, 0, 0.5, 0)
             KeyText.Instance.Text = KeyName(Library.MenuKeybind)
@@ -7018,7 +7230,14 @@ local Library = { } do
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshGeometry)
 
         function Toggle:Set(Bool)
+            local WasEnabled = Toggle.Value
             Toggle.Value = Bool and true or false
+            Toggle.SoundRevision = (Toggle.SoundRevision or 0) + 1
+            local SoundRevision = Toggle.SoundRevision
+            local Session = Library.BootSession
+            local PlayEnable = not WasEnabled and Toggle.Value and not Library.Silent
+                and Session and Session.UIBootCompleted
+                and not (Library.AutoSave and Library.AutoSave.Restoring)
 
             if Toggle.Flag then
                 Library:SetControlFlag(Toggle.Flag, Toggle.Value)
@@ -7027,7 +7246,11 @@ local Library = { } do
             Toggle.SetVisual(Toggle.Value, false)
             for _, Badge in ipairs(Toggle.StatusIcons) do Badge:Refresh() end
             Library:RefreshKeybinds()
-            Library:SafeCall(Toggle.Callback, Toggle.Value)
+            local Success, Result = Library:SafeCall(Toggle.Callback, Toggle.Value)
+            if PlayEnable and Success and Result ~= false and Toggle.Value
+                and Toggle.SoundRevision == SoundRevision then
+                Library:PlayUISound("Toggle")
+            end
         end
 
         function Toggle:Get()
@@ -7550,7 +7773,7 @@ local Library = { } do
             Z = 5
         })
 
-        Items.Value = MakeText({
+        Items.Value = MakeInput({
             Parent = Row.Instance,
             Text = "",
             TextSize = 14,
@@ -7560,7 +7783,7 @@ local Library = { } do
             Color = "DimText",
             Align = Enum.TextXAlignment.Right,
             Truncate = true,
-            Z = 5
+            Z = 8
         })
 
         Items.Track = MakeFrame({
@@ -7601,12 +7824,13 @@ local Library = { } do
             Pos = UDim2.new(1, -29, 0, 5), Size = UDim2.fromOffset(14, 14), Color = "DimText", Z = 7 })
         Items.ResetHit = MakeButton({ Parent = Row.Instance, Pos = UDim2.new(1, -34, 0, 0),
             Size = UDim2.fromOffset(24, 22), Z = 9 })
-        CardHint:Bind(Items.ResetIcon, "Reset to the default value.", function()
-            if Items.Reset then Items.Reset() end
-        end, 10)
-        Items.ResetHit:Connect("Activated", function()
-            if Items.Reset then Items.Reset() end
-        end)
+        local function ResetWithAnimation()
+            if not Items.Reset then return end
+            AnimateResetIcon(Items.ResetIcon)
+            Items.Reset()
+        end
+        CardHint:Bind(Items.ResetIcon, "Reset to the default value.", ResetWithAnimation, 10)
+        Items.ResetHit:Connect("Activated", ResetWithAnimation)
         Items.TrackWidth = TrackW
         return Items
     end
@@ -7637,8 +7861,9 @@ local Library = { } do
         Items.Knob = MakeKnob(Items.Track.Instance)
 
         function Slider:Set(Value, Instant)
-            local Clamped = math.clamp(Value, Slider.Min, Slider.Max)
-            Slider.Value = Library:Round(Clamped, Slider.Decimals)
+            local Valid = NormalizeSliderNumber(Value, Slider.Min, Slider.Max, Slider.Decimals)
+            if Valid == nil then return false end
+            Slider.Value = Valid
 
             if Slider.Flag then
                 Library:SetControlFlag(Slider.Flag, Slider.Value)
@@ -7651,13 +7876,22 @@ local Library = { } do
             Library:Tween({ Size = UDim2.new(Fraction, 0, 1, 0) }, Info, Items.Fill.Instance)
             Library:Tween({ Position = UDim2.new(Fraction, 0, 0.5, 0) }, Info, Items.Knob.Instance)
 
-            Items.Value.Instance.Text = tostring(Slider.Value) .. Slider.Suffix
+            local Text = tostring(Slider.Value) .. Slider.Suffix
+            if Items.SetValueText then Items.SetValueText(Text) else Items.Value.Instance.Text = Text end
             Library:SafeCall(Slider.Callback, Slider.Value)
         end
 
         function Slider:Get()
             return Slider.Value
         end
+
+        Items.SetValueText = BindSliderValueEditor(Items.Value,
+            function() return tostring(Slider.Value) end,
+            function(Text)
+                local Value = ParseSliderNumber(Text, Slider.Suffix)
+                if Value ~= nil then Slider:Set(Value) end
+            end,
+            function() return tostring(Slider.Value) .. Slider.Suffix end)
 
         local function Calculate(Input)
             local Fraction = AxisFraction(Input, Items.Track.Instance, "X")
@@ -7733,11 +7967,9 @@ local Library = { } do
                 MinValue, MaxValue = MinValue[1], MinValue[2]
             end
 
-            MinValue = math.clamp(MinValue or Slider.Min, Slider.Min, Slider.Max)
-            MaxValue = math.clamp(MaxValue or Slider.Max, Slider.Min, Slider.Max)
-
-            MinValue = Library:Round(MinValue, Slider.Decimals)
-            MaxValue = Library:Round(MaxValue, Slider.Decimals)
+            MinValue = NormalizeSliderNumber(MinValue or Slider.Min, Slider.Min, Slider.Max, Slider.Decimals)
+            MaxValue = NormalizeSliderNumber(MaxValue or Slider.Max, Slider.Min, Slider.Max, Slider.Decimals)
+            if MinValue == nil or MaxValue == nil then return false end
 
             if MinValue > MaxValue then
                 MinValue, MaxValue = MaxValue, MinValue
@@ -7764,13 +7996,25 @@ local Library = { } do
             local Text = tostring(MinValue) .. Slider.Suffix
             Text = Text .. " - " .. tostring(MaxValue) .. Slider.Suffix
 
-            Items.Value.Instance.Text = Text
+            if Items.SetValueText then Items.SetValueText(Text) else Items.Value.Instance.Text = Text end
             Library:SafeCall(Slider.Callback, Slider.Value)
         end
 
         function Slider:Get()
             return Slider.Value
         end
+
+        Items.SetValueText = BindSliderValueEditor(Items.Value,
+            function() return tostring(Slider.Value[1]) .. "; " .. tostring(Slider.Value[2]) end,
+            function(Text)
+                local Left, Right = Text:match("^%s*(.-)%s*;%s*(.-)%s*$")
+                if not Left then return end
+                local Low, High = ParseSliderNumber(Left, Slider.Suffix), ParseSliderNumber(Right, Slider.Suffix)
+                if Low ~= nil and High ~= nil then Slider:Set(Low, High) end
+            end,
+            function()
+                return tostring(Slider.Value[1]) .. Slider.Suffix .. " - " .. tostring(Slider.Value[2]) .. Slider.Suffix
+            end)
 
         local function Apply(Input)
             local Point = AxisFraction(Input, Items.Track.Instance, "X")
@@ -11565,6 +11809,7 @@ local Library = { } do
                 Session.WallpaperAsset = Loaded and Asset or nil
                 Session.WallpaperError = not Loaded and tostring(Asset) or nil
                 if not Loaded then Actions:SetTitle("halt @ wallpaper.preload") end
+                if Loaded then Library:PreloadUISounds(Actions) end
             else
                 Actions:SetTitle("halt @ ui.preflight")
             end
@@ -11713,6 +11958,10 @@ local Library = { } do
         end
         for Index = FirstWindow, #Library.Windows do Library.Windows[Index]:SetOpen(true) end
         Session.UIBootCompleted, State.Complete = true, true
+        if not Session.BootSoundPlayed then
+            Session.BootSoundPlayed = true
+            Library:PlayUISound("Bootstrap")
+        end
         if not Config.Connected and Config.Reason == "cfg.pending" then
             Library:Thread(function()
                 local Updated = Library:WaitForConfigReady(8)
