@@ -4266,7 +4266,12 @@ local Library = { } do
         end
 
         -- A lossless first-frame PNG preserves the existing string asset API/bootstrap.
-        function EncodeBackgroundPng(Pixels, Width, Height)
+        function EncodeBackgroundPng(Pixels, Width, Height, Alive)
+            local function Yield()
+                assert(not Library.Unloaded and (not Alive or Alive()), "background.cancelled")
+                task.wait()
+                assert(not Library.Unloaded and (not Alive or Alive()), "background.cancelled")
+            end
             local function Big(Value)
                 return string.char(bit32.band(bit32.rshift(Value, 24), 255), bit32.band(bit32.rshift(Value, 16), 255),
                     bit32.band(bit32.rshift(Value, 8), 255), bit32.band(Value, 255))
@@ -4279,8 +4284,11 @@ local Library = { } do
             end
             local function Chunk(Kind, Data)
                 local Value, Text = 4294967295, Kind .. Data
-                for Index = 1, #Text do
-                    Value = bit32.bxor(bit32.rshift(Value, 8), CRC[bit32.band(bit32.bxor(Value, string.byte(Text, Index)), 255)])
+                for Offset = 1, #Text, 65535 do
+                    for Index = Offset, math.min(Offset + 65534, #Text) do
+                        Value = bit32.bxor(bit32.rshift(Value, 8), CRC[bit32.band(bit32.bxor(Value, string.byte(Text, Index)), 255)])
+                    end
+                    Yield()
                 end
                 return Big(#Data) .. Text .. Big(bit32.bnot(Value))
             end
@@ -4294,6 +4302,7 @@ local Library = { } do
                 Parts[#Parts + 1] = string.char(Offset + Count > #Raw and 1 or 0, Count % 256, math.floor(Count / 256),
                     (65535 - Count) % 256, math.floor((65535 - Count) / 256)) .. Block
                 for Index = 1, Count do A = (A + string.byte(Block, Index)) % 65521 B = (B + A) % 65521 end
+                Yield()
             end
             Parts[#Parts + 1] = Big(B * 65536 + A)
             return string.char(137, 80, 78, 71, 13, 10, 26, 10) .. Chunk("IHDR", Big(Width) .. Big(Height) .. "\8\6\0\0\0")
@@ -4376,7 +4385,7 @@ local Library = { } do
         if Body:sub(1, 6) == "GIF87a" or Body:sub(1, 6) == "GIF89a" then
             Animation = DecodeBackgroundGif(Body, Alive)
             Width, Height, Extension = Animation.Width, Animation.Height, ".png"
-            Body = EncodeBackgroundPng(Animation.Frames[1].Pixels, Width, Height)
+            Body = EncodeBackgroundPng(Animation.Frames[1].Pixels, Width, Height, Alive)
         elseif Body:sub(1, 8) == string.char(137, 80, 78, 71, 13, 10, 26, 10) then
             assert(#Body >= 57 and Body:sub(9, 16) == "\0\0\0\13IHDR"
                 and Body:sub(-8, -5) == "IEND", "background.invalid_png")
@@ -4521,7 +4530,7 @@ local Library = { } do
         local Renderer = {
             State = { X = 0, Y = 0, Zoom = 100, Width = 100, Height = 100,
                 Rotation = 0, Blur = 0, Pixel = 0, Opacity = 100,
-                GifSpeed = 1, GifStart = 0, GifEnd = 100, GifSmooth = 0 },
+                GifSpeed = 1, GifStart = 0, GifEnd = 100, GifFPS = 60 },
             SourceSize = Library.WallpaperDimensions or Vector2.new(BaseWidth, BaseHeight),
             Pool = {}, PixelPool = {}, Pending = false, Animation = nil
         }
@@ -4535,10 +4544,11 @@ local Library = { } do
             if Library.Unloaded then return end
             self.Pending = true
             self.Revision = (self.Revision or 0) + 1
-            if self.Running then return end
+            if self.Running or self.Visible == false or self.Loading then return end
             self.Running = true
             Library:Defer(function()
-                while self.Pending and not Library.Unloaded and Host.Instance.Parent do
+                while self.Pending and not Library.Unloaded and not Library.Stopping
+                    and self.Visible ~= false and not self.Loading and Host.Instance.Parent do
                     self.Pending = false
                     local Ok, Failure = pcall(self.Render, self)
                     if not Ok then
@@ -4554,7 +4564,7 @@ local Library = { } do
                 X = { -100, 100 }, Y = { -100, 100 }, Zoom = { 10, 300 },
                 Width = { 10, 300 }, Height = { 10, 300 }, Rotation = { -180, 180 },
                 Blur = { 0, 24 }, Pixel = { 0, 80 }, Opacity = { 0, 100 },
-                GifSpeed = { 0, 4 }, GifStart = { 0, 99 }, GifEnd = { 1, 100 }, GifSmooth = { 0, 100 }
+                GifSpeed = { 0, 4 }, GifStart = { 0, 99 }, GifEnd = { 1, 100 }, GifFPS = { 10, 60 }
             }
             local Range = Ranges[Key]
             if not Range or type(Value) ~= "number" or Value ~= Value then return end
@@ -4564,32 +4574,52 @@ local Library = { } do
             self:Queue()
         end
         function Renderer:SetSource(Asset, Width, Height, Animation)
-            local AnimatedImage, AnimatedContent
+            self.BlendPixels, self.WasBlended = nil, false
+            if self.EditableOutput then self.EditableOutput:Destroy() self.EditableOutput = nil end
+            if self.EditableSource then self.EditableSource:Destroy() self.EditableSource = nil end
+            self.EditableAsset, self.PixelKey, self.PixelOk = nil, nil, false
+            local AnimatedImage = self.AnimatedImage
+            local Reuse = Animation and AnimatedImage and AnimatedImage.Size == Vector2.new(Width, Height)
+            if not Reuse and AnimatedImage then
+                -- The old static first frame remains visible while GPU memory is recycled.
+                for _, Image in self.Pool do Image.Instance.Image = self.Asset Image.SourceAsset = self.Asset end
+                for _, Image in self.PixelPool do Image.Instance.Visible = false end
+                self.AnimatedImage, self.AnimationContent, self.Animation = nil, nil, nil
+                AnimatedImage:Destroy()
+                AnimatedImage = nil
+            end
+            local AnimatedContent
             if Animation then
-                AnimatedImage = game:GetService("AssetService"):CreateEditableImage({ Size = Vector2.new(Width, Height) })
+                if not Reuse then
+                    AnimatedImage = game:GetService("AssetService"):CreateEditableImage({ Size = Vector2.new(Width, Height) })
+                end
                 assert(AnimatedImage, "background.gif_editable_image_unavailable")
                 local Ok, Failure = pcall(function()
                     AnimatedImage:WritePixelsBuffer(Vector2.zero, Vector2.new(Width, Height), Animation.Frames[1].Pixels)
                     AnimatedContent = Content.fromObject(AnimatedImage)
                 end)
-                if not Ok then AnimatedImage:Destroy() error(Failure, 0) end
+                if not Ok then
+                    if not Reuse then AnimatedImage:Destroy() end
+                    error(Failure, 0)
+                end
             end
-            if self.AnimatedImage then self.AnimatedImage:Destroy() end
-            if self.EditableSource then self.EditableSource:Destroy() self.EditableSource = nil end
             self.AnimatedImage, self.Animation = AnimatedImage, Animation
-            self.AnimationFrame, self.AnimationTime = 0, 0
-            self.BlendPixels, self.WasBlended, self.SmoothClock = nil, false, 0
+            self.AnimationFrame, self.AnimationTime, self.FrameClock = 1, 0, 0
             self.AnimationContent = AnimatedContent
-            self.EditableAsset, self.PixelKey = nil, nil
+            self.SmoothUnavailable = false
             self.Asset = Asset
             self.SourceSize = Vector2.new(Width, Height)
             self:Queue()
         end
         Library:Connect(RunService.Heartbeat, function(Delta)
             local Animation = Renderer.Animation
-            if Library.Unloaded or Library.Stopping or not Animation or not Host.Instance.Parent or #Animation.Frames < 2 then return end
+            if Library.Unloaded or Library.Stopping or Renderer.Visible == false or Renderer.Loading
+                or not Animation or not Host.Instance.Parent or #Animation.Frames < 2 then return end
             local State = Renderer.State
             Renderer.AnimationTime += Delta * State.GifSpeed
+            Renderer.FrameClock = (Renderer.FrameClock or 0) + Delta
+            if Renderer.FrameClock < 1 / State.GifFPS then return end
+            Renderer.FrameClock %= 1 / State.GifFPS
             local Start = Animation.Duration * State.GifStart / 100
             local Finish = math.max(Start + Animation.Duration / 100, Animation.Duration * State.GifEnd / 100)
             local Duration = Finish - Start
@@ -4597,40 +4627,11 @@ local Library = { } do
             local Time = Start + (Finished and (Duration - 0.000001) or Renderer.AnimationTime % Duration)
             local Frame = 1
             while Frame < #Animation.Frames and Time >= Animation.Frames[Frame].Ends do Frame += 1 end
-            local Smooth = State.GifSmooth / 100
-            Renderer.SmoothClock = (Renderer.SmoothClock or 0) + Delta
-            local Blend = 0
-            local NextFrame = Frame + 1
-            if NextFrame > #Animation.Frames or Animation.Frames[Frame].Ends >= Finish then
-                NextFrame = 1
-                while NextFrame < #Animation.Frames and Start >= Animation.Frames[NextFrame].Ends do NextFrame += 1 end
-            end
-            if Smooth > 0 and not Finished and State.GifSpeed > 0 then
-                local Window = Animation.Frames[Frame].Delay * Smooth
-                Blend = math.clamp((Time - (Animation.Frames[Frame].Ends - Window)) / Window, 0, 1)
-            end
-            if Renderer.AnimationFrame == Frame and Blend == 0 and not Renderer.WasBlended then return end
-            if Blend > 0 and Renderer.SmoothClock < 1 / 30 then return end
+            if Renderer.AnimationFrame == Frame then return end
             local Ok, Failure = pcall(function()
-                local Pixels = Animation.Frames[Frame].Pixels
-                if Blend > 0 and NextFrame ~= Frame then
-                    local NextPixels = Animation.Frames[NextFrame].Pixels
-                    local Mixed = Renderer.BlendPixels or buffer.create(buffer.len(Pixels))
-                    Renderer.BlendPixels = Mixed
-                    for Offset = 0, buffer.len(Pixels) - 1, 4 do
-                        local A, B = buffer.readu8(Pixels, Offset + 3) / 255, buffer.readu8(NextPixels, Offset + 3) / 255
-                        local Alpha = A * (1 - Blend) + B * Blend
-                        for Channel = 0, 2 do
-                            local Color = Alpha > 0 and (buffer.readu8(Pixels, Offset + Channel) * A * (1 - Blend)
-                                + buffer.readu8(NextPixels, Offset + Channel) * B * Blend) / Alpha or 0
-                            buffer.writeu8(Mixed, Offset + Channel, math.floor(Color + 0.5))
-                        end
-                        buffer.writeu8(Mixed, Offset + 3, math.floor(Alpha * 255 + 0.5))
-                    end
-                    Pixels = Mixed
-                end
-                Renderer.AnimatedImage:WritePixelsBuffer(Vector2.zero, Renderer.SourceSize, Pixels)
-                Renderer.AnimationFrame, Renderer.WasBlended, Renderer.SmoothClock = Frame, Blend > 0, 0
+                -- Upload the original RGBA frame, once, only when its index changes.
+                Renderer.AnimatedImage:WritePixelsBuffer(Vector2.zero, Renderer.SourceSize, Animation.Frames[Frame].Pixels)
+                Renderer.AnimationFrame = Frame
                 Renderer.PixelKey = nil
                 if Renderer.State.Pixel > 1 then Renderer:Queue() end
             end)
@@ -4641,6 +4642,7 @@ local Library = { } do
             end
         end)
         function Renderer:Render()
+            if Library.Unloaded or Library.Stopping or self.Visible == false or self.Loading then return end
             local State = {}
             for Key, Value in self.State do State[Key] = Value end
             local Revision = self.Revision
@@ -4663,7 +4665,7 @@ local Library = { } do
                         if not self.AnimatedImage and self.EditableAsset ~= Asset then
                             local SourceImage = Assets:CreateEditableImageAsync(Content.fromUri(Asset))
                             assert(SourceImage, "background.pixel_memory_unavailable")
-                            if Library.Unloaded or self.Asset ~= Asset then SourceImage:Destroy() return end
+                            if Library.Unloaded or Library.Stopping or self.Asset ~= Asset then SourceImage:Destroy() return end
                             if self.EditableSource then self.EditableSource:Destroy() end
                             self.EditableSource, self.EditableAsset = SourceImage, Asset
                         end
@@ -4706,7 +4708,7 @@ local Library = { } do
                     PixelContent = Content.fromObject(self.EditableOutput)
                 end
             end
-            if Library.Unloaded or self.Revision ~= Revision then return end
+            if Library.Unloaded or Library.Stopping or self.Revision ~= Revision then return end
             local Samples = { { X = 0, Y = 0, Weight = 1 } }
             local Weight = 1
             if State.Blur > 0 then
@@ -5109,6 +5111,7 @@ local Library = { } do
             ScaleType = Enum.ScaleType.Stretch, Active = false, ZIndex = 1
         })
         local WallpaperRenderer = MakeWallpaperRenderer(Items, BodyW, H)
+        WallpaperRenderer.Visible = Window.IsOpen
         Items.WallpaperTint = MakeFrame({
             Parent = Items.WallpaperClip.Instance, Size = UDim2.fromScale(1, 1),
             Raw = Color3.new(0, 0, 0), Alpha = 0.22, Round = 14, OutlineFree = true, Z = 2
@@ -5917,17 +5920,24 @@ local Library = { } do
                 if Child:IsA("GuiObject") then Child.ZIndex += 42 end
             end
         end
-        local UrlRequest = 0
+        local UrlRequest, UrlThread = 0, nil
         local function LoadBackgroundUrl(Url)
             Url = tostring(Url):match("^%s*(.-)%s*$")
             UrlRequest += 1
             local Request = UrlRequest
-            if Url == "" then return end
-            Library:Thread(function()
+            WallpaperRenderer.Loading = Url ~= ""
+            if UrlThread and coroutine.status(UrlThread) ~= "dead" then
+                pcall(task.cancel, UrlThread)
+                if coroutine.status(UrlThread) == "dead" then
+                    Library.Threads[UrlThread], Library.UIThreads[UrlThread] = nil, nil
+                end
+            end
+            if Url == "" then WallpaperRenderer:Queue() return end
+            UrlThread = Library:Thread(function()
                 local Actions = Library.NativeActions
                 local function Load()
                     local Asset, Width, Height, Animation = Library:LoadBackgroundAsset(Url, function()
-                        return Request == UrlRequest and Items.Wallpaper.Instance.Parent ~= nil
+                        return not Library.Stopping and Request == UrlRequest and Items.Wallpaper.Instance.Parent ~= nil
                     end)
                     -- Commit only after download, format validation and image decoding succeed.
                     WallpaperRenderer:SetSource(Asset, Width, Height, Animation)
@@ -5935,15 +5945,14 @@ local Library = { } do
                     Library.WallpaperDimensions = Vector2.new(Width, Height)
                     Library:SetControlFlag("UIBackgroundUrl", Url)
                 end
+                local Ok, Failure = pcall(Load)
+                if Request ~= UrlRequest or Library.Unloaded or Library.Stopping then return end
+                WallpaperRenderer.Loading = false
+                WallpaperRenderer:Queue()
                 if Actions then
-                    local Ok, Failure = Actions:Run("background.load", Load, 12)
-                    if not Ok then
-                        Actions:Fail(tostring(Failure):match("background%.[%w_]+") or "background.load_failed", 12)
-                    end
-                else
-                    local Ok, Failure = pcall(Load)
-                    if not Ok then warn("[Nemesis] " .. tostring(Failure)) end
-                end
+                    Actions:Step("background.load", Ok, 12)
+                    if not Ok then Actions:Fail(tostring(Failure), 12) end
+                elseif not Ok then warn("[Nemesis] " .. tostring(Failure)) end
             end)
         end
         local UrlInput = Library.Textbox(BackgroundHost, {
@@ -5956,7 +5965,7 @@ local Library = { } do
         Library.SetFlags.UIBackgroundUrl = function(Value)
             if type(Value) ~= "string" or Value == "" then return end
             UrlInput.Items.Input.Instance.Text = Value
-            if Value == Library.WallpaperUrl then
+            if Value == Library.WallpaperUrl and WallpaperRenderer.Animation == Library.WallpaperAnimation then
                 Library:SetControlFlag("UIBackgroundUrl", Value)
                 return
             end
@@ -5966,7 +5975,7 @@ local Library = { } do
             { "GIF speed (0 = pause)", "GifSpeed", 0, 4, 1, "x", 0.05 },
             { "GIF loop start", "GifStart", 0, 99, 0, "%", 1 },
             { "GIF loop end", "GifEnd", 1, 100, 100, "%", 1 },
-            { "GIF smoothing", "GifSmooth", 0, 100, 0, "%", 1 }
+            { "GIF FPS limit", "GifFPS", 10, 60, 60, " FPS", 1 }
         } do
             local Key = Setting[2]
             local Control = Library.Slider(BackgroundHost, {
@@ -6270,6 +6279,8 @@ local Library = { } do
             if Library.Unloaded then return end
             if Bool and Session.UIBootRunning then return end
             Window.IsOpen = Bool
+            WallpaperRenderer.Visible = Bool
+            if Bool then WallpaperRenderer:Queue() end
             if Bool then Library:CompleteBootstrap() end
             Library:UpdateInputCapture()
 
