@@ -477,7 +477,7 @@ local Library = { } do
     Library.Threads = { }
     Library.RenderBindings = { }
     Library.LifecycleVersion = 1
-    Library.MediaVersion = 6
+    Library.MediaVersion = 7
     Library.CleanupTasks = { }
     Library.UICleanupTasks = { }
     Library.UIConnections, Library.UIThreads, Library.UIRenderBindings = {}, {}, {}
@@ -4499,6 +4499,7 @@ local Library = { } do
 
     function Library:LoadBackgroundAsset(Url, Alive)
         assert(Url:match("^https?://[^%s]+$") and #Url <= 2048, "background.invalid_url")
+        assert(not Library.Unloaded and not Library.Stopping and (not Alive or Alive()), "background.cancelled")
         local ImageUrl, ResolvedBody, Media = ResolveBackgroundUrl(Url)
         assert(not Library.Unloaded and (not Alive or Alive()), "background.cancelled")
         local Body = ResolvedBody or SafeHttpGet(ImageUrl, {
@@ -4610,13 +4611,9 @@ local Library = { } do
         self:InitAutoSave()
         local Config = self.AutoSave.Record and self.AutoSave.Record.Config
         local SavedUrl = Config and Config.UIBackgroundUrl
-        if type(SavedUrl) == "string" and SavedUrl:find("%S") then
-            if not self.WallpaperAsset or self.WallpaperUrl ~= SavedUrl then
-                local Asset, Width, Height, Animation = self:LoadBackgroundAsset(SavedUrl)
-                self.WallpaperAsset, self.WallpaperUrl, self.WallpaperAnimation = Asset, SavedUrl, Animation
-                self.WallpaperDimensions = Vector2.new(Width, Height)
-            end
-            return self.WallpaperAsset
+        -- Optional user media must never block construction of the recovery/settings UI.
+        if type(SavedUrl) == "string" and SavedUrl:find("%S") and self.WallpaperUrl ~= SavedUrl then
+            self.PendingWallpaperUrl = SavedUrl
         end
         if self.WallpaperAsset then
             if self.BootSession then
@@ -4667,6 +4664,28 @@ local Library = { } do
         end
         return Asset
     end
+    function Library:PreloadBootstrapWallpaper(Actions)
+        local Ok, Asset = pcall(self.PreloadWallpaper, self)
+        assert(not self.Unloaded and not self.Stopping, "library.unloaded")
+        local Warning
+        if not Ok or type(Asset) ~= "string" then
+            Warning = tostring(Asset)
+            self.LastWallpaperError = Warning
+            -- Empty Image is a valid neutral background; all controls stay reachable.
+            self.WallpaperAsset, self.WallpaperUrl, self.WallpaperAnimation = "", nil, nil
+            self.WallpaperDimensions = Vector2.new(1, 1)
+            Asset = ""
+        end
+        if Actions then
+            Actions:Step("wallpaper.preload", Warning == nil, 8)
+            if Warning then
+                local Code = Warning:match("background%.[%w_]+") or Warning:match("wallpaper%.[%w_]+") or Warning
+                Actions:Warn("wallpaper.fallback: " .. Code, 30)
+            end
+        end
+        return Asset, Warning
+    end
+
     local WallpaperCornerAsset
     local function GetWallpaperCornerAsset()
         if WallpaperCornerAsset then return WallpaperCornerAsset end
@@ -4939,7 +4958,7 @@ local Library = { } do
             self.Asset = Asset
             local Frame = self.Animation and self.Animation.Atlas and self.Animation.Frames[self.AnimationFrame]
             if Frame then Asset = Frame.Asset end
-            if State.Pixel > 1 then
+            if State.Pixel > 1 and Asset ~= "" then
                 local Key = Asset .. ":" .. tostring(self.AnimationFrame or 0) .. ":" .. tostring(Width) .. ":" .. tostring(Height) .. ":" .. tostring(State.Pixel)
                 if self.PixelKey ~= Key then
                     local Ok, Failure = pcall(function()
@@ -6250,7 +6269,7 @@ local Library = { } do
             Callback = LoadBackgroundUrl
         })
         LiftControl(UrlInput)
-        Library.Flags.UIBackgroundUrl = Library.WallpaperUrl or ""
+        Library.Flags.UIBackgroundUrl = Library.PendingWallpaperUrl or Library.WallpaperUrl or ""
         UrlInput.Items.Input.Instance.Text = Library.Flags.UIBackgroundUrl
         Library.SetFlags.UIBackgroundUrl = function(Value)
             if type(Value) ~= "string" or Value == "" then return end
@@ -6260,6 +6279,15 @@ local Library = { } do
                 return
             end
             LoadBackgroundUrl(Value)
+        end
+        if Library.PendingWallpaperUrl then
+            local Pending = Library.PendingWallpaperUrl
+            Library.PendingWallpaperUrl = nil
+            Library:Defer(function()
+                if not Library.Unloaded and not Library.Stopping and UrlRequest == 0 then
+                    LoadBackgroundUrl(Pending)
+                end
+            end)
         end
         for _, Setting in {
             { "GIF speed (0 = pause)", "GifSpeed", 0, 4, 1, "x", 0.05 },
@@ -12720,14 +12748,10 @@ local Library = { } do
             Session.UIPreflightReady = Ready
             Session.UIPreflightError = not Ready and tostring(Failure) or nil
             if Ready then
-                local Loaded, Asset = Actions:Run("wallpaper.preload", function()
-                    return Library:PreloadWallpaper()
-                end, 8)
-                Session.WallpaperReady = Loaded
-                Session.WallpaperAsset = Loaded and Asset or nil
-                Session.WallpaperError = not Loaded and tostring(Asset) or nil
-                if not Loaded then Actions:SetTitle("halt @ wallpaper.preload") end
-                if Loaded then Library:PreloadUISounds(Actions) end
+                local Asset, Warning = Library:PreloadBootstrapWallpaper(Actions)
+                Session.WallpaperReady, Session.WallpaperAsset = true, Asset
+                Session.WallpaperError, Session.WallpaperWarning = nil, Warning
+                Library:PreloadUISounds(Actions)
             else
                 Actions:SetTitle("halt @ ui.preflight")
             end
