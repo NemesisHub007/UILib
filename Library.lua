@@ -1635,19 +1635,6 @@ local Library = { } do
         local Report = { Errors = {}, Completed = false, Attempts = (Previous and Previous.Attempts or 0) + 1,
             Stopped = { Threads = 0, Connections = 0, RenderBindings = 0, Tweens = 0, Instances = 0 }, Remaining = {} }
         Library.UnloadReport = Report
-        if not Library.UnloadRetryButton and Library.Holder then
-            local Retry = Instance.new("TextButton")
-            Retry.Name = GenerateSafeName()
-            Retry.Text = "Retry Unload"
-            Retry.Size = UDim2.fromOffset(160, 32)
-            Retry.Position = UDim2.fromOffset(20, 140)
-            Retry.ZIndex = 100
-            Retry.BackgroundColor3 = Library.Theme.Section
-            Retry.TextColor3 = Library.Theme.Text
-            Retry.Parent = Library.Holder.Instance
-            Library.UnloadRetryButton = Retry
-            Library.UnloadRetryConnection = Retry.Activated:Connect(function() Library:Unload() end)
-        end
         local Actions = Library.NativeActions
         if Actions and Actions.OwnerWindow then Actions.OwnerWindow.ShowArrayList = true end
         local function Log(Name, Success)
@@ -1771,7 +1758,7 @@ local Library = { } do
         if #Report.Errors > 0 then return Halt() end
         Log("input/assets", true)
         Log("hui.mount: releasing", true)
-        -- The persistent native retry control remains usable even if final disconnect fails.
+        -- The existing menu Unload button retains its direct retry connection.
         Library.UnloadRecovery = true
         Threads(true)
         Connections(true)
@@ -1801,7 +1788,7 @@ local Library = { } do
             Clean("remaining-resources", function() error("Owned resources remain; retry Unload", 0) end)
             return Halt()
         end
-        -- Holder contains Actions list and the native retry button; it is always destroyed last.
+        -- Holder contains Actions list; it is always destroyed last.
         for _, Name in RootNames do
             local Root = rawget(Library, Name)
             if Root and Root.Instance then
@@ -2217,7 +2204,9 @@ local Library = { } do
     Library:OnUnload(function()
         Library.CursorSupport:Release()
         Library.CursorSupport.Ready = false
-        for _, Data in Library.VirtualInput do table.clear(Data) end
+        for _, Name in { "Objects", "Signals", "Pressed", "Hovered" } do
+            table.clear(Library.VirtualInput[Name])
+        end
     end, "ui")
 
     Library.Holder = Library:Create("ScreenGui", {
@@ -4598,7 +4587,7 @@ local Library = { } do
         end
         Library:Connect(RunService.Heartbeat, function(Delta)
             local Animation = Renderer.Animation
-            if Library.Unloaded or not Animation or not Host.Instance.Parent or #Animation.Frames < 2 then return end
+            if Library.Unloaded or Library.Stopping or not Animation or not Host.Instance.Parent or #Animation.Frames < 2 then return end
             local State = Renderer.State
             Renderer.AnimationTime += Delta * State.GifSpeed
             local Start = Animation.Duration * State.GifStart / 100
@@ -6109,9 +6098,19 @@ local Library = { } do
         local UnloadButton = Library.Button(UnloadSection, {
             Name = "Unload",
             Callback = function()
+                if Library.UnloadRecovery then return end
+                Library.LastUnloadClick = os.clock()
                 Library:Unload()
             end
         })
+        -- Keep the existing menu button usable after tracked UI connections disconnect.
+        Library.UnloadRetryConnection = UnloadButton.Items.Hit.Instance.Activated:Connect(function()
+            if Library.UnloadRecovery and not Library.Unloading
+                and os.clock() - (Library.LastUnloadClick or 0) > 0.3 then
+                Library.LastUnloadClick = os.clock()
+                Library:Unload()
+            end
+        end)
         -- Native controls use section layers; lift them into the profile popup.
         for _, Child in UnloadButton.Items.Row.Instance:GetDescendants() do
             if Child:IsA("GuiObject") then
