@@ -477,7 +477,7 @@ local Library = { } do
     Library.Threads = { }
     Library.RenderBindings = { }
     Library.LifecycleVersion = 1
-    Library.MediaVersion = 5
+    Library.MediaVersion = 6
     Library.CleanupTasks = { }
     Library.UICleanupTasks = { }
     Library.UIConnections, Library.UIThreads, Library.UIRenderBindings = {}, {}, {}
@@ -4071,7 +4071,7 @@ local Library = { } do
     -- Decode locally: external GIF URLs never go through a conversion service.
     local DecodeBackgroundGif, EncodeBackgroundPng
     do
-        function DecodeBackgroundGif(Body, Alive)
+        function DecodeBackgroundGif(Body, Alive, OnFrame)
             local Pos, Work = 7, 0
             local function Check()
                 assert(not Library.Unloaded and (not Alive or Alive()), "background.cancelled")
@@ -4213,7 +4213,8 @@ local Library = { } do
                     end
                 else
                     assert(Marker == 44, "background.invalid_gif_block")
-                    assert(#Frames < 300 and (#Frames + 1) * Width * Height * 4 <= 64 * 1024 * 1024,
+                    assert(#Frames < 1200, "background.gif_frame_limit")
+                    assert(OnFrame or (#Frames + 1) * Width * Height * 4 <= 64 * 1024 * 1024,
                         "background.gif_memory_limit")
                     local X, Y, W, H = Word(), Word(), Word(), Word()
                     assert(W > 0 and H > 0 and X + W <= Width and Y + H <= Height,
@@ -4254,7 +4255,9 @@ local Library = { } do
                     local Snapshot = buffer.create(buffer.len(Canvas))
                     buffer.copy(Snapshot, 0, Canvas)
                     Duration += Delay
-                    Frames[#Frames + 1] = { Pixels = Snapshot, Delay = Delay, Ends = Duration }
+                    local Frame = { Pixels = Snapshot, Delay = Delay, Ends = Duration }
+                    Frames[#Frames + 1] = Frame
+                    if OnFrame then OnFrame(Frame, Width, Height) end
                     Previous = { X = X, Y = Y, W = W, H = H, Disposal = Disposal,
                         Background = Transparent ~= nil and 0 or (Global and Global[Background] or 0) }
                     Delay, Disposal, Transparent = 0.1, 0, nil
@@ -4311,40 +4314,58 @@ local Library = { } do
         end
     end
 
-    local function BuildBackgroundAtlas(Animation, Alive)
-        local Width, Height = Animation.Width, Animation.Height
-        local Columns, Rows = math.floor(1024 / Width), math.floor(1024 / Height)
-        local Capacity = Columns * Rows
+    local function BuildBackgroundAtlas(Body, Alive)
         local Register = getcustomasset or getsynasset
         assert(Register and type(writefile) == "function", "background.assets_unavailable")
-        for First = 1, #Animation.Frames, Capacity do
+        local Pixels, Width, Height, Columns, Rows, Count, Pending
+        local Sheets, Ready, Total = {}, {}, 0
+        local function Flush()
+            if not Pixels or Count == 0 then return end
             assert(not Library.Unloaded and (not Alive or Alive()), "background.cancelled")
-            local Count = math.min(Capacity, #Animation.Frames - First + 1)
             local SheetWidth = math.min(Columns, Count) * Width
             local SheetHeight = math.ceil(Count / Columns) * Height
-            local Pixels = buffer.create(SheetWidth * SheetHeight * 4)
-            for Index = 0, Count - 1 do
-                local X, Y = (Index % Columns) * Width, math.floor(Index / Columns) * Height
-                local Frame = Animation.Frames[First + Index]
-                for Row = 0, Height - 1 do
-                    buffer.copy(Pixels, ((Y + Row) * SheetWidth + X) * 4, Frame.Pixels, Row * Width * 4, Width * 4)
+            -- A short last row/sheet needs a tightly packed PNG buffer.
+            local Packed = Pixels
+            if SheetWidth ~= Columns * Width or SheetHeight ~= Rows * Height then
+                Packed = buffer.create(SheetWidth * SheetHeight * 4)
+                for Y = 0, SheetHeight - 1 do
+                    buffer.copy(Packed, Y * SheetWidth * 4, Pixels, Y * Columns * Width * 4, SheetWidth * 4)
                 end
-                Frame.Offset = Vector2.new(X, Y)
             end
             local Path = Library.AssetsFolder .. "/gif-sheet-" .. HttpService:GenerateGUID(false) .. ".png"
-            writefile(Path, EncodeBackgroundPng(Pixels, SheetWidth, SheetHeight, Alive))
+            writefile(Path, EncodeBackgroundPng(Packed, SheetWidth, SheetHeight, Alive))
             local Asset = Register(Path)
-            local Loaded = false
-            ContentProvider:PreloadAsync({ Asset }, function(_, Status) Loaded = Status == Enum.AssetFetchStatus.Success end)
-            assert(Loaded, "background.gif_sheet_load_failed")
-            for Index = 0, Count - 1 do
-                local Frame = Animation.Frames[First + Index]
-                Frame.Asset, Frame.Pixels = Asset, nil -- no retained RGBA buffers during playback
+            Sheets[#Sheets + 1] = Asset
+            -- Later sheets load on demand; do not preload an entire long GIF into VRAM.
+            if #Sheets <= 2 then
+                local Loaded = false
+                ContentProvider:PreloadAsync({ Asset }, function(_, Status) Loaded = Status == Enum.AssetFetchStatus.Success end)
+                assert(Loaded, "background.gif_sheet_load_failed")
+                Ready[#Sheets] = true
             end
-            task.wait()
+            for _, Frame in Pending do Frame.Asset, Frame.Sheet = Asset, #Sheets end
+            Pixels, Pending, Count = nil, nil, 0
         end
-        Animation.Atlas = true
-        return Animation.Frames[1].Asset
+        local Animation = DecodeBackgroundGif(Body, Alive, function(Frame, W, H)
+            Width, Height = W, H
+            Total += W * H * 4
+            assert(Total <= 256 * 1024 * 1024, "background.gif_texture_budget_exceeded")
+            if not Pixels then
+                Columns, Rows = math.floor(1024 / W), math.floor(1024 / H)
+                Pixels, Pending, Count = buffer.create(Columns * W * Rows * H * 4), {}, 0
+            end
+            local X, Y = (Count % Columns) * W, math.floor(Count / Columns) * H
+            for Row = 0, H - 1 do
+                buffer.copy(Pixels, ((Y + Row) * Columns * W + X) * 4, Frame.Pixels, Row * W * 4, W * 4)
+            end
+            Frame.Offset, Frame.Pixels = Vector2.new(X, Y), nil
+            Pending[#Pending + 1] = Frame
+            Count += 1
+            if Count == Columns * Rows then Flush() end
+        end)
+        Flush()
+        Animation.Atlas, Animation.Sheets, Animation.ReadySheets = true, Sheets, Ready
+        return Animation
     end
 
     local function ResolveBackgroundUrl(Url)
@@ -4371,6 +4392,43 @@ local Library = { } do
                 and (ImageHost == "pinimg.com" or ImageHost:match("%.pinimg%.com$")) then return Value end
             return nil
         end
+        local ExpectedVideo = false
+        local function PinId(Value)
+            return type(Value) == "string" and Value:match("^https?://[^/]+/pin/(%d+)") or nil
+        end
+        for Attributes, Json in Page:gmatch("<script([^>]*)>(.-)</script>") do
+            if Attributes:find("application/ld+json", 1, true) then
+                local Ok, Data = pcall(HttpService.JSONDecode, HttpService, Json)
+                local function Find(Value, Bound, Depth)
+                    if type(Value) ~= "table" or Depth > 20 then return nil end
+                    local Id = PinId(Value["@id"] or Value.url)
+                    if not Id and type(Value.mainEntityOfPage) == "table" then Id = PinId(Value.mainEntityOfPage["@id"]) end
+                    if Id then Bound = Id == Pin end
+                    local Type = Value["@type"]
+                    local IsVideo = Type == "VideoObject" or (type(Type) == "table" and table.find(Type, "VideoObject") ~= nil)
+                    if IsVideo and Bound then
+                        ExpectedVideo = true
+                        local VideoUrl = ImageUrl(Value.contentUrl)
+                        if VideoUrl and (VideoUrl:match("%.mp4[%?#]?") or VideoUrl:match("%.webm[%?#]?")) then
+                            local function Dimension(V)
+                                return type(V) == "number" and V or (type(V) == "string" and tonumber(V:match("%d+"))) or nil
+                            end
+                            return VideoUrl, { Kind = "Video", Width = Dimension(Value.width), Height = Dimension(Value.height) }
+                        end
+                    end
+                    for _, Child in Value do
+                        local Url, Meta = Find(Child, Bound, Depth + 1)
+                        if Url then return Url, Meta end
+                    end
+                    return nil
+                end
+                if Ok then
+                    local Url, Meta = Find(Data, false, 0)
+                    if Url then return Url, nil, Meta end
+                end
+            end
+        end
+
         -- Select media belonging to this pin, not a recommendation elsewhere on the page.
         local Props = Page:match('<script[^>]-id="__PWS_INITIAL_PROPS__"[^>]*>(.-)</script>')
         if Props then
@@ -4380,6 +4438,8 @@ local Library = { } do
             local Best, Score
             local function Visit(Value, Depth)
                 if type(Value) ~= "table" or Depth > 25 then return end
+                if Value.is_video == true or type(Value.videos) == "table"
+                    or (type(Value.__typename) == "string" and Value.__typename:find("Video", 1, true)) then ExpectedVideo = true end
                 if type(Value.url) == "string" then
                     local Url = ImageUrl(Value.url)
                     local IsFile = Url and (Url:match("%.mp4[%?#]?") or Url:match("%.webm[%?#]?"))
@@ -4408,6 +4468,7 @@ local Library = { } do
             end
         end
 
+        assert(not ExpectedVideo, "background.pinterest_video_not_found")
         local TwitterImage
         for Attributes in Page:gmatch("<[mM][eE][tT][aA]%s+([^>]+)>") do
             local Values = {}
@@ -4461,7 +4522,10 @@ local Library = { } do
                 Probe.Video, Probe.Playing = Asset, true
                 local Deadline = os.clock() + 12
                 while not Probe.IsLoaded do
+                    local CheckStarted = os.clock()
                     assert(not Library.Unloaded and not Library.Stopping and (not Alive or Alive()), "background.cancelled")
+                    Deadline += os.clock() - CheckStarted -- menu-hidden loading waits do not consume the decoder timeout
+                    if Probe.IsLoaded then break end
                     assert(os.clock() < Deadline, "background.video_decoder_unavailable")
                     task.wait(0.05)
                 end
@@ -4488,9 +4552,9 @@ local Library = { } do
         end
         local Extension, Width, Height, Animation
         if Body:sub(1, 6) == "GIF87a" or Body:sub(1, 6) == "GIF89a" then
-            Animation = DecodeBackgroundGif(Body, Alive)
-            Width, Height, Extension = Animation.Width, Animation.Height, ".png"
-            local Asset = BuildBackgroundAtlas(Animation, Alive)
+            Animation = BuildBackgroundAtlas(Body, Alive)
+            Width, Height = Animation.Width, Animation.Height
+            local Asset = Animation.Frames[1].Asset
             assert(not Library.Unloaded and (not Alive or Alive()), "background.cancelled")
             return Asset, Width, Height, Animation
         elseif Body:sub(1, 8) == string.char(137, 80, 78, 71, 13, 10, 26, 10) then
@@ -4776,6 +4840,23 @@ local Library = { } do
             local Time = Start + (Finished and (Duration - 0.000001) or Renderer.AnimationTime % Duration)
             local Frame = 1
             while Frame < #Animation.Frames and Time >= Animation.Frames[Frame].Ends do Frame += 1 end
+            if Animation.Atlas and Animation.Sheets and Animation.ReadySheets and not Renderer.Prefetching then
+                local Sheet = (Animation.Frames[Frame].Sheet or 0) + 1
+                local Asset = Animation.Sheets[Sheet]
+                if Asset and not Animation.ReadySheets[Sheet] then
+                    Renderer.Prefetching = true
+                    Library:Thread(function()
+                        if not Library.Unloaded and not Library.Stopping and Renderer.Visible ~= false and Renderer.Animation == Animation then
+                            local Loaded = false
+                            pcall(function()
+                                ContentProvider:PreloadAsync({ Asset }, function(_, Status) Loaded = Status == Enum.AssetFetchStatus.Success end)
+                            end)
+                            Animation.ReadySheets[Sheet] = Loaded or "failed"
+                        end
+                        Renderer.Prefetching = false
+                    end)
+                end
+            end
             if Renderer.AnimationFrame == Frame then return end
             local Ok, Failure = pcall(function()
                 -- Upload the original RGBA frame, once, only when its index changes.
@@ -6140,8 +6221,11 @@ local Library = { } do
             if Url == "" then WallpaperRenderer:Queue() return end
             UrlThread = Library:Thread(function()
                 local Actions = Library.NativeActions
+                local LoadedKind
                 local function Load()
                     local Asset, Width, Height, Animation = Library:LoadBackgroundAsset(Url, function()
+                        while not Window.IsOpen and not Library.Stopping and Request == UrlRequest
+                            and Items.Wallpaper.Instance.Parent ~= nil do task.wait(0.1) end
                         return not Library.Stopping and Request == UrlRequest and Items.Wallpaper.Instance.Parent ~= nil
                     end)
                     -- Commit only after download, format validation and image decoding succeed.
@@ -6149,14 +6233,15 @@ local Library = { } do
                     Library.WallpaperAsset, Library.WallpaperUrl, Library.WallpaperAnimation = Asset, Url, Animation
                     Library.WallpaperDimensions = Vector2.new(Width, Height)
                     Library:SetControlFlag("UIBackgroundUrl", Url)
+                    LoadedKind = Animation and (Animation.Kind == "Video" and "video" or "gif") or "image"
                 end
                 local Ok, Failure = pcall(Load)
                 if Request ~= UrlRequest or Library.Unloaded or Library.Stopping then return end
                 WallpaperRenderer.Loading = false
                 WallpaperRenderer:Queue()
                 if Actions then
-                    Actions:Step("background.load", Ok, 12)
-                    if not Ok then Actions:Fail(tostring(Failure), 12) end
+                    Actions:Step("background." .. (LoadedKind or "load") .. (Ok and ".loaded" or ".failed"), Ok, 12)
+                    if not Ok then Actions:Fail(tostring(Failure):match("background%.[%w_]+") or tostring(Failure), 12) end
                 elseif not Ok then warn("[Nemesis] " .. tostring(Failure)) end
             end)
         end
