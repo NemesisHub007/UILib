@@ -7,7 +7,9 @@ local Env = GetEnv()
 if Env.Nemesis and Env.Nemesis.Unload then
     local Ok, Report = pcall(function() return Env.Nemesis:Unload() end)
     if not Ok or (type(Report) == "table" and Report.Completed == false) then
-        error("[Nemesis] Previous unload is incomplete; retry its Unload before loading another copy.", 0)
+        local Old = Env.Nemesis
+        if Old.NativeActions then pcall(Old.NativeActions.Fail, Old.NativeActions, "unload.incomplete: retry Unload", 30) end
+        return Old -- keep the recovery UI; never initialize a second controller over failed hooks
     end
 end
 
@@ -476,6 +478,14 @@ local Library = { } do
     Library.RenderBindings = { }
     Library.LifecycleVersion = 1
     Library.CleanupTasks = { }
+    Library.UICleanupTasks = { }
+    Library.UIConnections, Library.UIThreads, Library.UIRenderBindings = {}, {}, {}
+    -- Internal library callbacks keep the recovery UI alive; application callbacks stop.
+    local LibrarySource = debug.info(1, "s")
+    local function IsUICallback(Callback)
+        local Ok, Source = pcall(debug.info, Callback, "s")
+        return Ok and Source == LibrarySource
+    end
     Library.ActiveTweens = { }
     Library.ExternalInstances = { }
     Library.ThemingStuff = { }
@@ -624,20 +634,28 @@ local Library = { } do
     end
 
     local function OwnedCallback(Callback)
+        local UI = IsUICallback(Callback)
         return function(...)
-            if Library.Unloaded then return end
+            if Library.Unloaded or (Library.Stopping and not UI) then return end
             local Thread = coroutine.running()
             local AlreadyOwned = Library.Threads[Thread]
             Library.Threads[Thread] = true
             -- Engine signals ignore return values; avoid an allocation on every event/frame.
             local Ok, Failure = pcall(Callback, ...)
             if not AlreadyOwned then Library.Threads[Thread] = nil end
-            if not Ok and not Library.Unloaded then error(Failure, 0) end
+            if not Ok and not Library.Unloaded then
+                if Library.Stopping then
+                    Library.LastCallbackError = tostring(Failure)
+                    if Library.NativeActions then pcall(Library.NativeActions.Fail, Library.NativeActions, "unload.ui: " .. tostring(Failure), 30) end
+                else error(Failure, 0) end
+            end
         end
     end
 
     Library.Connect = function(Self, Signal, Callback)
         if Library.Unloaded then return nil end
+        local UI = IsUICallback(Callback)
+        if Library.Stopping and not UI then return nil end
         Callback = OwnedCallback(Callback)
         local VirtualSignal
         if type(Signal) == "string" and Self.Instance then
@@ -702,24 +720,26 @@ local Library = { } do
             table.insert(Events[VirtualSignal.Name], { Callback = VirtualCallback, Connection = Connection })
         end
         table.insert(Library.Connections, Connection)
+        Library.UIConnections[Connection] = UI
         return Connection
     end
 
     local function ScheduleOwned(Mode, Seconds, Function, ...)
-        if Library.Unloaded then return nil end
+        if Library.Unloaded or (Library.Stopping and not IsUICallback(Function)) then return nil end
         assert(type(Function) == "function", "Expected a task callback")
         local Thread
         Thread = coroutine.create(function(...)
-            if not Library.Unloaded then
+            if not Library.Unloaded and (not Library.Stopping or IsUICallback(Function)) then
                 local Ok, Failure = pcall(Function, ...)
                 if not Ok and not Library.Unloaded then
                     Library.LastThreadError = tostring(Failure)
-                    warn("[Nemesis] task: " .. tostring(Failure))
+                    if not Library.Stopping then warn("[Nemesis] task: " .. tostring(Failure)) end
                 end
             end
-            Library.Threads[Thread] = nil
+            Library.Threads[Thread], Library.UIThreads[Thread] = nil, nil
         end)
         Library.Threads[Thread] = true
+        Library.UIThreads[Thread] = IsUICallback(Function)
         if Mode == "delay" then task.delay(Seconds, Thread, ...)
         elseif Mode == "defer" then task.defer(Thread, ...)
         else task.spawn(Thread, ...) end
@@ -731,7 +751,7 @@ local Library = { } do
     Library.Delay = function(Self, Seconds, Function, ...) return ScheduleOwned("delay", Seconds, Function, ...) end
 
     Library.RunOwned = function(Self, Function, ...)
-        if Library.Unloaded then return nil end
+        if Library.Unloaded or (Library.Stopping and not IsUICallback(Function)) then return nil end
         local Thread = coroutine.running()
         local AlreadyOwned = Library.Threads[Thread]
         Library.Threads[Thread] = true
@@ -744,6 +764,7 @@ local Library = { } do
     Library.SafeCall = function(Self, Function, ...)
         if Library.Unloaded then return false, "library.unloaded" end
         if type(Function) ~= "function" then return end
+        if Library.Stopping and not IsUICallback(Function) then return false, "library.stopping" end
 
         local Success, Result = pcall(Function, ...)
         if not Success then Library.LastCallbackError = Result end
@@ -1569,13 +1590,13 @@ local Library = { } do
         end
     end
 
-    Library.OnUnload = function(Self, Callback)
+    Library.OnUnload = function(Self, Callback, Phase)
         assert(type(Callback) == "function", "OnUnload expects a function")
         if Library.Unloaded then
             local Ok, Failure = pcall(Callback)
             if not Ok then Library.LastCleanupError = tostring(Failure) end
         else
-            table.insert(Library.CleanupTasks, Callback)
+            table.insert(Phase == "ui" and Library.UICleanupTasks or Library.CleanupTasks, Callback)
         end
         return Callback
     end
@@ -1594,57 +1615,143 @@ local Library = { } do
     end
 
     Library.BindRenderStep = function(Self, Name, Priority, Callback)
-        if Library.Unloaded then return false end
+        if Library.Unloaded or (Library.Stopping and not IsUICallback(Callback)) then return false end
         RunService:BindToRenderStep(Name, Priority, OwnedCallback(Callback))
         Library.RenderBindings[Name] = true
+        Library.UIRenderBindings[Name] = IsUICallback(Callback)
         return true
     end
 
     Library.UnbindRenderStep = function(Self, Name)
         RunService:UnbindFromRenderStep(Name)
-        Library.RenderBindings[Name] = nil
+        Library.RenderBindings[Name], Library.UIRenderBindings[Name] = nil, nil
     end
 
     Library.Unload = function(Self)
         if Library.UnloadReport and Library.UnloadReport.Completed then return Library.UnloadReport end
         if Library.Unloading then return Library.UnloadReport end
-        Library.Unloaded, Library.Unloading = true, true
+        Library.Unloading, Library.Stopping = true, true
         local Previous = Library.UnloadReport
         local Report = { Errors = {}, Completed = false, Attempts = (Previous and Previous.Attempts or 0) + 1,
             Stopped = { Threads = 0, Connections = 0, RenderBindings = 0, Tweens = 0, Instances = 0 }, Remaining = {} }
         Library.UnloadReport = Report
-        local function Clean(Name, Callback)
-            local Ok, Failure = pcall(Callback)
-            if not Ok then table.insert(Report.Errors, { Name = Name, Error = tostring(Failure) }) end
-            return Ok
+        if not Library.UnloadRetryButton and Library.Holder then
+            local Retry = Instance.new("TextButton")
+            Retry.Name = GenerateSafeName()
+            Retry.Text = "Retry Unload"
+            Retry.Size = UDim2.fromOffset(160, 32)
+            Retry.Position = UDim2.fromOffset(20, 140)
+            Retry.ZIndex = 100
+            Retry.BackgroundColor3 = Library.Theme.Section
+            Retry.TextColor3 = Library.Theme.Text
+            Retry.Parent = Library.Holder.Instance
+            Library.UnloadRetryButton = Retry
+            Library.UnloadRetryConnection = Retry.Activated:Connect(function() Library:Unload() end)
         end
-        -- Detach future event/frame dispatch before cancelling callbacks already in progress.
-        local Retained = { }
-        for _, Connection in Library.Connections do
-            if Clean("connection", function() Connection:Disconnect() end) then
-                Report.Stopped.Connections += 1
-            else table.insert(Retained, Connection) end
-        end
-        Library.Connections = Retained
-        for Name in Library.RenderBindings do
-            if Clean("render-binding:" .. Name, function() Library:UnbindRenderStep(Name) end) then
-                Report.Stopped.RenderBindings += 1
+        local Actions = Library.NativeActions
+        if Actions and Actions.OwnerWindow then Actions.OwnerWindow.ShowArrayList = true end
+        local function Log(Name, Success)
+            if Actions then
+                pcall(Actions.SetVisible, Actions, true)
+                pcall(Actions.Step, Actions, "unload." .. Name, Success, 30)
+                task.wait(0.05) -- let the Actions list render before the next teardown stage
             end
         end
-        local Current = coroutine.running()
-        for Thread in Library.Threads do
-            if Thread == Current or coroutine.status(Thread) == "dead" then
-                Library.Threads[Thread] = nil
-            elseif Clean("thread", function() task.cancel(Thread) end) then
-                if coroutine.status(Thread) == "dead" then
-                    Library.Threads[Thread] = nil
-                    Report.Stopped.Threads += 1
-                else
-                    table.insert(Report.Errors, { Name = "thread", Error = "Task remained alive after cancellation" })
+        local function Clean(Name, Callback)
+            local Ok, Failure = pcall(Callback)
+            if Ok and Failure == false then Ok, Failure = false, "Cleanup returned false" end
+            if not Ok then
+                table.insert(Report.Errors, { Name = Name, Error = tostring(Failure) })
+                Log(Name .. ": " .. tostring(Failure), false)
+            end
+            return Ok
+        end
+        local function Callbacks(Store)
+            -- Remove successful callbacks immediately; a retry runs only failures.
+            for Index = #Store, 1, -1 do
+                if Clean("callback-" .. Index, Store[Index]) then table.remove(Store, Index) end
+            end
+        end
+        local function Connections(UI)
+            for Index = #Library.Connections, 1, -1 do
+                local Connection = Library.Connections[Index]
+                if (Library.UIConnections[Connection] == true) == UI then
+                    if Clean("connection", function() Connection:Disconnect() end) then
+                        table.remove(Library.Connections, Index)
+                        Library.UIConnections[Connection] = nil
+                        Report.Stopped.Connections += 1
+                    end
                 end
             end
         end
+        local Current = coroutine.running()
+        local function Threads(UI)
+            for Thread in Library.Threads do
+                if Thread == Current or coroutine.status(Thread) == "dead" then
+                    Library.Threads[Thread], Library.UIThreads[Thread] = nil, nil
+                elseif (Library.UIThreads[Thread] == true) == UI then
+                    if Clean("thread", function()
+                        task.cancel(Thread)
+                        assert(coroutine.status(Thread) == "dead", "Task remained alive after cancellation")
+                    end) then
+                        Library.Threads[Thread], Library.UIThreads[Thread] = nil, nil
+                        Report.Stopped.Threads += 1
+                    end
+                end
+            end
+        end
+        local RootNames = { "PopupHolder", "UnusedHolder", "InputShieldHolder", "AudioHolder", "Holder" }
+        local function IsUI(Object)
+            if Library.CursorSupport and Object == Library.CursorSupport.Gui then return true end
+            for _, Name in RootNames do
+                local Root = rawget(Library, Name)
+                if Root and Root.Instance and (Object == Root.Instance or Object:IsDescendantOf(Root.Instance)) then return true end
+            end
+            return false
+        end
+        local function External(UI)
+            for Object in Library.ExternalInstances do
+                local RootObject = false
+                for _, Name in RootNames do
+                    local Root = rawget(Library, Name)
+                    if Root and Object == Root.Instance then RootObject = true break end
+                end
+                if not RootObject and IsUI(Object) == UI and Clean("external-instance", function() Object:Destroy() end) then
+                    Library.ExternalInstances[Object] = nil
+                    Report.Stopped.Instances += 1
+                end
+            end
+        end
+        local function Halt()
+            Library.Unloading = false
+            -- Stopping stays set: feature callbacks cannot restart while UI/retry stays live.
+            Report.Remaining.CleanupTasks = #Library.CleanupTasks + #Library.UICleanupTasks
+            Report.Remaining.Errors = #Report.Errors
+            if Actions then pcall(Actions.SetTitle, Actions, "Unload failed - retry Unload") end
+            Log("incomplete; retry Unload", false)
+            return Report
+        end
+        Log("begin", true)
+        -- Stop application workers and restore feature hooks/state before touching UI ownership.
+        Threads(false)
+        Connections(false)
+        for Name in Library.RenderBindings do
+            if not Library.UIRenderBindings[Name] and Clean("render-binding:" .. Name, function() Library:UnbindRenderStep(Name) end) then
+                Report.Stopped.RenderBindings += 1
+            end
+        end
+        Callbacks(Library.CleanupTasks)
+        External(false)
+        Log("features/hooks", #Report.Errors == 0)
+        if #Report.Errors > 0 then return Halt() end
         if Library.AutoSave then Library.AutoSave.Busy = false end
+        if Library.SaveAutoSettings and Library.AutoSave and Library.AutoSave.Ready then
+            Clean("autosave", function()
+                if not Library.SettingsMatchSaved or not Library:SettingsMatchSaved() then
+                    assert(Library:SaveAutoSettings(true) ~= false, "settings save failed")
+                end
+            end)
+        end
         if Library.ReleaseInputCapture then
             Clean("input", function()
                 local Ok, Failure = Library:ReleaseInputCapture()
@@ -1652,97 +1759,101 @@ local Library = { } do
             end)
         end
         if Library.CancelKeyCapture then Clean("key-capture", function() Library:CancelKeyCapture() end) end
-        if Library.PendingAuth and Clean("auth", function() Library.PendingAuth:Destroy() end) then Library.PendingAuth = nil end
-        if Library.PendingBootBackdrop and Clean("pending-backdrop", function() Library.PendingBootBackdrop:Destroy() end) then
-            Library.PendingBootBackdrop = nil
-        end
-        if Library.BootSession and Library.BootSession.Backdrop then
-            if Clean("boot-backdrop", function() Library.BootSession.Backdrop:Destroy() end) then Library.BootSession.Backdrop = nil end
-        end
-        -- Keep failed cleanup callbacks (including hook restoration) available for a retry.
-        local FailedCallbacks = { }
-        for Index = #Library.CleanupTasks, 1, -1 do
-            if not Clean("callback-" .. Index, Library.CleanupTasks[Index]) then
-                table.insert(FailedCallbacks, 1, Library.CleanupTasks[Index])
+        if #Report.Errors > 0 then return Halt() end
+        -- These callbacks own the GIF image and cursor, not application hooks.
+        Callbacks(Library.UICleanupTasks)
+        if #Report.Errors > 0 then return Halt() end
+        Clean("input-state", function()
+            local Guard, Cursor = Library.InputGuard, Library.CursorSupport
+            assert(not Guard or not (Guard.Active or Guard.ActionBound or Guard.Mouse), "Input capture remains active")
+            assert(not Cursor or not (Cursor.Active or Cursor.SavedMouse), "Cursor state was not restored")
+        end)
+        if #Report.Errors > 0 then return Halt() end
+        Log("input/assets", true)
+        Log("hui.mount: releasing", true)
+        -- The persistent native retry control remains usable even if final disconnect fails.
+        Library.UnloadRecovery = true
+        Threads(true)
+        Connections(true)
+        for Name in Library.RenderBindings do
+            if Clean("render-binding:" .. Name, function() Library:UnbindRenderStep(Name) end) then
+                Library.UIRenderBindings[Name] = nil
             end
-        end
-        Library.CleanupTasks = FailedCallbacks
-        -- Saving may touch disk; do it only after all ongoing activity has stopped.
-        if Library.SaveAutoSettings and Library.AutoSave and Library.AutoSave.Ready then
-            Clean("autosave", function()
-                if not Library.SettingsMatchSaved or not Library:SettingsMatchSaved() then Library:SaveAutoSettings(true) end
-            end)
         end
         for Tween in Library.ActiveTweens do
             if Clean("tween", function() Tween:Cancel(); Tween:Destroy() end) then
                 Library.ActiveTweens[Tween] = nil
                 Report.Stopped.Tweens += 1
-            else Library.ActiveTweens[Tween] = true end
-        end
-        for Object in Library.ExternalInstances do
-            if Clean("external-instance", function() Object:Destroy() end) then
-                Library.ExternalInstances[Object] = nil
-                Report.Stopped.Instances += 1
             end
         end
-        local RootNames = { "Holder", "PopupHolder", "UnusedHolder", "InputShieldHolder", "AudioHolder" }
+        if #Report.Errors > 0 then return Halt() end
+        if Library.PendingAuth and Clean("auth", function() Library.PendingAuth:Destroy() end) then Library.PendingAuth = nil end
+        if Library.PendingBootBackdrop and Clean("pending-backdrop", function() Library.PendingBootBackdrop:Destroy() end) then Library.PendingBootBackdrop = nil end
+        if Library.BootSession and Library.BootSession.Backdrop then
+            if Clean("boot-backdrop", function() Library.BootSession.Backdrop:Destroy() end) then Library.BootSession.Backdrop = nil end
+        end
+        if #Report.Errors > 0 then return Halt() end
+        -- Take the UI assets out of the generic registry before destroying the roots.
+        External(true)
+        if #Report.Errors > 0 then return Halt() end
+        if next(Library.Threads) or #Library.Connections > 0 or next(Library.RenderBindings)
+            or next(Library.ActiveTweens) or #Library.CleanupTasks > 0 or #Library.UICleanupTasks > 0 then
+            Clean("remaining-resources", function() error("Owned resources remain; retry Unload", 0) end)
+            return Halt()
+        end
+        -- Holder contains Actions list and the native retry button; it is always destroyed last.
         for _, Name in RootNames do
             local Root = rawget(Library, Name)
             if Root and Root.Instance then
-                if Clean("gui:" .. Name, function() Root.Instance:Destroy() end) then
-                    Library[Name] = nil
-                    if Name == "AudioHolder" then Library.AudioFolder = nil end
-                    Report.Stopped.Instances += 1
-                end
+                if not Clean("gui:" .. Name, function() Root.Instance:Destroy() end) then return Halt() end
+                Library.ExternalInstances[Root.Instance] = nil
+                Library[Name] = nil
+                if Name == "AudioHolder" then Library.AudioFolder = nil end
+                Report.Stopped.Instances += 1
             end
         end
-        local function Count(Store)
-            local Total = 0
-            for _ in Store do Total += 1 end
-            return Total
+        if Library.UnloadRetryConnection then
+            pcall(function() Library.UnloadRetryConnection:Disconnect() end)
+            Library.UnloadRetryConnection = nil
         end
-        for Thread in Library.Threads do
-            if coroutine.status(Thread) == "dead" then Library.Threads[Thread] = nil end
+        Library.Unloaded, Library.Unloading = true, false
+        Report.Completed = true
+        for _, Name in { "OpenFrames", "TouchButtons", "TouchShields", "Windows", "ActionPanels", "KeybindSources",
+            "KeybindPanels", "SetFlags", "Flags", "Searchables", "ThemingStuff", "ThemeMap", "AccentGradients",
+            "AccentShadows", "Notifs", "PixelTexts", "AutoSaveVisualFlags", "AutoSaveControlSnapshots", "RestingValues", "Baselines",
+            "FadeTokens", "FadeOwners", "ActiveMenuDrags", "Preloaded", "ExperienceInfo", "StartupActions",
+            "UIConnections", "UIThreads", "UIRenderBindings" } do
+            local Store = rawget(Library, Name)
+            if type(Store) == "table" then table.clear(Store) end
         end
-        Report.Remaining.Threads = Count(Library.Threads)
-        Report.Remaining.Connections = #Library.Connections
-        Report.Remaining.RenderBindings = Count(Library.RenderBindings)
-        Report.Remaining.Tweens = Count(Library.ActiveTweens)
-        Report.Remaining.Instances = Count(Library.ExternalInstances)
-        for _, Name in RootNames do if rawget(Library, Name) then Report.Remaining.Instances += 1 end end
-        Report.Remaining.CleanupTasks = #Library.CleanupTasks
-        local Guard = rawget(Library, "InputGuard")
-        Report.Remaining.Input = (Guard and (Guard.Active or Guard.ActionBound or Guard.Mouse)) and 1 or 0
-        local Cursor = rawget(Library, "CursorSupport")
-        if Cursor and (Cursor.Active or Cursor.SavedMouse) then Report.Remaining.Input += 1 end
-        Report.Remaining.Boot = (Library.PendingAuth and 1 or 0) + (Library.PendingBootBackdrop and 1 or 0)
-            + (Library.BootSession and Library.BootSession.Backdrop and 1 or 0)
-        local Remaining = 0
-        for _, Total in Report.Remaining do Remaining += Total end
-        Report.Completed = #Report.Errors == 0 and Remaining == 0
-        if Report.Completed then
-            for _, Name in { "OpenFrames", "TouchButtons", "TouchShields", "Windows", "ActionPanels", "KeybindSources",
-                "KeybindPanels", "SetFlags", "Flags", "Searchables", "ThemingStuff", "ThemeMap", "AccentGradients",
-                "AccentShadows", "Notifs", "PixelTexts", "AutoSaveVisualFlags", "AutoSaveControlSnapshots", "RestingValues", "Baselines",
-                "FadeTokens", "FadeOwners", "ActiveMenuDrags", "Preloaded", "ExperienceInfo", "StartupActions" } do
-                local Store = rawget(Library, Name)
-                if type(Store) == "table" then table.clear(Store) end
-            end
-            Library.PendingAuth, Library.PendingBootBackdrop, Library.BootSession, Library.NativeActions = nil, nil, nil, nil
-            Library.Bootstrapping, Library.ExperienceNameLoading = false, false
-            Library.ExperienceLabel, Library.WatermarkBar, Library.InputShield = nil, nil, nil
-            if Cursor then
-                Cursor.Gui, Cursor.Pointer, Cursor.Visual, Cursor.MoveConnection = nil, nil, nil, nil
-                Cursor.Ready = false
-            end
-            if Library.AutoSave then
-                Library.AutoSave.Applied, Library.AutoSave.Seen, Library.AutoSave.Decode = {}, {}, nil
-            end
-            if Env.Nemesis == Library then Env.Nemesis = nil end
-        else
-            warn("[Nemesis] Unload incomplete: " .. #Report.Errors .. " error(s), " .. Remaining .. " remaining resource(s). Retry Unload; inspect UnloadReport.")
+        Library.PendingAuth, Library.PendingBootBackdrop, Library.BootSession, Library.NativeActions = nil, nil, nil, nil
+        Library.Bootstrapping, Library.ExperienceNameLoading = false, false
+        Library.ExperienceLabel, Library.WatermarkBar, Library.InputShield = nil, nil, nil
+        local Cursor = Library.CursorSupport
+        if Cursor then
+            Cursor.Gui, Cursor.Pointer, Cursor.Visual, Cursor.MoveConnection = nil, nil, nil, nil
+            Cursor.Ready = false
         end
-        Library.Unloading = false
+        if Library.AutoSave then Library.AutoSave.Applied, Library.AutoSave.Seen, Library.AutoSave.Decode = {}, {}, nil end
+        if Env.Nemesis == Library then Env.Nemesis = nil end
+        return Report
+    end
+
+
+    local PerformUnload = Library.Unload
+    Library.Unload = function(Self)
+        local Ok, Report = pcall(PerformUnload, Self)
+        if Ok then return Report end
+        Library.Unloading, Library.Stopping = false, true
+        local Failure = tostring(Report)
+        Report = Library.UnloadReport or { Errors = {}, Remaining = {}, Attempts = 1 }
+        Report.Completed = false
+        table.insert(Report.Errors, { Name = "unexpected", Error = Failure })
+        Report.Remaining.Unexpected = 1
+        Library.UnloadReport = Report
+        if Library.NativeActions then
+            pcall(Library.NativeActions.Fail, Library.NativeActions, "unload.unexpected: " .. Failure, 30)
+        end
         return Report
     end
 
@@ -2107,7 +2218,7 @@ local Library = { } do
         Library.CursorSupport:Release()
         Library.CursorSupport.Ready = false
         for _, Data in Library.VirtualInput do table.clear(Data) end
-    end)
+    end, "ui")
 
     Library.Holder = Library:Create("ScreenGui", {
         Parent = SafeGuiParent,
@@ -4420,7 +4531,8 @@ local Library = { } do
     local function MakeWallpaperRenderer(Items, BaseWidth, BaseHeight)
         local Renderer = {
             State = { X = 0, Y = 0, Zoom = 100, Width = 100, Height = 100,
-                Rotation = 0, Blur = 0, Pixel = 0, Opacity = 100 },
+                Rotation = 0, Blur = 0, Pixel = 0, Opacity = 100,
+                GifSpeed = 1, GifStart = 0, GifEnd = 100, GifSmooth = 0 },
             SourceSize = Library.WallpaperDimensions or Vector2.new(BaseWidth, BaseHeight),
             Pool = {}, PixelPool = {}, Pending = false, Animation = nil
         }
@@ -4452,12 +4564,14 @@ local Library = { } do
             local Ranges = {
                 X = { -100, 100 }, Y = { -100, 100 }, Zoom = { 10, 300 },
                 Width = { 10, 300 }, Height = { 10, 300 }, Rotation = { -180, 180 },
-                Blur = { 0, 24 }, Pixel = { 0, 80 }, Opacity = { 0, 100 }
+                Blur = { 0, 24 }, Pixel = { 0, 80 }, Opacity = { 0, 100 },
+                GifSpeed = { 0, 4 }, GifStart = { 0, 99 }, GifEnd = { 1, 100 }, GifSmooth = { 0, 100 }
             }
             local Range = Ranges[Key]
             if not Range or type(Value) ~= "number" or Value ~= Value then return end
             Value = math.clamp(Value, Range[1], Range[2])
             self.State[Key] = Value
+            if Key == "GifStart" or Key == "GifEnd" then self.AnimationTime = 0 end
             self:Queue()
         end
         function Renderer:SetSource(Asset, Width, Height, Animation)
@@ -4474,7 +4588,8 @@ local Library = { } do
             if self.AnimatedImage then self.AnimatedImage:Destroy() end
             if self.EditableSource then self.EditableSource:Destroy() self.EditableSource = nil end
             self.AnimatedImage, self.Animation = AnimatedImage, Animation
-            self.AnimationFrame, self.AnimationTime = 1, 0
+            self.AnimationFrame, self.AnimationTime = 0, 0
+            self.BlendPixels, self.WasBlended, self.SmoothClock = nil, false, 0
             self.AnimationContent = AnimatedContent
             self.EditableAsset, self.PixelKey = nil, nil
             self.Asset = Asset
@@ -4484,20 +4599,49 @@ local Library = { } do
         Library:Connect(RunService.Heartbeat, function(Delta)
             local Animation = Renderer.Animation
             if Library.Unloaded or not Animation or not Host.Instance.Parent or #Animation.Frames < 2 then return end
-            Renderer.AnimationTime += Delta
-            local Time = Renderer.AnimationTime
-            local Frame
-            if Animation.LoopCount > 0 and Time >= Animation.Duration * Animation.LoopCount then
-                Frame = #Animation.Frames
-            else
-                Time %= Animation.Duration
-                Frame = 1
-                while Frame < #Animation.Frames and Time >= Animation.Frames[Frame].Ends do Frame += 1 end
+            local State = Renderer.State
+            Renderer.AnimationTime += Delta * State.GifSpeed
+            local Start = Animation.Duration * State.GifStart / 100
+            local Finish = math.max(Start + Animation.Duration / 100, Animation.Duration * State.GifEnd / 100)
+            local Duration = Finish - Start
+            local Finished = Animation.LoopCount > 0 and Renderer.AnimationTime >= Duration * Animation.LoopCount
+            local Time = Start + (Finished and (Duration - 0.000001) or Renderer.AnimationTime % Duration)
+            local Frame = 1
+            while Frame < #Animation.Frames and Time >= Animation.Frames[Frame].Ends do Frame += 1 end
+            local Smooth = State.GifSmooth / 100
+            Renderer.SmoothClock = (Renderer.SmoothClock or 0) + Delta
+            local Blend = 0
+            local NextFrame = Frame + 1
+            if NextFrame > #Animation.Frames or Animation.Frames[Frame].Ends >= Finish then
+                NextFrame = 1
+                while NextFrame < #Animation.Frames and Start >= Animation.Frames[NextFrame].Ends do NextFrame += 1 end
             end
-            if Renderer.AnimationFrame == Frame then return end
+            if Smooth > 0 and not Finished and State.GifSpeed > 0 then
+                local Window = Animation.Frames[Frame].Delay * Smooth
+                Blend = math.clamp((Time - (Animation.Frames[Frame].Ends - Window)) / Window, 0, 1)
+            end
+            if Renderer.AnimationFrame == Frame and Blend == 0 and not Renderer.WasBlended then return end
+            if Blend > 0 and Renderer.SmoothClock < 1 / 30 then return end
             local Ok, Failure = pcall(function()
-                Renderer.AnimatedImage:WritePixelsBuffer(Vector2.zero, Renderer.SourceSize, Animation.Frames[Frame].Pixels)
-                Renderer.AnimationFrame = Frame
+                local Pixels = Animation.Frames[Frame].Pixels
+                if Blend > 0 and NextFrame ~= Frame then
+                    local NextPixels = Animation.Frames[NextFrame].Pixels
+                    local Mixed = Renderer.BlendPixels or buffer.create(buffer.len(Pixels))
+                    Renderer.BlendPixels = Mixed
+                    for Offset = 0, buffer.len(Pixels) - 1, 4 do
+                        local A, B = buffer.readu8(Pixels, Offset + 3) / 255, buffer.readu8(NextPixels, Offset + 3) / 255
+                        local Alpha = A * (1 - Blend) + B * Blend
+                        for Channel = 0, 2 do
+                            local Color = Alpha > 0 and (buffer.readu8(Pixels, Offset + Channel) * A * (1 - Blend)
+                                + buffer.readu8(NextPixels, Offset + Channel) * B * Blend) / Alpha or 0
+                            buffer.writeu8(Mixed, Offset + Channel, math.floor(Color + 0.5))
+                        end
+                        buffer.writeu8(Mixed, Offset + 3, math.floor(Alpha * 255 + 0.5))
+                    end
+                    Pixels = Mixed
+                end
+                Renderer.AnimatedImage:WritePixelsBuffer(Vector2.zero, Renderer.SourceSize, Pixels)
+                Renderer.AnimationFrame, Renderer.WasBlended, Renderer.SmoothClock = Frame, Blend > 0, 0
                 Renderer.PixelKey = nil
                 if Renderer.State.Pixel > 1 then Renderer:Queue() end
             end)
@@ -4642,12 +4786,12 @@ local Library = { } do
             for Extra = Index + 1, #Pool do Pool[Extra].Instance.Visible = false end
         end
         Library:OnUnload(function()
-            Renderer.Animation = nil
+            Renderer.Animation, Renderer.BlendPixels = nil, nil
             Library.WallpaperAnimation = nil
             if Renderer.AnimatedImage then Renderer.AnimatedImage:Destroy() Renderer.AnimatedImage = nil end
             if Renderer.EditableOutput then Renderer.EditableOutput:Destroy() Renderer.EditableOutput = nil end
             if Renderer.EditableSource then Renderer.EditableSource:Destroy() Renderer.EditableSource = nil end
-        end)
+        end, "ui")
         return Renderer
     end
 
@@ -5829,6 +5973,20 @@ local Library = { } do
             end
             LoadBackgroundUrl(Value)
         end
+        for _, Setting in {
+            { "GIF speed (0 = pause)", "GifSpeed", 0, 4, 1, "x", 0.05 },
+            { "GIF loop start", "GifStart", 0, 99, 0, "%", 1 },
+            { "GIF loop end", "GifEnd", 1, 100, 100, "%", 1 },
+            { "GIF smoothing", "GifSmooth", 0, 100, 0, "%", 1 }
+        } do
+            local Key = Setting[2]
+            local Control = Library.Slider(BackgroundHost, {
+                Name = Setting[1], Min = Setting[3], Max = Setting[4], Default = Setting[5],
+                Suffix = Setting[6], Decimals = Setting[7], Flag = "UIWallpaper" .. Key,
+                Callback = function(Value) WallpaperRenderer:Set(Key, Value) end
+            })
+            LiftControl(Control)
+        end
         local Visibility = Library.Slider(BackgroundHost, {
             Name = "Image visibility", Min = 0, Max = 100, Decimals = 0.1, Default = 100,
             Suffix = "%", Flag = "UIImageVisibility", Callback = function(Value)
@@ -5951,10 +6109,7 @@ local Library = { } do
         local UnloadButton = Library.Button(UnloadSection, {
             Name = "Unload",
             Callback = function()
-                Window:SetOpen(false)
-                Library:Delay(Library.Animation.Time + 0.12, function()
-                    Library:Unload()
-                end)
+                Library:Unload()
             end
         })
         -- Native controls use section layers; lift them into the profile popup.
@@ -10692,7 +10847,7 @@ local Library = { } do
             if not Ok then
                 self.LastError = { Name = Name, Error = Result, Traceback = Traceback }
                 Library.LastActionError = self.LastError
-                warn("[Nemesis] action " .. tostring(Name) .. ": " .. tostring(Traceback))
+                if not Library.Stopping then warn("[Nemesis] action " .. tostring(Name) .. ": " .. tostring(Traceback)) end
             else
                 self.LastError = nil
             end
