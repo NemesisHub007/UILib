@@ -477,7 +477,7 @@ local Library = { } do
     Library.Threads = { }
     Library.RenderBindings = { }
     Library.LifecycleVersion = 1
-    Library.MediaVersion = 7
+    Library.MediaVersion = 8
     Library.CleanupTasks = { }
     Library.UICleanupTasks = { }
     Library.UIConnections, Library.UIThreads, Library.UIRenderBindings = {}, {}, {}
@@ -4392,83 +4392,6 @@ local Library = { } do
                 and (ImageHost == "pinimg.com" or ImageHost:match("%.pinimg%.com$")) then return Value end
             return nil
         end
-        local ExpectedVideo = false
-        local function PinId(Value)
-            return type(Value) == "string" and Value:match("^https?://[^/]+/pin/(%d+)") or nil
-        end
-        for Attributes, Json in Page:gmatch("<script([^>]*)>(.-)</script>") do
-            if Attributes:find("application/ld+json", 1, true) then
-                local Ok, Data = pcall(HttpService.JSONDecode, HttpService, Json)
-                local function Find(Value, Bound, Depth)
-                    if type(Value) ~= "table" or Depth > 20 then return nil end
-                    local Id = PinId(Value["@id"] or Value.url)
-                    if not Id and type(Value.mainEntityOfPage) == "table" then Id = PinId(Value.mainEntityOfPage["@id"]) end
-                    if Id then Bound = Id == Pin end
-                    local Type = Value["@type"]
-                    local IsVideo = Type == "VideoObject" or (type(Type) == "table" and table.find(Type, "VideoObject") ~= nil)
-                    if IsVideo and Bound then
-                        ExpectedVideo = true
-                        local VideoUrl = ImageUrl(Value.contentUrl)
-                        if VideoUrl and (VideoUrl:match("%.mp4[%?#]?") or VideoUrl:match("%.webm[%?#]?")) then
-                            local function Dimension(V)
-                                return type(V) == "number" and V or (type(V) == "string" and tonumber(V:match("%d+"))) or nil
-                            end
-                            return VideoUrl, { Kind = "Video", Width = Dimension(Value.width), Height = Dimension(Value.height) }
-                        end
-                    end
-                    for _, Child in Value do
-                        local Url, Meta = Find(Child, Bound, Depth + 1)
-                        if Url then return Url, Meta end
-                    end
-                    return nil
-                end
-                if Ok then
-                    local Url, Meta = Find(Data, false, 0)
-                    if Url then return Url, nil, Meta end
-                end
-            end
-        end
-
-        -- Select media belonging to this pin, not a recommendation elsewhere on the page.
-        local Props = Page:match('<script[^>]-id="__PWS_INITIAL_PROPS__"[^>]*>(.-)</script>')
-        if Props then
-            local Ok, Data = pcall(HttpService.JSONDecode, HttpService, Props)
-            local PinData = Ok and type(Data) == "table" and Data.initialReduxState
-            PinData = PinData and PinData.pins and PinData.pins[Pin]
-            local Best, Score
-            local function Visit(Value, Depth)
-                if type(Value) ~= "table" or Depth > 25 then return end
-                if Value.is_video == true or type(Value.videos) == "table"
-                    or (type(Value.__typename) == "string" and Value.__typename:find("Video", 1, true)) then ExpectedVideo = true end
-                if type(Value.url) == "string" then
-                    local Url = ImageUrl(Value.url)
-                    local IsFile = Url and (Url:match("%.mp4[%?#]?") or Url:match("%.webm[%?#]?"))
-                    local IsPlaylist = Url and Url:match("%.m3u8[%?#]?")
-                    if IsFile or IsPlaylist then
-                        local Rank = (IsFile and 1e12 or 0) + (tonumber(Value.width) or 0) * (tonumber(Value.height) or 0)
-                        if not Score or Rank > Score then Best, Score = Value, Rank end
-                    end
-                end
-                for _, Child in Value do Visit(Child, Depth + 1) end
-            end
-            Visit(PinData, 0)
-            if Best then
-                local VideoUrl = ImageUrl(Best.url)
-                if VideoUrl:match("%.m3u8[%?#]?") then
-                    local Id = VideoUrl:match("/(%x+)%.m3u8")
-                    local Text = Page:gsub('\\"', '"'):gsub("\\/", "/")
-                    if Id then
-                        for Candidate in Text:gmatch('https://[^%s<>"\\]+%.mp4') do
-                            if Candidate:find(Id, 1, true) and ImageUrl(Candidate) then VideoUrl = Candidate break end
-                        end
-                    end
-                    assert(not VideoUrl:match("%.m3u8[%?#]?"), "background.video_mp4_not_found")
-                end
-                return VideoUrl, nil, { Kind = "Video", Width = tonumber(Best.width), Height = tonumber(Best.height) }
-            end
-        end
-
-        assert(not ExpectedVideo, "background.pinterest_video_not_found")
         local TwitterImage
         for Attributes in Page:gmatch("<[mM][eE][tT][aA]%s+([^>]+)>") do
             local Values = {}
@@ -4500,48 +4423,14 @@ local Library = { } do
     function Library:LoadBackgroundAsset(Url, Alive)
         assert(Url:match("^https?://[^%s]+$") and #Url <= 2048, "background.invalid_url")
         assert(not Library.Unloaded and not Library.Stopping and (not Alive or Alive()), "background.cancelled")
-        local ImageUrl, ResolvedBody, Media = ResolveBackgroundUrl(Url)
+        local ImageUrl, ResolvedBody = ResolveBackgroundUrl(Url)
         assert(not Library.Unloaded and (not Alive or Alive()), "background.cancelled")
         local Body = ResolvedBody or SafeHttpGet(ImageUrl, {
             ["User-Agent"] = "Mozilla/5.0",
-            ["Accept"] = "video/webm,video/mp4,image/gif,image/jpeg,image/png,*/*;q=0.5"
+            ["Accept"] = "image/gif,image/jpeg,image/png,*/*;q=0.5"
         })
         assert(not Library.Unloaded and (not Alive or Alive()), "background.cancelled")
         assert(type(Body) == "string", "background.image_download_failed")
-        if type(Body) == "string" and (Body:sub(5, 8) == "ftyp" or Body:sub(1, 4) == string.char(26, 69, 223, 163)) then
-            assert(#Body <= 32 * 1024 * 1024, "background.video_too_large")
-            local Extension = Body:sub(5, 8) == "ftyp" and ".mp4" or ".webm"
-            local Register = getcustomasset or getsynasset
-            assert(Register and type(writefile) == "function", "background.assets_unavailable")
-            local Path = Library.AssetsFolder .. "/video-" .. HttpService:GenerateGUID(false) .. Extension
-            writefile(Path, Body)
-            local Asset = Register(Path)
-            local Probe = Instance.new("VideoFrame")
-            Probe.Parent, Probe.Volume, Probe.Visible = Library.UnusedHolder.Instance, 0, false
-            Library.ExternalInstances[Probe] = true
-            local Ok, Failure = pcall(function()
-                Probe.Video, Probe.Playing = Asset, true
-                local Deadline = os.clock() + 12
-                while not Probe.IsLoaded do
-                    local CheckStarted = os.clock()
-                    assert(not Library.Unloaded and not Library.Stopping and (not Alive or Alive()), "background.cancelled")
-                    Deadline += os.clock() - CheckStarted -- menu-hidden loading waits do not consume the decoder timeout
-                    if Probe.IsLoaded then break end
-                    assert(os.clock() < Deadline, "background.video_decoder_unavailable")
-                    task.wait(0.05)
-                end
-                Media = Media or { Kind = "Video" }
-                local Size = Probe.Resolution
-                Media.Width, Media.Height = Media.Width or Size.X, Media.Height or Size.Y
-                assert(Media.Width > 0 and Media.Height > 0, "background.video_dimensions_unavailable")
-            end)
-            Probe.Playing, Probe.Video = false, ""
-            Probe:Destroy()
-            Library.ExternalInstances[Probe] = nil
-            assert(Ok, Failure)
-            assert(not Library.Unloaded and not Library.Stopping and (not Alive or Alive()), "background.cancelled")
-            return Asset, Media.Width, Media.Height, Media
-        end
         assert(type(Body) == "string" and #Body >= 24 and #Body <= 16 * 1024 * 1024,
             "background.invalid_image")
         local function Read16(Pos)
@@ -4607,13 +4496,18 @@ local Library = { } do
     end
 
     -- Run synchronously inside the visible bootstrap Actions queue.
-    function Library:PreloadWallpaper()
+    function Library:PreloadWallpaper(SkipSaved)
         self:InitAutoSave()
         local Config = self.AutoSave.Record and self.AutoSave.Record.Config
         local SavedUrl = Config and Config.UIBackgroundUrl
-        -- Optional user media must never block construction of the recovery/settings UI.
-        if type(SavedUrl) == "string" and SavedUrl:find("%S") and self.WallpaperUrl ~= SavedUrl then
-            self.PendingWallpaperUrl = SavedUrl
+        self.WallpaperRequestedUrl = type(SavedUrl) == "string" and SavedUrl:find("%S") and SavedUrl or nil
+        if not SkipSaved and self.WallpaperRequestedUrl then
+            if not self.WallpaperAsset or self.WallpaperUrl ~= SavedUrl then
+                local Asset, Width, Height, Animation = self:LoadBackgroundAsset(SavedUrl)
+                self.WallpaperAsset, self.WallpaperUrl, self.WallpaperAnimation = Asset, SavedUrl, Animation
+                self.WallpaperDimensions = Vector2.new(Width, Height)
+            end
+            return self.WallpaperAsset
         end
         if self.WallpaperAsset then
             if self.BootSession then
@@ -4665,19 +4559,32 @@ local Library = { } do
         return Asset
     end
     function Library:PreloadBootstrapWallpaper(Actions)
+        if Actions and Actions.SetTitle then Actions:SetTitle("loading @ wallpaper.preload") end
         local Ok, Asset = pcall(self.PreloadWallpaper, self)
         assert(not self.Unloaded and not self.Stopping, "library.unloaded")
         local Warning
         if not Ok or type(Asset) ~= "string" then
             Warning = tostring(Asset)
             self.LastWallpaperError = Warning
-            -- Empty Image is a valid neutral background; all controls stay reachable.
-            self.WallpaperAsset, self.WallpaperUrl, self.WallpaperAnimation = "", nil, nil
-            self.WallpaperDimensions = Vector2.new(1, 1)
-            Asset = ""
+            -- A broken saved image must not silently erase the background: try the standard image first.
+            local FallbackOk, Fallback = pcall(self.PreloadWallpaper, self, true)
+            assert(not self.Unloaded and not self.Stopping, "library.unloaded")
+            if FallbackOk and type(Fallback) == "string" then
+                Asset = Fallback
+            else
+                self.LastWallpaperFallbackError = tostring(Fallback)
+                -- Last-resort recovery only if both saved and standard images fail.
+                self.WallpaperAsset, self.WallpaperUrl, self.WallpaperAnimation = "", nil, nil
+                self.WallpaperDimensions = Vector2.new(1, 1)
+                Asset = ""
+            end
         end
         if Actions then
             Actions:Step("wallpaper.preload", Warning == nil, 8)
+            if not Warning and Asset ~= "" then
+                Actions:Step(self.WallpaperAnimation and "wallpaper.gif.loaded" or "wallpaper.image.loaded", true, 8)
+            end
+            if Actions.SetTitle then Actions:SetTitle("Actions list") end
             if Warning then
                 local Code = Warning:match("background%.[%w_]+") or Warning:match("wallpaper%.[%w_]+") or Warning
                 Actions:Warn("wallpaper.fallback: " .. Code, 30)
@@ -4764,11 +4671,10 @@ local Library = { } do
             self:Queue()
         end
         function Renderer:SetSource(Asset, Width, Height, Animation)
-            if Animation and (Animation.Atlas or Animation.Kind == "Video") then
+            if Animation and Animation.Atlas then
                 if self.AnimatedImage then self.AnimatedImage:Destroy() self.AnimatedImage = nil end
                 if self.EditableOutput then self.EditableOutput:Destroy() self.EditableOutput = nil end
                 if self.EditableSource then self.EditableSource:Destroy() self.EditableSource = nil end
-                if self.Video then self.Video.Instance.Playing = false self.Video.Instance.Video = "" end
                 self.EditableAsset, self.PixelKey, self.PixelOk = nil, nil, false
                 self.AnimationContent, self.BlendPixels = nil, nil
                 for _, Image in self.Pool do Image.Instance.Image = "" Image.SourceAsset = nil end
@@ -4776,24 +4682,10 @@ local Library = { } do
                 self.Asset, self.SourceSize = Asset, Vector2.new(Width, Height)
                 self.AnimationTime, self.AnimationFrame, self.FrameClock = 0, 1, 0
                 self.SourceRevision = (self.SourceRevision or 0) + 1
-                self.VideoMeta = Animation.Kind == "Video" and Animation or nil
-                self.Animation = not self.VideoMeta and Animation or nil
-                if self.VideoMeta and not self.Video then
-                    self.VideoGroup = Library:Create("CanvasGroup", {
-                        Parent = Host.Instance, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 1
-                    })
-                    Corner(self.VideoGroup.Instance, 14)
-                    self.Video = Library:Create("VideoFrame", {
-                        Parent = self.VideoGroup.Instance, Size = UDim2.fromScale(1, 1),
-                        BackgroundTransparency = 1, Volume = 0, Looped = true, Playing = false, ZIndex = 1
-                    })
-                end
-                self.VideoPosition = 0
+                self.Animation = Animation
                 self:SetVisible(self.Visible ~= false)
                 return
             end
-            if self.Video then self.Video.Instance.Playing = false self.Video.Instance.Video = "" end
-            self.VideoMeta = nil
             self.SourceRevision = (self.SourceRevision or 0) + 1
             self.BlendPixels, self.WasBlended = nil, false
             if self.EditableOutput then self.EditableOutput:Destroy() self.EditableOutput = nil end
@@ -4834,16 +4726,6 @@ local Library = { } do
         end
         Renderer.Tick = function(Delta)
             if Library.Unloaded or Library.Stopping or Renderer.Visible == false or Renderer.Loading then return end
-            if Renderer.VideoMeta and Renderer.Video then
-                local Video = Renderer.Video.Instance
-                if Video.IsLoaded and Video.TimeLength > 0 then
-                    local Start = Video.TimeLength * Renderer.State.GifStart / 100
-                    local Finish = math.max(Start + Video.TimeLength / 100, Video.TimeLength * Renderer.State.GifEnd / 100)
-                    if Video.TimePosition < Start or Video.TimePosition >= Finish then Video.TimePosition = Start end
-                    Video.Playing = Renderer.State.GifSpeed > 0
-                end
-                return
-            end
             local Animation = Renderer.Animation
             if Library.Unloaded or Library.Stopping or Renderer.Visible == false or Renderer.Loading
                 or not Animation or not Host.Instance.Parent or #Animation.Frames < 2 then return end
@@ -4904,11 +4786,6 @@ local Library = { } do
                     Library.UIConnections[self.FrameConnection] = nil
                     self.FrameConnection = nil
                 end
-                if self.Video then
-                    self.VideoPosition = self.Video.Instance.TimePosition
-                    self.Video.Instance.Playing = false
-                    self.Video.Instance.Video = ""
-                end
                 for _, Image in self.Pool do Image.Instance.Image = "" Image.SourceAsset = nil end
                 for _, Image in self.PixelPool do Image.Instance.Image = "" Image.Instance.Visible = false end
                 if self.EditableOutput then self.EditableOutput:Destroy() self.EditableOutput = nil end
@@ -4916,14 +4793,9 @@ local Library = { } do
                 self.EditableAsset, self.PixelKey = nil, nil
                 return
             end
-            if self.VideoMeta and self.Video then
-                self.Video.Instance.Video = self.Asset
-                self.Video.Instance.TimePosition = self.VideoPosition or 0
-                self.Video.Instance.Playing = self.State.GifSpeed > 0
-            end
-            if (self.Animation or self.VideoMeta) and not self.FrameConnection then
+            if self.Animation and not self.FrameConnection then
                 self.FrameConnection = Library:Connect(RunService.Heartbeat, self.Tick)
-            elseif not (self.Animation or self.VideoMeta) and self.FrameConnection then
+            elseif not self.Animation and self.FrameConnection then
                 self.FrameConnection:Disconnect()
                 local Index = table.find(Library.Connections, self.FrameConnection)
                 if Index then table.remove(Library.Connections, Index) end
@@ -4944,13 +4816,6 @@ local Library = { } do
             Host.Instance.Size = UDim2.fromOffset(Width, Height)
             Host.Instance.Position = UDim2.fromScale(0.5 + State.X / 100, 0.5 + State.Y / 100)
             Host.Instance.Rotation = State.Rotation
-            if self.VideoGroup then self.VideoGroup.Instance.Visible = self.VideoMeta ~= nil end
-            if self.VideoMeta then
-                for _, Image in self.Pool do Image.Instance.Visible = false end
-                for _, Image in self.PixelPool do Image.Instance.Visible = false end
-                self.VideoGroup.Instance.GroupTransparency = 1 - State.Opacity / 100
-                return
-            end
             local Pixelated = false
             local PixelContent
             local Columns, Rows = 1, 1
@@ -5086,7 +4951,7 @@ local Library = { } do
         end
         Library:OnUnload(function()
             Renderer:SetVisible(false)
-            Renderer.Animation, Renderer.BlendPixels, Renderer.VideoMeta = nil, nil, nil
+            Renderer.Animation, Renderer.BlendPixels = nil, nil
             Library.WallpaperAnimation = nil
             if Renderer.AnimatedImage then Renderer.AnimatedImage:Destroy() Renderer.AnimatedImage = nil end
             if Renderer.EditableOutput then Renderer.EditableOutput:Destroy() Renderer.EditableOutput = nil end
@@ -6229,16 +6094,15 @@ local Library = { } do
                 if Child:IsA("GuiObject") then Child.ZIndex += 42 end
             end
         end
-        local UrlRequest, UrlThread = 0, nil
+        local UrlRequest = 0
         local function LoadBackgroundUrl(Url)
             Url = tostring(Url):match("^%s*(.-)%s*$")
             UrlRequest += 1
             local Request = UrlRequest
             WallpaperRenderer.Loading = Url ~= ""
-            if WallpaperRenderer.Video then WallpaperRenderer.Video.Instance.Playing = false end
-            -- Let superseded downloads reach their Alive check and release native probes safely.
+            -- Superseded image downloads stop at their next Alive check.
             if Url == "" then WallpaperRenderer:Queue() return end
-            UrlThread = Library:Thread(function()
+            Library:Thread(function()
                 local Actions = Library.NativeActions
                 local LoadedKind
                 local function Load()
@@ -6250,9 +6114,10 @@ local Library = { } do
                     -- Commit only after download, format validation and image decoding succeed.
                     WallpaperRenderer:SetSource(Asset, Width, Height, Animation)
                     Library.WallpaperAsset, Library.WallpaperUrl, Library.WallpaperAnimation = Asset, Url, Animation
+                    Library.WallpaperRequestedUrl = Url
                     Library.WallpaperDimensions = Vector2.new(Width, Height)
                     Library:SetControlFlag("UIBackgroundUrl", Url)
-                    LoadedKind = Animation and (Animation.Kind == "Video" and "video" or "gif") or "image"
+                    LoadedKind = Animation and "gif" or "image"
                 end
                 local Ok, Failure = pcall(Load)
                 if Request ~= UrlRequest or Library.Unloaded or Library.Stopping then return end
@@ -6265,11 +6130,11 @@ local Library = { } do
             end)
         end
         local UrlInput = Library.Textbox(BackgroundHost, {
-            Name = "Image URL", Placeholder = "GIF / video / PNG / Pinterest URL", Finished = true,
+            Name = "Image URL", Placeholder = "GIF / PNG / JPG / JPEG / Pinterest URL", Finished = true,
             Callback = LoadBackgroundUrl
         })
         LiftControl(UrlInput)
-        Library.Flags.UIBackgroundUrl = Library.PendingWallpaperUrl or Library.WallpaperUrl or ""
+        Library.Flags.UIBackgroundUrl = Library.WallpaperRequestedUrl or Library.WallpaperUrl or ""
         UrlInput.Items.Input.Instance.Text = Library.Flags.UIBackgroundUrl
         Library.SetFlags.UIBackgroundUrl = function(Value)
             if type(Value) ~= "string" or Value == "" then return end
@@ -6279,15 +6144,6 @@ local Library = { } do
                 return
             end
             LoadBackgroundUrl(Value)
-        end
-        if Library.PendingWallpaperUrl then
-            local Pending = Library.PendingWallpaperUrl
-            Library.PendingWallpaperUrl = nil
-            Library:Defer(function()
-                if not Library.Unloaded and not Library.Stopping and UrlRequest == 0 then
-                    LoadBackgroundUrl(Pending)
-                end
-            end)
         end
         for _, Setting in {
             { "GIF speed (0 = pause)", "GifSpeed", 0, 4, 1, "x", 0.05 },
