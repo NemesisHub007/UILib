@@ -83,22 +83,15 @@ local Library = { } do
     end
 
     local function GetSafeGui()
-        local Providers = {
-            { Name = "gethui", Get = gethui },
-            { Name = "getgui", Get = getgui }
-        }
-
-        for _, Provider in Providers do
-            local SafeProvider = SafeClone(Provider.Get)
-            if SafeProvider then
-                local Ok, Container = pcall(SafeProvider)
-                if Ok and typeof(Container) == "Instance" then
-                    return cloneref(Container), Provider.Name
-                end
+        local SafeProvider = SafeClone(gethui)
+        if SafeProvider then
+            local Ok, Container = pcall(SafeProvider)
+            if Ok and typeof(Container) == "Instance" then
+                return cloneref(Container), "gethui"
             end
         end
 
-        error("[Nemesis] Strict mode: gethui() or getgui() is required.")
+        error("[Nemesis] Strict mode: gethui() is required and must return a valid GUI container.")
     end
 
     local function SafeHttpGet(Url, Headers)
@@ -12163,8 +12156,7 @@ local Library = { } do
                     assert(gui:IsDescendantOf(container), "gui.mount_failed")
                 end)
             end
-            if TryMount(gethui) then return true end
-            return TryMount(getgui)
+            return TryMount(gethui)
         end
         
         local function Authenticate(config)
@@ -12220,7 +12212,7 @@ local Library = { } do
             end
             if not MountHiddenGui(gui) then
                 context:Destroy()
-                error("auth.gethui_and_getgui_unavailable", 0)
+                error("auth.gethui_unavailable", 0)
             end
             env.NemesisAuthGate = context
             local backdrop = Make("TextButton", {
