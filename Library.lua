@@ -828,6 +828,27 @@ local Library = { } do
     Library.FadeOwners = setmetatable({ }, { __mode = "k" })
     Library.ActiveMenuDrags = setmetatable({ }, { __mode = "k" })
 
+    -- Moving the root preserves local geometry. Re-snap decorations once on release.
+    Library.PendingDragGeometry = { }
+    function Library:ConnectGeometryPosition(Object, Refresh)
+        return self:Connect(Object:GetPropertyChangedSignal("AbsolutePosition"), function()
+            if next(Library.ActiveMenuDrags) ~= nil then
+                Library.PendingDragGeometry[Refresh] = Object
+                return
+            end
+            Refresh()
+        end)
+    end
+
+    function Library:FlushDragGeometry()
+        if next(self.ActiveMenuDrags) ~= nil then return end
+        local Pending = self.PendingDragGeometry
+        self.PendingDragGeometry = { }
+        for Refresh, Object in Pending do
+            if Object.Parent then self:SafeCall(Refresh) end
+        end
+    end
+
     local function BumpFadeToken(Root)
         local Next = (Library.FadeTokens[Root] or 0) + 1
         Library.FadeTokens[Root] = Next
@@ -1230,15 +1251,21 @@ local Library = { } do
     end
 
     function Library.VirtualInput:Hover()
+        local Dragging = next(Library.ActiveMenuDrags) ~= nil
+        if Dragging and next(self.Hovered) == nil then return end
         local Point = Library:GetGuiPointerLocation()
         local ScreenPoint = Point + GuiService:GetGuiInset()
-        local Target = self:Hit(Point)
+        local Target = not Dragging and self:Hit(Point) or nil
         local Next = {}
-        for Object, Entry in self.Objects do
-            if (Entry.Events.MouseEnter or Entry.Events.MouseLeave) and Target
-                and (Object == Target or Target:IsDescendantOf(Object)) and self:Layer(Object, Point) then
-                Next[Object] = true
+        -- Only the hit target and its ancestors can receive hover events.
+        local Current = Target
+        while Current do
+            local Entry = self.Objects[Current]
+            if Entry and (Entry.Events.MouseEnter or Entry.Events.MouseLeave)
+                and self:Layer(Current, Point) then
+                Next[Current] = true
             end
+            Current = Current.Parent
         end
         local Previous = self.Hovered
         self.Hovered = Next
@@ -1410,6 +1437,7 @@ local Library = { } do
             Dragging = false
             ActiveInput = nil
             Library.ActiveMenuDrags[Gui] = nil
+            Library:FlushDragGeometry()
         end
         local DragScale, MinX, MinY, MaxX, MaxY
         local Controls = { }
@@ -1809,7 +1837,7 @@ local Library = { } do
         for _, Name in { "OpenFrames", "TouchButtons", "TouchShields", "Windows", "ActionPanels", "KeybindSources",
             "KeybindPanels", "SetFlags", "Flags", "Searchables", "ThemingStuff", "ThemeMap", "AccentGradients",
             "AccentShadows", "Notifs", "PixelTexts", "AutoSaveVisualFlags", "AutoSaveControlSnapshots", "RestingValues", "Baselines",
-            "FadeTokens", "FadeOwners", "ActiveMenuDrags", "Preloaded", "ExperienceInfo", "StartupActions",
+            "FadeTokens", "FadeOwners", "ActiveMenuDrags", "PendingDragGeometry", "Preloaded", "ExperienceInfo", "StartupActions",
             "UIConnections", "UIThreads", "UIRenderBindings" } do
             local Store = rawget(Library, Name)
             if type(Store) == "table" then table.clear(Store) end
@@ -2716,7 +2744,7 @@ local Library = { } do
             Tree.Instance.Position = UDim2.fromOffset((X - Origin.X) / Scale, (Y - Origin.Y) / Scale)
         end
         RefreshLogoGeometry()
-        Library:Connect(Parent:GetPropertyChangedSignal("AbsolutePosition"), RefreshLogoGeometry)
+        Library:ConnectGeometryPosition(Parent, RefreshLogoGeometry)
         if Rail then Library:Connect(Rail:GetPropertyChangedSignal("AbsoluteSize"), RefreshLogoGeometry) end
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshLogoGeometry)
         return Tree
@@ -5504,7 +5532,7 @@ local Library = { } do
                 (Start - RailOrigin.X) / Scale, (Baseline - RailOrigin.Y) / Scale)
             Items.BrandLine.Instance.Size = UDim2.fromOffset((Boundary - Start) / Scale, 1 / Scale)
         end
-        Library:Connect(Items.TopBar.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshNavigationSeams)
+        Library:ConnectGeometryPosition(Items.TopBar.Instance, RefreshNavigationSeams)
         Library:Connect(Items.Main.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshNavigationSeams)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshNavigationSeams)
         RefreshNavigationSeams()
@@ -5681,7 +5709,7 @@ local Library = { } do
             Items.SaveHit.Instance.Size = UDim2.fromOffset(32, 32)
         end
         RefreshSearchGeometry()
-        Library:Connect(Items.TopBar.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshSearchGeometry)
+        Library:ConnectGeometryPosition(Items.TopBar.Instance, RefreshSearchGeometry)
         Library:Connect(Items.TopBar.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshSearchGeometry)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshSearchGeometry)
 
@@ -6750,11 +6778,11 @@ local Library = { } do
             Glyph.Instance.Size = UDim2.fromOffset(Pixels / Scale, Pixels / Scale)
             Glyph.Instance.Position = UDim2.fromOffset(Left / Scale, Top / Scale)
         end
-        Library:Connect(Parent:GetPropertyChangedSignal("AbsolutePosition"), Refresh)
+        Library:ConnectGeometryPosition(Parent, Refresh)
         Library:Connect(Parent:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Refresh)
         if CenterObject then
-            Library:Connect(CenterObject:GetPropertyChangedSignal("AbsolutePosition"), Refresh)
+            Library:ConnectGeometryPosition(CenterObject, Refresh)
             Library:Connect(CenterObject:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
         end
         Refresh()
@@ -6899,7 +6927,7 @@ local Library = { } do
                 Object.Position = UDim2.new(Position.X.Scale, Position.X.Offset, 0, Y)
             end
         end
-        Library:Connect(Background:GetPropertyChangedSignal("AbsolutePosition"), Refresh)
+        Library:ConnectGeometryPosition(Background, Refresh)
         Library:Connect(Background:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
         Library:Connect(Object:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Refresh)
@@ -7738,7 +7766,7 @@ local Library = { } do
                 UDim.new(0, math.max(2, math.floor(6 * Scale + 0.5)) / Scale)
         end
         RefreshCardSurface()
-        Library:Connect(Items.Holder.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshCardSurface)
+        Library:ConnectGeometryPosition(Items.Holder.Instance, RefreshCardSurface)
         Library:Connect(Items.Holder.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshCardSurface)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshCardSurface)
 
@@ -7878,7 +7906,7 @@ local Library = { } do
             table.insert(Section.Rows, Data)
             table.insert(Library.Searchables, Data)
             -- Follow fractional screen positions during window dragging and scrolling.
-            Library:Connect(Frame.Instance:GetPropertyChangedSignal("AbsolutePosition"), function()
+            Library:ConnectGeometryPosition(Frame.Instance, function()
                 Section:RefreshDividerGeometry(Data)
             end)
             Library:Connect(Frame.Instance:GetPropertyChangedSignal("AbsoluteSize"), function()
@@ -7960,6 +7988,7 @@ local Library = { } do
         Toggle.Items = Items
 
         local LeftPos, RightPos, Small
+        local GeometryWidth, GeometryHeight, GeometryScale
         local function RefreshGeometry()
             local Scale = Library:GetScreenScale()
             local function Even(Value) return math.max(2, math.floor(Value * Scale / 2 + 0.5) * 2) end
@@ -7994,14 +8023,16 @@ local Library = { } do
             LeftPos = UDim2.fromOffset(0, 0)
             RightPos = UDim2.fromOffset(WidthPixels - KnobSize, 0)
             Small = UDim2.fromOffset(KnobSize, KnobSize)
-            if Toggle.SetVisual then
+            local SizeChanged = GeometryWidth ~= WidthPixels or GeometryHeight ~= HeightPixels or GeometryScale ~= Scale
+            GeometryWidth, GeometryHeight, GeometryScale = WidthPixels, HeightPixels, Scale
+            if SizeChanged and Toggle.SetVisual then
                 Toggle.Visual = nil
                 Toggle.SetVisual(Toggle.Value, true)
             end
         end
         RefreshGeometry()
         Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshGeometry)
-        Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshGeometry)
+        Library:ConnectGeometryPosition(Row.Instance, RefreshGeometry)
 
         function Toggle.SetVisual(State, Instant)
             State = State and true or false
@@ -8936,7 +8967,7 @@ local Library = { } do
             end
             RefreshFieldGeometry()
         end
-        Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsolutePosition"), RefreshFieldGeometry)
+        Library:ConnectGeometryPosition(Row.Instance, RefreshFieldGeometry)
         Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshFieldGeometry)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshFieldGeometry)
         RefreshFieldGeometry()
@@ -10494,7 +10525,7 @@ local Library = { } do
             Title.Instance.Position = UDim2.fromOffset(X / Scale, Y / Scale)
             Title.Instance.Size = UDim2.fromOffset(math.max(1, Bounds.X / Scale - 20), 20)
         end
-        Library:Connect(Header.Instance:GetPropertyChangedSignal("AbsolutePosition"), Refresh)
+        Library:ConnectGeometryPosition(Header.Instance, Refresh)
         Library:Connect(Header.Instance:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Refresh)
         Refresh()
