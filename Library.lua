@@ -8364,8 +8364,10 @@ local Library = { } do
             end)
 
             Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-                if Library.InputGuard.Active or Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
-                if Processed and (Keybind.RespectProcessed or Input.UserInputType ~= Enum.UserInputType.Keyboard) then return end
+                local MenuKeyboard = Library.InputGuard.Active and Input.UserInputType == Enum.UserInputType.Keyboard
+                if Library.InputGuard.Active and not MenuKeyboard then return end
+                if Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
+                if Processed and not MenuKeyboard and (Keybind.RespectProcessed or Input.UserInputType ~= Enum.UserInputType.Keyboard) then return end
                 if UserInputService:GetFocusedTextBox() then return end
                 if not KeyMatches(Input, Keybind.Key) then return end
 
@@ -9604,8 +9606,10 @@ local Library = { } do
         end)
 
         Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-            if Library.InputGuard.Active or Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
-                if Processed and (Keybind.RespectProcessed or Input.UserInputType ~= Enum.UserInputType.Keyboard) then return end
+            local MenuKeyboard = Library.InputGuard.Active and Input.UserInputType == Enum.UserInputType.Keyboard
+                if Library.InputGuard.Active and not MenuKeyboard then return end
+                if Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
+                if Processed and not MenuKeyboard and (Keybind.RespectProcessed or Input.UserInputType ~= Enum.UserInputType.Keyboard) then return end
                 if UserInputService:GetFocusedTextBox() then return end
             if not KeyMatches(Input, Keybind.Key) then return end
 
