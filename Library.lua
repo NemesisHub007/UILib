@@ -2083,6 +2083,7 @@ local Library = { } do
 
     function Library.CursorSupport:Update()
         if not self.Ready or self.WindowFocused == false then return end
+        Library:UpdateMenuCamera()
         local Guard = rawget(Library, "InputGuard")
         local Auth = rawget(Library, "PendingAuth")
         local Open = not Library.Unloaded and ((Guard and Guard.Active)
@@ -2263,15 +2264,53 @@ local Library = { } do
     })
     pcall(function() Library.InputShield.Instance.InputSink = Enum.InputSink.All end)
 
+    function Library:ReleaseMenuCamera()
+        local Guard = self.InputGuard
+        local Saved = Guard.Camera
+        if not Saved then return true end
+        local Ok, Failure = pcall(function()
+            Saved.Instance.CameraType = Saved.Type
+        end)
+        if Ok then Guard.Camera = nil end
+        return Ok, Failure
+    end
+
+    function Library:UpdateMenuCamera()
+        local Guard = self.InputGuard
+        if not Guard or not Guard.Active then return end
+        local Camera = Workspace.CurrentCamera
+        local Saved = Guard.Camera
+        if Saved and Saved.Instance ~= Camera then
+            if not self:ReleaseMenuCamera() then return end
+            Saved = nil
+        end
+        if not Camera then return end
+        if not Saved then
+            Saved = {
+                Instance = Camera,
+                Type = Camera.CameraType,
+                CFrame = Camera.CFrame,
+                Focus = Camera.Focus
+            }
+            Guard.Camera = Saved
+        end
+        -- Input actions cannot block cameras that read raw mouse delta.
+        -- Stop the default controller and hold the view after game render updates.
+        Camera.CameraType = Enum.CameraType.Scriptable
+        Camera.CFrame = Saved.CFrame
+        Camera.Focus = Saved.Focus
+    end
+
     function Library:ReleaseInputCapture()
         local Guard = self.InputGuard
-        if not Guard or (not Guard.Active and not Guard.Mouse and not Guard.ActionBound and not self.CursorSupport.Virtual) then return true end
+        if not Guard or (not Guard.Active and not Guard.Mouse and not Guard.ActionBound and not Guard.Camera and not self.CursorSupport.Virtual) then return true end
         if Guard.Active and UserInputService.MouseEnabled then
             -- Save before restoring LockCenter, which may immediately recenter.
             self.CursorSupport.MenuPointer = self.CursorSupport.LatestPointer
                 or UserInputService:GetMouseLocation()
         end
         Guard.Active = false
+        local CameraRestored, CameraFailure = self:ReleaseMenuCamera()
         Guard.Generation = (Guard.Generation or 0) + 1
         local Generation = Guard.Generation
         local Unbound, UnbindFailure = pcall(function() ContextActionService:UnbindAction(Guard.Action) end)
@@ -2310,8 +2349,8 @@ local Library = { } do
                 pcall(function() Focused:ReleaseFocus(false) end)
             end)
         end
-        local Ok = Unbound and MouseRestored
-        Guard.ReleaseError = not Ok and tostring(UnbindFailure or MouseFailure) or nil
+        local Ok = Unbound and MouseRestored and CameraRestored
+        Guard.ReleaseError = not Ok and tostring(UnbindFailure or MouseFailure or CameraFailure) or nil
         return Ok, Guard.ReleaseError
     end
 
@@ -2325,6 +2364,7 @@ local Library = { } do
         if not Open then self:ReleaseInputCapture() return end
 
         Guard.Active = true
+        self:UpdateMenuCamera()
         Guard.Generation = (Guard.Generation or 0) + 1
         self.InputShield.Instance.Visible = true
         self.InputShieldHolder.Instance.Enabled = true
