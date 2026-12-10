@@ -2075,6 +2075,16 @@ local Library = { } do
         return Ok
     end
 
+    function Library.CursorSupport:RestoreNativeMouse(Saved)
+        Saved = Saved or self.SavedMouse
+        if not Saved then return true end
+        return pcall(function()
+            -- Preserve every native mode, including LockCenter/LockCurrentPosition and a hidden cursor.
+            UserInputService.MouseBehavior = Saved.Behavior
+            UserInputService.MouseIconEnabled = Saved.Icon
+        end)
+    end
+
     function Library.CursorSupport:Release(RestoreNative)
         if self.Gui then self.Gui.Enabled = false end
         if not self.Active and not self.SavedMouse then return end
@@ -2086,11 +2096,12 @@ local Library = { } do
         self.LatestPointer, self.CameraGesture, self.PendingMenuRestore = nil, nil, nil
         local Saved = self.SavedMouse
         if Saved and RestoreNative ~= false then
-            UserInputService.MouseBehavior = Saved.Behavior == Enum.MouseBehavior.LockCurrentPosition
-                and Enum.MouseBehavior.Default or Saved.Behavior
-            UserInputService.MouseIconEnabled = Saved.Icon
+            local Ok, Failure = self:RestoreNativeMouse(Saved)
+            self.ReleaseError = not Ok and tostring(Failure) or nil
+            if not Ok then return false, self.ReleaseError end
         end
         self.SavedMouse = nil
+        return true
     end
 
     function Library.CursorSupport:UpdatePosition()
@@ -2113,6 +2124,7 @@ local Library = { } do
         if not self.Active then
             local Saved = Guard and Guard.Active and Guard.Mouse
             self.SavedMouse = Saved or {
+                Position = UserInputService:GetMouseLocation(),
                 Behavior = UserInputService.MouseBehavior,
                 Icon = UserInputService.MouseIconEnabled
             }
@@ -2197,8 +2209,8 @@ local Library = { } do
                 Cursor.ResumeVirtual = Cursor.Virtual
                 Cursor.Virtual = false
                 if Cursor.Active then
-                    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-                    UserInputService.MouseIconEnabled = true
+                    local Ok, Failure = Cursor:RestoreNativeMouse()
+                    Cursor.ReleaseError = not Ok and tostring(Failure) or nil
                     if Cursor.Gui then Cursor.Gui.Enabled = false end
                 end
                 table.clear(Library.VirtualInput.Pressed)
@@ -2331,7 +2343,6 @@ local Library = { } do
                 or UserInputService:GetMouseLocation()
         end
         Guard.Active = false
-        local CameraRestored, CameraFailure = self:ReleaseMenuCamera()
         Guard.Generation = (Guard.Generation or 0) + 1
         local Generation = Guard.Generation
         local Unbound, UnbindFailure = pcall(function() ContextActionService:UnbindAction(Guard.Action) end)
@@ -2342,23 +2353,10 @@ local Library = { } do
         -- the menu lock over the game's restored mouse state.
         local SavedMouse = Guard.Mouse or self.CursorSupport.SavedMouse
         self.CursorSupport:Release(false)
-        local MouseRestored, MouseFailure = true, nil
-        if SavedMouse then
-            MouseRestored, MouseFailure = pcall(function()
-                -- Menu and gameplay positions are separate. Restore the gameplay
-                -- pointer before returning its original lock mode to the camera.
-                if SavedMouse.Position and UserInputService.MouseEnabled then
-                    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-                    self.CursorSupport.GamePointerRestored = self.CursorSupport:RestoreMenuPointer(SavedMouse.Position)
-                end
-                -- A normal menu close explicitly unlocks; the game camera can
-                -- choose its own mode next frame without a library-owned lock.
-                local Behavior = Library.Unloaded and SavedMouse.Behavior or Enum.MouseBehavior.Default
-                if Behavior == Enum.MouseBehavior.LockCurrentPosition then Behavior = Enum.MouseBehavior.Default end
-                UserInputService.MouseBehavior = Behavior
-                UserInputService.MouseIconEnabled = SavedMouse.Icon
-            end)
-        end
+        -- Do not warp the OS pointer or synthesize mouse input on the game's behalf.
+        local MouseRestored, MouseFailure = self.CursorSupport:RestoreNativeMouse(SavedMouse)
+        -- Resume the game camera only after the library has relinquished mouse ownership.
+        local CameraRestored, CameraFailure = self:ReleaseMenuCamera()
         if MouseRestored then Guard.Mouse = nil end
         -- Mouse state is restored exactly once, before focus/animation callbacks.
         local Focused = UserInputService:GetFocusedTextBox()
@@ -2384,18 +2382,23 @@ local Library = { } do
         if Open == Guard.Active then return end
         if not Open then self:ReleaseInputCapture() return end
 
+        local Cursor = self.CursorSupport
+        -- Snapshot before Scriptable camera mode or any menu mouse overrides can change the game state.
+        local Native = Cursor.Active and Cursor.SavedMouse or {
+            Position = UserInputService:GetMouseLocation(),
+            Behavior = UserInputService.MouseBehavior,
+            Icon = UserInputService.MouseIconEnabled
+        }
+        Guard.Mouse = {
+            Position = Native.Position or UserInputService:GetMouseLocation(),
+            Behavior = Native.Behavior,
+            Icon = Native.Icon
+        }
         Guard.Active = true
         self:UpdateMenuCamera()
         Guard.Generation = (Guard.Generation or 0) + 1
         self.InputShield.Instance.Visible = true
         self.InputShieldHolder.Instance.Enabled = true
-        local Cursor = self.CursorSupport
-        local Previous = Cursor.Active and Cursor.SavedMouse
-        Guard.Mouse = {
-            Position = UserInputService:GetMouseLocation(),
-            Behavior = Previous and Previous.Behavior or UserInputService.MouseBehavior,
-            Icon = Previous and Previous.Icon or UserInputService.MouseIconEnabled
-        }
         Cursor.MenuPointer = Cursor.MenuPointer or Guard.Mouse.Position
         Cursor.LatestPointer = Cursor.MenuPointer
         Cursor.Virtual = UserInputService.MouseEnabled and not IsMobile
