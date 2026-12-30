@@ -649,6 +649,8 @@ local Library = { } do
             if not Root or not Root.Instance then continue end
             for _, Child in Root.Instance:GetDescendants() do
                 if not Child:IsA("ImageLabel") and not Child:IsA("ImageButton") then continue end
+                -- The launcher handles its own texture and native hood as one unit.
+                if Library.Launcher and Child == Library.Launcher.Hood.Instance then continue end
                 local Image = Child.Image
                 if WaitForAssets and not AvatarsOnly and IconRequests[Child]
                     and (not Image or Image == "" or Image == "rbxassetid://0") then
@@ -5856,6 +5858,33 @@ local Library = { } do
         return List
     end
 
+    -- A small native rendering of the same hood keeps the red face and eyes
+    -- together when a client cannot display the original 96px texture.
+    function Menu.DrawLocalHood(Mark, Red)
+        local Ink = Color3.fromRGB(9, 10, 13)
+        local Root = MakeFrame({ Parent = Mark, Size = UDim2.fromOffset(32, 32), Clip = true, Z = 2 })
+        local function Shape(X, Y, W, H, Radius, Color, Z, Rotation)
+            local Piece = MakeFrame({ Parent = Root.Instance, Anchor = Vector2.new(0.5, 0.5),
+                Pos = UDim2.fromOffset(X, Y), Size = UDim2.fromOffset(W, H),
+                Raw = Color, Round = Radius, Z = Z })
+            if Rotation then Piece.Instance.Rotation = Rotation end
+        end
+        -- Cloak, pointed crown and the two sides of the cowl.
+        Shape(18, 26, 22, 12, 2, Ink, 1)
+        Shape(18, 11, 11, 11, 3, Ink, 1, 45)
+        Shape(18, 17, 20, 20, 10, Ink, 1)
+        Shape(10, 23, 5, 17, 2, Ink, 1, 7)
+        Shape(26, 23, 5, 17, 2, Ink, 1, -7)
+        -- Forehead, jaw, eye sockets and teeth.
+        Shape(18, 16, 14, 14, 7, Red, 2)
+        Shape(18, 22, 10, 6, 1, Red, 2)
+        for _, Sign in { -1, 1 } do
+            Shape(18 + 3.25 * Sign, 18, 4, 5, 2, Ink, 3, 22 * Sign)
+            Shape(18 + 1.5 * Sign, 24.5, 1, 2, 0, Ink, 3)
+        end
+        return Root
+    end
+
     -- Adapted from the ReaperLauncher mark and gesture in Stormxgen PVP.
     -- Keep a single button alive across both menu states, outside the menu scale.
     function Menu.CreateLauncher(Session)
@@ -5970,22 +5999,49 @@ local Library = { } do
             if Point then Launcher.Anchor = Vector2.new((X - Margin) / W, (Y - Margin) / H) end
             Button.Position = Offset(math.round(X), math.round(Y))
         end
+        -- Preload only the original picture here. It has a complete local
+        -- equivalent, so a failed or stalled request must not hold up the other assets.
+        local Picture = Hood.Instance
+        local function RefreshHood()
+            if not Picture.Parent or Library.Stopping or Library.Unloaded then return end
+            local Original = Picture.IsLoaded == true or Launcher.HoodImage ~= nil
+            if not Original and not Launcher.LocalHood then
+                Launcher.LocalHood = Menu.DrawLocalHood(Mark.Instance, Red)
+            end
+            if Launcher.LocalHood then Launcher.LocalHood.Instance.Visible = not Original end
+            Face.Instance.Visible = Original
+            Launcher.HoodSource = Launcher.HoodImage and "editable" or (Original and "original" or "native")
+        end
+        Library:Connect(Picture:GetPropertyChangedSignal("IsLoaded"), RefreshHood)
+        Library:OnUnload(function()
+            if Launcher.HoodImage then Launcher.HoodImage:Destroy() Launcher.HoodImage = nil end
+        end, "ui")
+        Library:Thread(function()
+            local Uri = Picture.Image
+            pcall(function() ContentProvider:PreloadAsync({ Picture }) end)
+            if Library.Unloaded or Library.Stopping or not Picture.Parent or Picture.IsLoaded then return end
+            -- Try the original via Roblox's image API when permitted by the experience.
+            local Ok, Image = pcall(function()
+                return game:GetService("AssetService"):CreateEditableImageAsync(Content.fromUri(Uri))
+            end)
+            if not Ok or not Image then return end
+            if Library.Unloaded or Library.Stopping or not Picture.Parent or Picture.IsLoaded
+                or Image.Size.X ~= 96 or Image.Size.Y ~= 96 then
+                Image:Destroy()
+                return
+            end
+            if not pcall(function() Picture.ImageContent = Content.fromObject(Image) end) then
+                Image:Destroy()
+                return
+            end
+            Launcher.HoodImage = Image
+            RefreshHood()
+        end)
         function Launcher:Prepare()
-            -- A hidden texture can finish decoding only on its first rendered frame.
             assert(Layer.Parent and Layer:IsDescendantOf(SafeGuiParent), "hui.launcher_unmounted")
             Place()
-            if Hood.Instance.IsLoaded == false then
-                Group.Instance.GroupTransparency = 0.9999
-                Button.Visible = true
-                local Deadline = os.clock() + 5
-                repeat
-                    RunService.RenderStepped:Wait()
-                until Hood.Instance.IsLoaded or not Layer.Parent or Library.Unloaded or os.clock() >= Deadline
-                Button.Visible = false
-                Group.Instance.GroupTransparency = 1
-                assert(Hood.Instance.IsLoaded, "launcher.hood_load_failed")
-            end
-            assert(not Library.Unloaded and Layer.Parent, "hui.launcher_unmounted")
+            RefreshHood()
+            assert(not Library.Unloaded and Layer.Parent and self.HoodSource, "hui.launcher_unmounted")
             self.Prepared = true
         end
         function Launcher:Show()
@@ -13375,7 +13431,7 @@ local Library = { } do
 
     Library.FullBootstrapVersion = 1
     Library.ReadyGateVersion = 1
-    Library.LauncherVersion = 1
+    Library.LauncherVersion = 2
     Library.BootstrapUI = function(Self, Params, Existing)
         Params = Params or {}
         local Session, Reason = Library:Bootstrap(Params)
@@ -13408,6 +13464,9 @@ local Library = { } do
             State.Aborted, State.CriticalFailed = true, true
             table.insert(State.Errors, { Name = Name, Error = Failure })
             Actions:SetTitle("halt @ " .. Name)
+            local Code = Session.LastUIError:match("([%a_][%w_]*%.[%w_]+)%s*$")
+                or Session.LastUIError:match("([%a_][%w_]*%.[%w_]+): ")
+            if Code and Code ~= Name and Actions.Fail then Actions:Fail(Code, 30) end
             for Index = FirstWindow, #Library.Windows do
                 local Window = Library.Windows[Index]
                 Window.IsOpen, Window.Items.Root.Instance.Visible = false, false
