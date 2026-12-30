@@ -1602,8 +1602,6 @@ local Library = { } do
     Library.MakeDraggable = function(Self, Handle, Instant, Surfaces, CanDrag, OnDrop)
         local Gui = Self.Instance
         local ClampDrag = rawget(Self, "ClampDrag")
-        local Step = rawget(Self, "DragStep")
-        local GridX, GridY
         Handle = Handle or Gui
         Handle.Active = true
 
@@ -1613,6 +1611,8 @@ local Library = { } do
         local ActiveInput
         local LastBeginInput
         local PerFrame = Instant == "Render"
+        local WindowDrag = PerFrame and Handle == Gui
+        local TravelX, TravelY
         local Moved = false
         local function StopDrag()
             if not Dragging then return end
@@ -1645,11 +1645,14 @@ local Library = { } do
             return true
         end
 
-        -- Snap travel from the grab point in screen pixels. One pixel of
-        -- hysteresis keeps the window still when hovering between two cells.
-        local function Snap(Delta, Previous)
-            if math.abs(Delta - Previous) < Step * 0.5 + 1 then return Previous end
-            return math.round(Delta / Step) * Step
+        -- Suppress one pixel of jitter per axis. Taper the correction to zero
+        -- over the next four pixels so fast movement follows the hand immediately.
+        local function Follow(Target, Previous)
+            local Delta = Target - Previous
+            local Distance = math.abs(Delta)
+            if Distance <= 1 then return Previous end
+            if Distance >= 5 or Target == 0 then return Target end
+            return Target - math.sign(Delta) * (5 - Distance) * 0.25
         end
 
         local function Set(Position)
@@ -1657,22 +1660,19 @@ local Library = { } do
             if Position.X == LastX and Position.Y == LastY then return end
             LastX, LastY = Position.X, Position.Y
             local Scale = DragScale
-            local PixelDelta = Position - DragStart
-            if Step then
-                local X, Y = Snap(PixelDelta.X, GridX), Snap(PixelDelta.Y, GridY)
-                if X == GridX and Y == GridY then return end
-                GridX, GridY = X, Y
-                PixelDelta = Vector2.new(X, Y)
-                Moved = true
-            elseif not Moved then
-                if PixelDelta:Dot(PixelDelta) < 4 then return end
-                Moved = true
+            local DX, DY = Position.X - DragStart.X, Position.Y - DragStart.Y
+            if WindowDrag then
+                DX, DY = Follow(DX, TravelX), Follow(DY, TravelY)
+                if DX == TravelX and DY == TravelY then return end
+                TravelX, TravelY = DX, DY
+            elseif not Moved and DX * DX + DY * DY < 4 then
+                return
             end
-            local DragDelta = PixelDelta / Scale
-            local NewX = StartPosition.X + DragDelta.X
-            local NewY = StartPosition.Y + DragDelta.Y
+            Moved = true
+            local NewX = StartPosition.X + DX / Scale
+            local NewY = StartPosition.Y + DY / Scale
 
-            if Step then
+            if WindowDrag then
                 NewX, NewY = math.round(NewX), math.round(NewY)
             end
             if not ClampDrag then
@@ -1680,7 +1680,7 @@ local Library = { } do
                 NewY = math.clamp(NewY, MinY, MaxY)
             end
 
-            if PerFrame and not Step then
+            if PerFrame and not WindowDrag then
                 NewX = math.floor(NewX * Scale + 0.5) / Scale
                 NewY = math.floor(NewY * Scale + 0.5) / Scale
             end
@@ -1754,7 +1754,7 @@ local Library = { } do
             local Mouse = IsClick and Library:GetGuiPointerLocation() or Library:GetPointerPosition(Input)
             DragStart = Vector2.new(Mouse.X, Mouse.Y)
             LastX, LastY = Mouse.X, Mouse.Y
-            GridX, GridY = 0, 0
+            TravelX, TravelY = 0, 0
 
             local Scale = Library:GetScreenScale()
             local ParentSize = Gui.Parent.AbsoluteSize / Scale
@@ -1764,7 +1764,7 @@ local Library = { } do
             MinX, MinY = GuiSize.X * Anchor.X, GuiSize.Y * Anchor.Y
             MaxX = math.max(MinX, ParentSize.X - GuiSize.X * (1 - Anchor.X))
             MaxY = math.max(MinY, ParentSize.Y - GuiSize.Y * (1 - Anchor.Y))
-            if Step then
+            if WindowDrag then
                 MaxX, MaxY = math.max(MinX, math.floor(MaxX)), math.max(MinY, math.floor(MaxY))
             end
 
@@ -1793,7 +1793,7 @@ local Library = { } do
         Library:Connect(UserInputService.WindowFocusReleased, StopDrag)
 
         Library.Connect({ Instance = Handle }, "InputBegan", BeginDrag)
-        if PerFrame and Handle == Gui then
+        if WindowDrag then
             Library:Connect(UserInputService.InputBegan, BeginDrag)
             for _, Surface in Surfaces or { } do
                 Surface.Active = true
@@ -1813,7 +1813,9 @@ local Library = { } do
         end
 
         if PerFrame then
-            Library:BindRenderStep(GenerateSafeName(), Enum.RenderPriority.Input.Value + 1, function()
+            -- Read the virtual pointer after its update in this same frame.
+            local Priority = WindowDrag and Enum.RenderPriority.Last.Value + 2 or Enum.RenderPriority.Input.Value + 1
+            Library:BindRenderStep(GenerateSafeName(), Priority, function()
                 if not Dragging or not ActiveInput then return end
                 if not Gui.Parent or not Gui.Visible then StopDrag() return end
                 local Position = ActiveInput.UserInputType == Enum.UserInputType.Touch
@@ -7582,7 +7584,6 @@ local Library = { } do
         for _, Refresh in SettingsSwitches do Refresh() end
 
         Window.Items = Items
-        Items.Root.DragStep = 6
         Items.Root:MakeDraggable(Items.Root.Instance, "Render", {
             Items.Main.Instance, Items.TopBar.Instance, Items.Brand.Instance, Items.Footer.Instance,
             Items.Content.Instance
