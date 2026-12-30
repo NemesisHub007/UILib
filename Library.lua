@@ -2662,15 +2662,46 @@ local Library = { } do
     })
     pcall(function() Library.InputShield.Instance.InputSink = Enum.InputSink.All end)
 
+    -- Keep the opening orientation and distance, but translate the view and
+    -- its focus together in world space. Never integrate camera input or the
+    -- previous frame's displacement, which would introduce drift.
+    function Library:ApplyMenuView(Saved)
+        local Camera = Saved.Instance
+        local Subject = Camera.CameraSubject
+        local Root
+        if Subject and Subject.Parent then
+            if Subject:IsA("Humanoid") then
+                Root = Subject.RootPart
+            elseif Subject:IsA("BasePart") then
+                Root = Subject
+            end
+        end
+        if not Root then
+            local Character = LocalPlayer.Character
+            Root = Character and Character:FindFirstChild("HumanoidRootPart")
+        end
+        if Root and Root.Parent and Root:IsA("BasePart") then
+            local Position = Root.Position
+            if not Saved.Origin then
+                Saved.Origin, Saved.LastPosition = Position, Position
+            elseif Position ~= Saved.LastPosition then
+                local Offset = Position - Saved.Origin
+                Saved.View, Saved.Target = Saved.CFrame + Offset, Saved.Focus + Offset
+                Saved.LastPosition = Position
+            end
+        end
+        local View, Target = Saved.View or Saved.CFrame, Saved.Target or Saved.Focus
+        if Camera.CFrame ~= View then Camera.CFrame = View end
+        if Camera.Focus ~= Target then Camera.Focus = Target end
+    end
+
     function Library:ReleaseMenuCamera()
         local Guard = self.InputGuard
         local Saved = Guard.Camera
         if not Saved then return true end
         local Ok, Failure = pcall(function()
-            local Camera = Saved.Instance
-            if Camera.CFrame ~= Saved.CFrame then Camera.CFrame = Saved.CFrame end
-            if Camera.Focus ~= Saved.Focus then Camera.Focus = Saved.Focus end
-            Camera.CameraType = Saved.Type
+            self:ApplyMenuView(Saved)
+            Saved.Instance.CameraType = Saved.Type
         end)
         if Ok then Guard.Camera = nil end
         return Ok, Failure
@@ -2708,10 +2739,8 @@ local Library = { } do
             }
             Guard.Camera = Saved
         end
-        -- Hold the view after game render updates, including touch cameras.
         if Camera.CameraType ~= Enum.CameraType.Scriptable then Camera.CameraType = Enum.CameraType.Scriptable end
-        if Camera.CFrame ~= Saved.CFrame then Camera.CFrame = Saved.CFrame end
-        if Camera.Focus ~= Saved.Focus then Camera.Focus = Saved.Focus end
+        self:ApplyMenuView(Saved)
     end
 
     function Library:RestoreMenuSensitivity()
@@ -2945,7 +2974,7 @@ local Library = { } do
         Scale = 1
     })
     local function Corner(Object, Radius)
-        Library:Create("UICorner", {
+        return Library:Create("UICorner", {
             Parent = Object,
             CornerRadius = UDim.new(0, Radius)
         })
@@ -5185,7 +5214,19 @@ local Library = { } do
             Size = UDim2.fromScale(1, 1), Z = 1 })
         Items.Wallpaper.Instance.Parent = Host.Instance
         Renderer.Pool[1] = Items.Wallpaper
-        Corner(Items.Wallpaper.Instance, 14)
+        -- All wallpaper layers share one radius, including layers allocated
+        -- later for blur and pixelation. Changing it never rebuilds the image.
+        Renderer.Radius, Renderer.Corners = 0, {}
+        function Renderer:AddCorner(Object)
+            table.insert(self.Corners, Corner(Object, self.Radius).Instance)
+        end
+        function Renderer:SetRadius(Value)
+            local Radius = math.clamp(math.round(Value), 0, 32)
+            if Radius == self.Radius then return end
+            self.Radius = Radius
+            for _, Item in self.Corners do Item.CornerRadius = UDim.new(0, Radius) end
+        end
+        Renderer:AddCorner(Items.Wallpaper.Instance)
         function Renderer:Queue()
             if Library.Unloaded then return end
             self.Pending = true
@@ -5452,7 +5493,7 @@ local Library = { } do
                                 Parent = Host.Instance, BackgroundTransparency = 1, BorderSizePixel = 0,
                                 ImageColor3 = Color3.new(1, 1, 1), Active = false, ZIndex = 1
                             })
-                            Corner(Image.Instance, 14)
+                            self:AddCorner(Image.Instance)
                             Pool[Index] = Image
                         end
                         local Object = Image.Instance
@@ -6092,7 +6133,6 @@ local Library = { } do
             Mark.Instance.Visible = false
             Empty.Instance.Visible = #Matches == 0
             View.Visible = true
-            local Heights = { 2, 2, 2 }
             local Keep = {}
             local function Mount(Object, X, Y, W, H)
                 local Prior = self.Mounted[Object]
@@ -6104,30 +6144,52 @@ local Library = { } do
                 Object.Position = UDim2.fromOffset(X, Y)
                 Object.Size = UDim2.fromOffset(W, H)
             end
-            for Index, Match in Matches do
-                local Col = (Index - 1) % 3 + 1
-                local X, Y = (Col - 1) * (Width + Gap), Heights[Col]
-                Match.X, Match.Y = X, Y
-                if Match.Button then
-                    -- A button group may have siblings whose names did not match.
+            -- Each group of three shares one baseline per control. For a
+            -- toggle + slider result, the slider sits in the next slot below it.
+            local Height = 2
+            for First = 1, #Matches, 3 do
+                local Last = math.min(First + 2, #Matches)
+                local Slots = {}
+                for Index = First, Last do
+                    local Match = Matches[Index]
                     local Button = Match.Button
-                    local H = Button.TextOnly and 30 or 22
-                    Mount(Button.Items.Frame.Instance, X + 15, Y + 5, Width - 30, H)
-                    Y += H + Button.CaptionHeight + 10
-                else
-                    for _, Row in Match.Rows do
-                        Mount(Row.Frame.Instance, X, Y, Width, Row.Height)
-                        Y += Row.Height
+                    if Button then
+                        local H = (Button.TextOnly and 30 or 22) + Button.CaptionHeight + 10
+                        Slots[1] = math.max(Slots[1] or 0, H)
+                    else
+                        for N, Row in Match.Rows do
+                            Slots[N] = math.max(Slots[N] or 0, Row.Height)
+                        end
                     end
                 end
-                Match.Height = Y - Match.Y
-                Heights[Col] = Y + 2
+                local Bottom = Height
+                for Index = First, Last do
+                    local Match = Matches[Index]
+                    local X = math.round((Index - First) * (Window.ContentW - Width) / 2)
+                    local Y = Height
+                    Match.X, Match.Y = X, Y
+                    local Button = Match.Button
+                    if Button then
+                        local H = Button.TextOnly and 30 or 22
+                        local Pad = math.floor((Slots[1] - H - Button.CaptionHeight) / 2)
+                        Mount(Button.Items.Frame.Instance, X + 15, Y + Pad, Width - 30, H)
+                        Y += Slots[1]
+                    else
+                        for N, Row in Match.Rows do
+                            local Pad = math.floor((Slots[N] - Row.Height) / 2)
+                            Mount(Row.Frame.Instance, X, Y + Pad, Width, Row.Height)
+                            Y += Slots[N]
+                        end
+                    end
+                    Match.Height = Y - Match.Y
+                    Bottom = math.max(Bottom, Y)
+                end
+                Height = Bottom + 2
             end
             for Object, Prior in self.Mounted do
                 if not Keep[Object] then Restore(Object, Prior) end
             end
             self.Mounted = Keep
-            local Height = math.max(Heights[1], Heights[2], Heights[3])
             View.CanvasSize = UDim2.fromOffset(0, Height)
             View.ScrollingEnabled = Height > Window.ContentH
             View.ScrollBarThickness = View.ScrollingEnabled and 3 or 0
@@ -6533,8 +6595,9 @@ local Library = { } do
         Window:SetWallpaperVisible(Window.WallpaperEnabled)
         Items.WallpaperTint = MakeFrame({
             Parent = Items.WallpaperClip.Instance, Size = UDim2.fromScale(1, 1),
-            Raw = Color3.new(0, 0, 0), Alpha = 0.22, Round = 14, OutlineFree = true, Z = 2
+            Raw = Color3.new(0, 0, 0), Alpha = 0.22, OutlineFree = true, Z = 2
         })
+        WallpaperRenderer:AddCorner(Items.WallpaperTint.Instance)
         if Window.WallpaperHasImage then
             Items.Wallpaper.Instance.Image = Session.WallpaperAsset
             local Size = Library.WallpaperDimensions or Vector2.new(W, H)
@@ -7387,6 +7450,13 @@ local Library = { } do
             end
         })
         LiftControl(Visibility)
+        Settings.CornerRadius = Library.Slider(BackgroundHost, {
+            Name = "Corner radius", Min = 0, Max = 32, Decimals = 1, Default = 0,
+            Suffix = " px", Flag = "UIWallpaperRadius", Callback = function(Value)
+                WallpaperRenderer:SetRadius(Value)
+            end
+        })
+        LiftControl(Settings.CornerRadius)
         local BackgroundTone = { Darkness = 0.36, Transparency = 0, Color = Color3.new(0, 0, 0) }
         local function RefreshBackgroundTone()
             Items.WallpaperTint.Instance.BackgroundColor3 = BackgroundTone.Color
@@ -8426,6 +8496,49 @@ local Library = { } do
         local PageEntry = Library.VirtualInput.Objects[Items.Page.Instance]
         PageEntry.Scope, PageEntry.Page = Items.Page.Instance, true
 
+        -- Share row centers across the page. A field under a checkbox occupies
+        -- its own slot. Hidden controls consume no height. All units are local
+        -- to the page, so zoom and dragging never need another layout pass.
+        function SubTab:ReflowRows()
+            local Slots = {}
+            for _, Column in self.Columns do
+                local Index = 0
+                for _, Section in Column.Sections do
+                    local Before = Section.HeaderHeight + (Index == 0 and 2 or 16)
+                    for _, Data in Section.Rows do
+                        if Data.Visible == false then continue end
+                        Index += 1
+                        local Slot = Slots[Index]
+                        if not Slot then
+                            Slot = { Before = 0, Height = 0 }
+                            Slots[Index] = Slot
+                        end
+                        Slot.Before = math.max(Slot.Before, Before)
+                        Slot.Height = math.max(Slot.Height, Data.Height)
+                        Before = 0
+                    end
+                end
+            end
+            local Y = 0
+            for _, Slot in Slots do
+                Slot.Top = Y + Slot.Before
+                Y = Slot.Top + Slot.Height
+            end
+            for _, Column in self.Columns do
+                local Index = 0
+                for _, Section in Column.Sections do
+                    Index = Section:PlaceRows(Slots, Index)
+                end
+                local Last = Slots[Index]
+                local Height = Last and Last.Top + Last.Height + 4 or 0
+                local Scroll = Column.Scroll.Instance
+                if Scroll.CanvasSize.Y.Offset ~= Height then
+                    Scroll.CanvasSize = UDim2.fromOffset(0, Height)
+                end
+            end
+            Tab:ReflowContent()
+        end
+
         local function MakeColumn(X)
             local Scroll = Library:Create("ScrollingFrame", {
                 Parent = Items.Page.Instance,
@@ -8449,25 +8562,14 @@ local Library = { } do
             }
 
             function Column:Reflow()
-                local Y = 0
-
-                for _, Section in Column.Sections do
-                    Section.Y = Y
-                    Section.Items.Holder.Instance.Position = UDim2.fromOffset(0, Y)
-                    if Section.Height > 0 then
-                        Y += Section.Height + 10
-                    end
-                end
-
-                Scroll.Instance.CanvasSize = UDim2.fromOffset(0, math.max(Y - 10, 0))
-                Tab:ReflowContent()
+                SubTab:ReflowRows()
             end
 
             return Column
         end
 
         for Index = 1, SubTab.ColumnCount do
-            SubTab.Columns[Index] = MakeColumn((Index - 1) * (ColW + Gap))
+            SubTab.Columns[Index] = MakeColumn(math.round((Index - 1) * (ContentW - ColW) / (SubTab.ColumnCount - 1)))
         end
         SubTab.Items = Items
 
@@ -8559,7 +8661,8 @@ local Library = { } do
         if Icon == nil and (rawget(Host, "Rows") or rawget(Host, "NextY")) then Icon = DefaultIcon end
         local Inset = Icon and 24 or 0
         local Caption = DescriptionHeight(Params.Description, Host.Width - Inset - 24)
-        if Caption == 0 and Inset == 0 then return Host:AddRow(Height, Name) end
+        local Inline = rawget(Host, "Rows") and (DefaultIcon == "list" or DefaultIcon == "palette")
+        if not Inline and Caption == 0 and Inset == 0 then return Host:AddRow(Height, Name) end
         if Caption > 0 and rawget(Host, "Rows") then Host.HasDetails = true end
         local Outer, Data = Host:AddRow(Height + Caption, Name)
         if Data then Data.LeadingInset = Inset end
@@ -8573,9 +8676,23 @@ local Library = { } do
             Glyph = MakeImage({
                 Parent = Outer.Instance, Icon = Icon, Color = "AccentText",
                 Raw = typeof(Params.IconColor) == "Color3" and Params.IconColor or (FieldIcon and Menu.NavInk or nil),
-                Size = UDim2.fromOffset(16, 16), Pos = UDim2.fromOffset(12, math.floor((math.min(Height, 32) - 16) / 2)),
+                Size = UDim2.fromOffset(16, 16), Pos = UDim2.fromOffset(12, math.floor(((Inline and Height or math.min(Height, 32)) - 16) / 2)),
                 Fit = true, Z = Outer.Instance.ZIndex + 1
             })
+        end
+        if Inline then
+            -- The outer row owns the full column. Only move the visible group
+            -- (icon, name, value, count and arrow), never the row or its caption.
+            Outer.Instance.ClipsDescendants = true
+            function Data:CenterInline(Left, Object, Fraction, Offset)
+                local Width, Span = Outer.Instance.Size.X.Offset, Outer.Instance.AbsoluteSize.X
+                if Span <= 0 then return end
+                local Right = Inset + Object.Position.X.Offset + Fraction * Object.AbsoluteSize.X * Width / Span + Offset
+                local Shift = math.round((Width - (Glyph and 12 or Left) - Right) / 2)
+                if Body.Instance.Position.X.Offset == Inset + Shift then return end
+                Body.Instance.Position = UDim2.fromOffset(Inset + Shift, 0)
+                if Glyph then Glyph.Instance.Position = UDim2.fromOffset(12 + Shift, math.floor((Height - 16) / 2)) end
+            end
         end
         DescriptionLabel(Outer.Instance, Params.Description, Inset + 12, Height, Caption, Outer.Instance.ZIndex + 1)
         return Body, Data, Glyph
@@ -8651,35 +8768,45 @@ local Library = { } do
         function Section:GetContentWidth()
             return self.Width
         end
-        function Section:Reflow()
-            local RenderWidth = Section:GetContentWidth()
-            Section.RenderWidth = RenderWidth
-            Items.Header.Instance.Size = UDim2.fromOffset(RenderWidth, HeaderHeight)
-            local Y = 2
-            local Visible = 0
-
-            for _, Data in Section.Rows do
+        Section.HeaderHeight = HeaderHeight
+        function Section:PlaceRows(Slots, Index)
+            local RenderWidth = self:GetContentWidth()
+            self.RenderWidth = RenderWidth
+            local Start, Bottom
+            local Mounted = SubTab.Window.Items.SearchResults.Mounted
+            for _, Data in self.Rows do
+                local Object = Data.Frame.Instance
                 local Shown = Data.Visible ~= false
-
-                Data.Frame.Instance.Visible = Shown
-                Data.Frame.Instance.Size = UDim2.fromOffset(RenderWidth, Data.Height)
-
+                if Object.Visible ~= Shown then Object.Visible = Shown end
                 if not Shown then continue end
 
-                Data.Y = Y
-                Data.Frame.Instance.Position = UDim2.fromOffset(0, Y)
-                Y += Data.Height
-                Visible += 1
+                Index += 1
+                local Slot = Slots[Index]
+                Start = Start or Slot.Top - 2
+                Data.Y = Slot.Top - Start + math.floor((Slot.Height - Data.Height) / 2)
+                Bottom = Slot.Top + Slot.Height
+                -- A search temporarily owns the live widgets. Update the
+                -- restoration coordinates, not their positions in the results.
+                local Target = Mounted[Object] or Object
+                if Target.Position.Y.Offset ~= Data.Y then
+                    Target.Position = UDim2.fromOffset(0, Data.Y)
+                end
+                if Target.Size.X.Offset ~= RenderWidth or Target.Size.Y.Offset ~= Data.Height then
+                    Target.Size = UDim2.fromOffset(RenderWidth, Data.Height)
+                end
             end
-
-            local FrameHeight = Visible > 0 and (Y + 4) or 0
-
+            self.Y = Start and Start - HeaderHeight or 0
+            local FrameHeight = Start and Bottom - Start + 4 or 0
+            self.Height = Start and HeaderHeight + FrameHeight or 0
+            Items.Holder.Instance.Visible = Start ~= nil
+            Items.Holder.Instance.Position = UDim2.fromOffset(0, self.Y)
+            Items.Holder.Instance.Size = UDim2.fromOffset(RenderWidth, math.max(self.Height, 1))
+            Items.Header.Instance.Size = UDim2.fromOffset(RenderWidth, HeaderHeight)
             Items.Frame.Instance.Size = UDim2.fromOffset(RenderWidth, FrameHeight)
-            Items.Holder.Instance.Visible = Visible > 0
-            Section.Height = Visible > 0 and (HeaderHeight + FrameHeight) or 0
-            Items.Holder.Instance.Size = UDim2.fromOffset(RenderWidth, math.max(Section.Height, 1))
-
-            Column:Reflow()
+            return Index
+        end
+        function Section:Reflow()
+            SubTab:ReflowRows()
         end
 
         function Section:AddRow(Height, SearchName)
@@ -8940,7 +9067,7 @@ local Library = { } do
         local Compact = rawget(Section, "Compact") == true
         local LabelX, LabelSize = Compact and 39 or 61, Compact and 17 or 24
         local BoxSize = Compact and 22 or 34
-        local Row, RowData = ControlRow(Section, Compact and 36 or 50, Toggle.Name, {
+        local Row, RowData = ControlRow(Section, Compact and 36 or 48, Toggle.Name, {
             Icon = false, Description = Params.Description
         })
         local Items = { Row = Row }
@@ -9399,7 +9526,6 @@ local Library = { } do
         if RowData and rawget(Section, "Reflow") then
             RowData.PreferredWidth = math.min(Section.Width,
                 math.max(220, math.ceil(MeasureText(Name, 14, 2000, UiFont).X) + 120))
-            Section:Reflow()
         end
         local ValueWidth = Params.ValueWidth or (IsRange and 108 or 78)
         if RowData then RowData.SearchLabel = Items.Label.Instance end
@@ -9678,7 +9804,7 @@ local Library = { } do
         -- Center between both dividers; reserve equal space above and below.
         local CenterY = RowHeight / 2
         local Row, RowData = ControlRow(Section, RowHeight, Name, Params, Flat and "list" or "pencil")
-        local Items = { Row = Row }
+        local Items = { Row = Row, Data = RowData }
         -- Reserve only the label's measured width plus a small gap, instead of
         -- pushing every field halfway across the card (even for short names).
         local ContentWidth = Section.Width - (RowData and RowData.LeadingInset or 0)
@@ -9738,6 +9864,7 @@ local Library = { } do
                 local Left = 15 + math.ceil(LabelWidth * Fill) + LabelGap
                 Items.Box.Instance.Position = UDim2.new(0, Left, 0.5, 0)
                 Items.Box.Instance.Size = UDim2.new(1, -Left - 15, 0, 32)
+                if Items.AlignSummary then Items.AlignSummary() end
             end
             Library:Connect(Label:GetPropertyChangedSignal("TextBounds"), AlignField)
             Library:Connect(Label:GetPropertyChangedSignal("AbsoluteSize"), AlignField)
@@ -9940,7 +10067,11 @@ local Library = { } do
                 End += 7 + More.Size.X.Offset * (W > 0 and math.clamp(More.TextBounds.X / W, 0, 1) or 1)
             end
             Items.Arrow.Instance.Position = UDim2.new(Fill, End + 14, 0.5, 0)
+            if Items.Data and Items.Data.CenterInline then
+                Items.Data:CenterInline(15, Items.Box.Instance, Fill, End + 21)
+            end
         end
+        Items.AlignSummary = AlignSummary
         for _, Label in { Selected, More } do
             Library:Connect(Label:GetPropertyChangedSignal("TextBounds"), AlignSummary)
             Library:Connect(Label:GetPropertyChangedSignal("AbsoluteSize"), AlignSummary)
@@ -10069,7 +10200,24 @@ local Library = { } do
             local UsedWidth = 0
             local LineHeight = 22
             local Names = { }
-            for _, Button in self.Buttons do
+            local Page = rawget(self.Section, "SubTab")
+            local Mounted = Page and Page.Window.Items.SearchResults.Mounted
+            local First = 1
+            -- Center every wrapped line separately, including a final short line.
+            local function PlaceLine(Last)
+                local Left = Page and math.round((self.Width - X + self.Gap) / 2) or 15
+                for Index = First, Last do
+                    local Button = self.Buttons[Index]
+                    local Frame = Button.Items.Frame.Instance
+                    local Target = Mounted and Mounted[Frame] or Frame
+                    local Size = Target.Size
+                    local Pad = math.floor((LineHeight - Size.Y.Offset - Button.CaptionHeight) / 2)
+                    Target.Position = UDim2.fromOffset(Left, Y + Pad)
+                    Left += Size.X.Offset + self.Gap
+                end
+                First = Last + 1
+            end
+            for Index, Button in self.Buttons do
                 local TextW = math.ceil(MeasureText(Button.Name, Button.TextOnly and 22 or 13, 2000,
                     Button.TextOnly and Menu.Round or UiFont).X)
                 local Desired = Button.TextOnly and Button.Standalone and Available
@@ -10077,17 +10225,20 @@ local Library = { } do
                 local Width = math.clamp(Button.RequestedWidth or Desired, math.min(54, Available), Available)
                 if Button.CaptionHeight > 0 then Width = Available end
                 if X > 0 and X + Width > Available then
+                    PlaceLine(Index - 1)
                     Y += LineHeight + self.Gap
                     X, LineHeight = 0, 22
                 end
                 local Height = Button.TextOnly and 30 or 22
                 LineHeight = math.max(LineHeight, Height + Button.CaptionHeight)
-                Button.Items.Frame.Instance.Position = UDim2.fromOffset(15 + X, Y)
-                Button.Items.Frame.Instance.Size = UDim2.fromOffset(Width, Height)
+                local Frame = Button.Items.Frame.Instance
+                local Target = Mounted and Mounted[Frame] or Frame
+                Target.Size = UDim2.fromOffset(Width, Height)
                 UsedWidth = math.max(UsedWidth, X + Width)
                 X += Width + self.Gap
                 table.insert(Names, Button.Name)
             end
+            PlaceLine(#self.Buttons)
             local Height = Y + LineHeight + 5 + self.CaptionHeight
             if self.Caption then self.Caption.Instance.Position = UDim2.fromOffset(12, Height - self.CaptionHeight) end
             self.Row.Instance.Size = UDim2.fromOffset(self.Width, Height)
@@ -10097,7 +10248,7 @@ local Library = { } do
                 self.Data.PreferredWidth = UsedWidth + 30
                 self.Data.Name = table.concat(Names, " ")
                 if rawget(self.Section, "Reflow") then
-                    self.Section:Reflow()
+                    if Delta ~= 0 then self.Section:Reflow() end
                 elseif Delta ~= 0 and self.Section.NextY then
                     -- Extra panels also support the same native buttons.
                     local Parent = self.Row.Instance.Parent
@@ -10254,7 +10405,7 @@ local Library = { } do
         if Params.ShowLabel == false then
             local Row, Data = ControlRow(Section, 38, Textbox.Name, { Icon = false, Description = Params.Description })
             InputRow = Data
-            local Box = MakeFrame({ Parent = Row.Instance, Pos = UDim2.fromOffset(15, 0),
+            local Box = MakeFrame({ Parent = Row.Instance, Pos = UDim2.fromOffset(15, 3),
                 Size = UDim2.new(1, -30, 1, -6), Z = 5 })
             Items = { Row = Row, Box = Box }
             MakeFrame({ Parent = Box.Instance, Raw = Menu.Black, Pos = UDim2.new(0, 0, 1, -3),
@@ -10581,8 +10732,15 @@ local Library = { } do
             local End = Width > 0 and math.clamp(Caption.TextBounds.X / Width, 0, 1) or 0
             local Offset = 14 + 8 - 122 * End
             Chip.Position = UDim2.new(End, Offset, 0.5, 0)
-            Items.Hex.Instance.Position = UDim2.new(End, Offset + 26, 0.5, 0)
+            local Hex = Items.Hex.Instance
+            Hex.Position = UDim2.new(End, Offset + 26, 0.5, 0)
+            if RowData and RowData.CenterInline then
+                local Span = Hex.AbsoluteSize.X
+                local Fill = Span > 0 and math.clamp(Hex.TextBounds.X / Span, 0, 1) or 1
+                RowData:CenterInline(14, Caption, End, 8 + 26 + Hex.Size.X.Offset * Fill)
+            end
         end
+        Library:Connect(Items.Hex.Instance:GetPropertyChangedSignal("TextBounds"), LayoutColor)
         Library:Connect(Caption:GetPropertyChangedSignal("TextBounds"), LayoutColor)
         Library:Connect(Caption:GetPropertyChangedSignal("AbsoluteSize"), LayoutColor)
         LayoutColor()
@@ -10595,6 +10753,7 @@ local Library = { } do
             Colorpicker.Color = Color
             Colorpicker.Transparency = Alpha
             Items.Hex.Instance.Text = "#" .. string.upper(Color:ToHex())
+            LayoutColor()
             Items.Swatch:SetColor(Color, Alpha)
 
             if Colorpicker.Flag then
