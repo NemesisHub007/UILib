@@ -1601,6 +1601,9 @@ local Library = { } do
 
     Library.MakeDraggable = function(Self, Handle, Instant, Surfaces, CanDrag, OnDrop)
         local Gui = Self.Instance
+        local ClampDrag = rawget(Self, "ClampDrag")
+        local Step = rawget(Self, "DragStep")
+        local GridX, GridY
         Handle = Handle or Gui
         Handle.Active = true
 
@@ -1642,13 +1645,26 @@ local Library = { } do
             return true
         end
 
+        -- Snap travel from the grab point in screen pixels. One pixel of
+        -- hysteresis keeps the window still when hovering between two cells.
+        local function Snap(Delta, Previous)
+            if math.abs(Delta - Previous) < Step * 0.5 + 1 then return Previous end
+            return math.round(Delta / Step) * Step
+        end
+
         local function Set(Position)
             if CanDrag and not CanDrag(ActiveInput) then StopDrag() return end
             if Position.X == LastX and Position.Y == LastY then return end
             LastX, LastY = Position.X, Position.Y
             local Scale = DragScale
             local PixelDelta = Position - DragStart
-            if not Moved then
+            if Step then
+                local X, Y = Snap(PixelDelta.X, GridX), Snap(PixelDelta.Y, GridY)
+                if X == GridX and Y == GridY then return end
+                GridX, GridY = X, Y
+                PixelDelta = Vector2.new(X, Y)
+                Moved = true
+            elseif not Moved then
                 if PixelDelta:Dot(PixelDelta) < 4 then return end
                 Moved = true
             end
@@ -1656,13 +1672,19 @@ local Library = { } do
             local NewX = StartPosition.X + DragDelta.X
             local NewY = StartPosition.Y + DragDelta.Y
 
-            NewX = math.clamp(NewX, MinX, MaxX)
-            NewY = math.clamp(NewY, MinY, MaxY)
+            if Step then
+                NewX, NewY = math.round(NewX), math.round(NewY)
+            end
+            if not ClampDrag then
+                NewX = math.clamp(NewX, MinX, MaxX)
+                NewY = math.clamp(NewY, MinY, MaxY)
+            end
 
-            if PerFrame then
+            if PerFrame and not Step then
                 NewX = math.floor(NewX * Scale + 0.5) / Scale
                 NewY = math.floor(NewY * Scale + 0.5) / Scale
             end
+            if ClampDrag then NewX, NewY = ClampDrag(NewX, NewY) end
             local Position = UDim2.fromOffset(NewX, NewY)
             if Instant then
                 if Gui.Position ~= Position then Gui.Position = Position end
@@ -1732,6 +1754,7 @@ local Library = { } do
             local Mouse = IsClick and Library:GetGuiPointerLocation() or Library:GetPointerPosition(Input)
             DragStart = Vector2.new(Mouse.X, Mouse.Y)
             LastX, LastY = Mouse.X, Mouse.Y
+            GridX, GridY = 0, 0
 
             local Scale = Library:GetScreenScale()
             local ParentSize = Gui.Parent.AbsoluteSize / Scale
@@ -1741,6 +1764,9 @@ local Library = { } do
             MinX, MinY = GuiSize.X * Anchor.X, GuiSize.Y * Anchor.Y
             MaxX = math.max(MinX, ParentSize.X - GuiSize.X * (1 - Anchor.X))
             MaxY = math.max(MinY, ParentSize.Y - GuiSize.Y * (1 - Anchor.Y))
+            if Step then
+                MaxX, MaxY = math.max(MinX, math.floor(MaxX)), math.max(MinY, math.floor(MaxY))
+            end
 
             StartPosition = Vector2.new(
                 Gui.Position.X.Scale * ParentSize.X + Gui.Position.X.Offset,
@@ -2264,34 +2290,63 @@ local Library = { } do
             RefreshCameraSensitivity()
             Library:Connect(Settings:GetPropertyChangedSignal("MouseSensitivity"), RefreshCameraSensitivity)
         end
-        -- The menu uses a free, hidden pointer. Camera delta stays zero even for
-        -- controllers that ignore processed events and poll GetMouseDelta().
-        local function AdvanceAxis(Value, Previous, Current, Limit, Gain)
-            local Move = Current - Previous
-            local Next = Value + Move * Gain
-            -- At low speed or after restoring a saved menu position, let the
-            -- virtual pointer reach the edge before the system pointer runs out.
-            local Edge = math.max(1, Limit * 0.1)
-            if Move < 0 and Current < Edge then
-                Next = math.min(Next, Value * Current / math.max(1, math.min(Previous, Edge)))
-            elseif Move > 0 and Limit - Current < Edge then
-                Next = math.max(Next, Limit - (Limit - Value) * (Limit - Current)
-                    / math.max(1, math.min(Limit - Previous, Edge)))
-            end
-            return math.clamp(Next, 0, Limit)
-        end
+    end
 
-        function Cursor:MoveMenuPointer(View)
-            local Current = UserInputService:GetMouseLocation()
-            local Previous = self.ScreenPointer or Current
-            self.ScreenPointer = Current
-            local Point = self.LatestPointer or self.MenuPointer or Current
-            local Gain = math.max(0.05, self.CameraSensitivity * self.UIMovementMultiplier)
-            self.LatestPointer = Vector2.new(
-                AdvanceAxis(Point.X, Previous.X, Current.X, math.max(0, View.X - 1), Gain),
-                AdvanceAxis(Point.Y, Previous.Y, Current.Y, math.max(0, View.Y - 1), Gain))
-            self.MenuPointer = self.LatestPointer
-            self:UpdatePosition()
+    -- Preserve the original relative cursor gain. Roblox already scales the
+    -- legacy mouse delta by camera sensitivity and MouseDeltaSensitivity.
+    function Library.CursorSupport:ApplyMotion(DX, DY)
+        local Camera = Workspace.CurrentCamera
+        if not Camera or (DX == 0 and DY == 0) then return end
+        local View = Camera.ViewportSize
+        local Point = self.LatestPointer or self.MenuPointer or UserInputService:GetMouseLocation()
+        local Gain = self.CameraSensitivity * self.UIMovementMultiplier
+        self.LatestPointer = Vector2.new(
+            math.clamp(Point.X + DX * Gain, 0, math.max(0, View.X - 1)),
+            math.clamp(Point.Y + DY * Gain, 0, math.max(0, View.Y - 1)))
+        self.MenuPointer = self.LatestPointer
+        self:UpdatePosition()
+    end
+
+    -- An independent relative input action keeps the real pointer locked while
+    -- the camera sees zero mouse delta. Create it once, only for mouse clients.
+    function Library.CursorSupport:PrepareMotion()
+        if self.MotionChecked or not UserInputService.MouseEnabled or IsMobile then return end
+        self.MotionChecked = true
+        local Context
+        local Ok = pcall(function()
+            Context = Instance.new("InputContext")
+            Context.Enabled = false
+            Context.Priority = Enum.ContextActionPriority.High.Value + 10001
+            Context.Sink = true
+            local Motion = Instance.new("InputAction")
+            Motion.Type = Enum.InputActionType.Direction2D
+            Motion.Parent = Context
+            local Binding = Instance.new("InputBinding")
+            Binding.KeyCode = Enum.KeyCode.MouseDelta
+            Binding.Parent = Motion
+            Context.Parent = Library.InputShieldHolder.Instance
+            Motion:GetState()
+            self.MotionContext, self.Motion = Context, Motion
+        end)
+        if not Ok and Context then Context:Destroy() end
+    end
+
+    function Library.CursorSupport:ReadMotion(Seconds)
+        if not self.MotionPending or not self.Motion or not self.Virtual or not self.Active then return end
+        self.MotionPending = nil
+        local Velocity = self.Motion:GetState()
+        if typeof(Velocity) == "Vector2" and (Velocity.X ~= 0 or Velocity.Y ~= 0) then
+            self.MotionMisses = 0
+            -- Convert the unscaled velocity to the input units used by the old slider.
+            local Units = Seconds * self.CameraSensitivity
+            self:ApplyMotion(Velocity.X * Units, Velocity.Y * Units)
+        else
+            -- Some clients expose the binding but never deliver relative motion.
+            self.MotionMisses = (self.MotionMisses or 0) + 1
+            if self.MotionMisses >= 4 then
+                self.MotionContext:Destroy()
+                self.MotionContext, self.Motion = nil, nil
+            end
         end
     end
 
@@ -2359,7 +2414,7 @@ local Library = { } do
         self.ResumeVirtual = nil
         table.clear(Library.VirtualInput.Pressed)
         table.clear(Library.VirtualInput.Hovered)
-        self.LatestPointer, self.CameraGesture, self.ScreenPointer = nil, nil, nil
+        self.LatestPointer, self.CameraGesture, self.MotionPending = nil, nil, nil
         local Saved = self.SavedMouse
         if Saved and RestoreNative ~= false then
             local Ok, Failure = self:RestoreNativeMouse(Saved)
@@ -2419,8 +2474,9 @@ local Library = { } do
             self.LatestPointer = UserInputService:GetMouseLocation()
         end
         self.CameraGesture = CameraGesture
-        if Mouse and not CameraGesture and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
-            UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        local Behavior = self.Virtual and Enum.MouseBehavior.LockCurrentPosition or Enum.MouseBehavior.Default
+        if Mouse and not CameraGesture and UserInputService.MouseBehavior ~= Behavior then
+            UserInputService.MouseBehavior = Behavior
         end
         if self.Virtual then Library.VirtualInput:Hover() end
         -- Own the visible pointer only while the menu/authentication is active.
@@ -2433,19 +2489,23 @@ local Library = { } do
 
     do
         local Cursor = Library.CursorSupport
-            Cursor.MoveConnection = Library:Connect(UserInputService.InputChanged, function(Input)
-                if Cursor.Ready and Cursor.Active and Input.UserInputType == Enum.UserInputType.MouseMovement
-                    and (Library.InputGuard.Active
-                        or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) then
-                    if Cursor.Virtual then
-                        local Camera = Workspace.CurrentCamera
-                        if Camera then Cursor:MoveMenuPointer(Camera.ViewportSize) end
-                    else
-                        Cursor.LatestPointer = UserInputService:GetMouseLocation()
+        Cursor.MoveConnection = Library:Connect(UserInputService.InputChanged, function(Input)
+            if not Cursor.Ready or not Cursor.Active or Cursor.WindowFocused == false
+                or Input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+            if Cursor.Virtual then
+                if Cursor.Motion then
+                    Cursor.MotionPending = true
+                else
+                    local Engine = UserInputService.MouseDeltaSensitivity
+                    if Engine > 0 then
+                        Cursor:ApplyMotion(Input.Delta.X / Engine, Input.Delta.Y / Engine)
                     end
                 end
-            end)
-        end
+            elseif Library.InputGuard.Active or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+                Cursor.LatestPointer = UserInputService:GetMouseLocation()
+            end
+        end)
+    end
 
     Library.PrepareCursor = function(Self)
         local Cursor = Library.CursorSupport
@@ -2455,7 +2515,8 @@ local Library = { } do
         Cursor.RetryAt = 0
         assert(Cursor:Ensure(), Cursor.LastError or "cursor.container_unavailable")
         local Bound, Failure = pcall(function()
-            return Library:BindRenderStep(Cursor.Binding, Enum.RenderPriority.Last.Value + 1, function()
+            return Library:BindRenderStep(Cursor.Binding, Enum.RenderPriority.Last.Value + 1, function(Seconds)
+                if Cursor.MotionPending then Cursor:ReadMotion(Seconds) end
                 Cursor:Update()
             end)
         end)
@@ -2467,7 +2528,7 @@ local Library = { } do
             Cursor.DispatchReady = true
             Library:Connect(UserInputService.WindowFocusReleased, function()
                 Cursor.WindowFocused = false
-                Cursor.ScreenPointer = nil
+                Cursor.MotionPending = nil
                 Cursor.ResumeVirtual = Cursor.Virtual
                 Cursor.Virtual = false
                 if Cursor.Active then
@@ -2482,7 +2543,6 @@ local Library = { } do
                 Cursor.WindowFocused = true
                 Cursor.Virtual = Cursor.ResumeVirtual == true and Library.InputGuard.Active
                 Cursor.ResumeVirtual = nil
-                if Cursor.Virtual then Cursor.ScreenPointer = UserInputService:GetMouseLocation() end
                 Cursor:Update()
             end)
             Library:Connect(UserInputService.InputBegan, function(Input)
@@ -2503,6 +2563,8 @@ local Library = { } do
         Library.CursorSupport:Release()
         local Cursor = Library.CursorSupport
         if Cursor.Raster then Cursor.Raster:Destroy() Cursor.Raster = nil end
+        if Cursor.MotionContext then Cursor.MotionContext:Destroy() end
+        Cursor.MotionContext, Cursor.Motion = nil, nil
         Cursor.Ready = false
         Library.VirtualInput.HoverPool = nil
         for _, Name in { "Objects", "Targets", "Signals", "Pressed", "Hovered", "Blocked" } do
@@ -2569,7 +2631,7 @@ local Library = { } do
         AutoButtonColor = false,
         Active = true,
         Selectable = false,
-        Modal = true,
+        Modal = false,
         Visible = false,
         ZIndex = 1
     })
@@ -2596,10 +2658,14 @@ local Library = { } do
         -- controller accumulate yaw and pitch while the menu is visible.
         if UserInputService.MouseEnabled then
             local Sensitivity = UserInputService.MouseDeltaSensitivity
-            if Sensitivity ~= 0 then
+            -- Older clients share a delta stream. Use a tiny power-of-two
+            -- scale there and undo it only for the virtual cursor.
+            local Desired = (self.CursorSupport.Motion or IsMobile) and 0 or 2 ^ -32
+            if Guard.MutedScale == nil or Sensitivity ~= Guard.MutedScale then
                 Guard.MouseSensitivity = Sensitivity
-                UserInputService.MouseDeltaSensitivity = 0
             end
+            if Sensitivity ~= Desired then UserInputService.MouseDeltaSensitivity = Desired end
+            Guard.MutedScale = Desired
         end
         local Camera = Workspace.CurrentCamera
         local Saved = Guard.Camera
@@ -2626,10 +2692,10 @@ local Library = { } do
     function Library:RestoreMenuSensitivity()
         local Guard = self.InputGuard
         if Guard.MouseSensitivity == nil then return end
-        if UserInputService.MouseDeltaSensitivity == 0 then
+        if UserInputService.MouseDeltaSensitivity == Guard.MutedScale then
             UserInputService.MouseDeltaSensitivity = Guard.MouseSensitivity
         end
-        Guard.MouseSensitivity = nil
+        Guard.MouseSensitivity, Guard.MutedScale = nil, nil
     end
 
     function Library:QueueNativeMouseRestore(Saved, Generation)
@@ -2689,6 +2755,10 @@ local Library = { } do
                 or UserInputService:GetMouseLocation()
         end
         Guard.Active = false
+        if Guard.MutedScale and Guard.MutedScale ~= 0 then
+            UserInputService.MouseDeltaSensitivity = 0
+            Guard.MutedScale = 0
+        end
         Guard.Generation = (Guard.Generation or 0) + 1
         local Generation = Guard.Generation
         local Unbound, UnbindFailure = pcall(function() ContextActionService:UnbindAction(Guard.Action) end)
@@ -2698,6 +2768,7 @@ local Library = { } do
         -- Retire virtual ownership first; no later cursor callback may restore
         -- the menu lock over the game's restored mouse state.
         local SavedMouse = Guard.Mouse or self.CursorSupport.SavedMouse
+        if self.CursorSupport.MotionContext then self.CursorSupport.MotionContext.Enabled = false end
         self.CursorSupport:Release(false)
         -- Resume camera scripts first; return the native mouse after camera-mode callbacks.
         local CameraRestored, CameraFailure = self:ReleaseMenuCamera()
@@ -2756,6 +2827,9 @@ local Library = { } do
         self:UnbindRenderStep(Guard.RestoreBinding)
         Guard.PendingRightMouse = nil
         Guard.Active = true
+        Cursor:PrepareMotion()
+        Cursor.MotionPending, Cursor.MotionMisses = nil, 0
+        if Cursor.MotionContext then Cursor.MotionContext.Enabled = UserInputService.MouseEnabled end
         self:UpdateMenuCamera()
         Guard.Generation = (Guard.Generation or 0) + 1
         self.InputShield.Instance.Visible = true
@@ -2764,8 +2838,7 @@ local Library = { } do
         Cursor.MenuPointer = Cursor.MenuPointer or Guard.Mouse.Position
         Cursor.LatestPointer = Cursor.MenuPointer
         Cursor.Virtual = UserInputService.MouseEnabled and not IsMobile
-        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-        Cursor.ScreenPointer = Cursor.Virtual and UserInputService:GetMouseLocation() or nil
+        UserInputService.MouseBehavior = Cursor.Virtual and Enum.MouseBehavior.LockCurrentPosition or Enum.MouseBehavior.Default
         UserInputService.MouseIconEnabled = false
         local WalkingKeys = {
             [Enum.KeyCode.W] = true, [Enum.KeyCode.A] = true,
@@ -7509,6 +7582,7 @@ local Library = { } do
         for _, Refresh in SettingsSwitches do Refresh() end
 
         Window.Items = Items
+        Items.Root.DragStep = 6
         Items.Root:MakeDraggable(Items.Root.Instance, "Render", {
             Items.Main.Instance, Items.TopBar.Instance, Items.Brand.Instance, Items.Footer.Instance,
             Items.Content.Instance
@@ -11215,6 +11289,7 @@ local Library = { } do
     -- Only deliberate moves override the initial layout. Keep the preferred coordinates
     -- separate from temporary clamping when the viewport, UI scale or list height changes.
     Menu.HUDPositions, Menu.HUDFitters = {}, {}
+    Menu.StatusMistRadius = 9
     function Menu.RestoreHUD(Saved)
         table.clear(Menu.HUDPositions)
         if type(Saved) == "table" then
@@ -11237,30 +11312,48 @@ local Library = { } do
         end
         Root.HUDId = Id
         local Obj = Root.Instance
+        -- The outer gradient extends past the bar. Keep its full radius plus
+        -- two screen pixels inside the viewport, even while the title resizes.
+        local function ClampPosition(X, Y, View)
+            local Scale = Library:GetScreenScale()
+            View = View or Obj.Parent.AbsoluteSize / Scale
+            local Width = Obj.Size.X.Offset + Obj.Size.X.Scale * View.X
+            local Height = Obj.Size.Y.Offset + Obj.Size.Y.Scale * View.Y
+            local RoomX = math.max(0, math.floor(View.X - Width))
+            local RoomY = math.max(0, math.floor(View.Y - Height))
+            local Pad = Kind == "status" and Menu.StatusMistRadius + math.ceil(2 / Scale) or 0
+            local PadX, PadY = math.min(Pad, math.floor(RoomX / 2)), math.min(Pad, math.floor(RoomY / 2))
+            return math.clamp(X, PadX, RoomX - PadX), math.clamp(Y, PadY, RoomY - PadY)
+        end
+        if Kind == "status" then Root.ClampDrag = ClampPosition end
         local function Fit()
             if not Obj.Parent or Library.ActiveMenuDrags[Obj] then return end
             local View = Obj.Parent.AbsoluteSize / Library:GetScreenScale()
             if View.X <= 0 or View.Y <= 0 then return end
             local Point = Menu.HUDPositions[Id]
             if Point then
-                local Width = Obj.Size.X.Offset + Obj.Size.X.Scale * View.X
-                local Height = Obj.Size.Y.Offset + Obj.Size.Y.Scale * View.Y
-                local X = math.clamp(Point.X, 0, math.max(0, math.floor(View.X - Width)))
-                local Y = math.clamp(Point.Y, 0, math.max(0, math.floor(View.Y - Height)))
+                local X, Y = ClampPosition(Point.X, Point.Y, View)
                 local Pos = Obj.Position
                 if Pos.X.Scale ~= 0 or Pos.Y.Scale ~= 0 or Pos.X.Offset ~= X or Pos.Y.Offset ~= Y then
                     Obj.Position = UDim2.fromOffset(X, Y)
                 end
-            elseif Custom then
-                Obj.Position = Custom
-            else
+                return
+            end
+            local Target = Custom
+            if not Target then
                 local Width = Kind == "binds" and Obj.Size.X.Offset or 234
                 local Left = math.min(28, math.floor(View.X / 2 - 234 - Width - 14))
-                if Kind == "status" then Left = math.min(Left, math.floor(View.X / 2 - Obj.Size.X.Offset - 8)) end
                 local Top = math.max(-170, math.ceil(64 - View.Y / 2))
-                Obj.Position = UDim2.new(0.5, Left + (Kind == "binds" and 234 or 0), 0.5,
+                Target = UDim2.new(0.5, Left + (Kind == "binds" and 234 or 0), 0.5,
                     Top - (Kind == "status" and Obj.Size.Y.Offset + 14 or 0))
             end
+            if Kind == "status" then
+                local X = Target.X.Scale * View.X + Target.X.Offset
+                local Y = Target.Y.Scale * View.Y + Target.Y.Offset
+                local SafeX, SafeY = ClampPosition(X, Y, View)
+                if SafeX ~= X or SafeY ~= Y then Target = UDim2.fromOffset(SafeX, SafeY) end
+            end
+            Obj.Position = Target
         end
         Menu.HUDFitters[Id] = Fit
         Fit()
@@ -12066,7 +12159,7 @@ local Library = { } do
         local Mist = NumberSequence.new({
             N(0, 0.02), N(0.17, 0.24), N(0.48, 0.9), N(0.72, 0.86), N(1, 0.26)
         })
-        for Index, Glow in { {9, 0.985}, {6, 0.96}, {4, 0.93}, {2, 0.89} } do
+        for Index, Glow in { {Menu.StatusMistRadius, 0.985}, {6, 0.96}, {4, 0.93}, {2, 0.89} } do
             local Pad = Glow[1]
             local Layer = MakeFrame({ Parent = Bar, Raw = White, Alpha = Glow[2], Round = 6 + Pad,
                 Pos = UDim2.fromOffset(-Pad, -Pad), Size = UDim2.new(1, 2 * Pad, 1, 2 * Pad), Z = 60 + Index })
