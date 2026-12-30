@@ -184,7 +184,7 @@ local Library = { } do
                 name = Name,
                 faces = {
                     {
-                        name = "Regular",
+                        name = Weight == 700 and "Bold" or "Regular",
                         weight = Weight,
                         style = Style,
                         assetId = getcustomasset(FontPath)
@@ -195,7 +195,7 @@ local Library = { } do
             writefile(JsonPath, HttpService:JSONEncode(FontData))
 
             local Asset = getcustomasset(JsonPath)
-            return Font.new(Asset, Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+            return Font.new(Asset, Weight == 700 and Enum.FontWeight.Bold or Enum.FontWeight.Regular, Enum.FontStyle.Normal)
         end
 
         local MainOk, MainFont = pcall(function()
@@ -213,21 +213,24 @@ local Library = { } do
 
     local IconPack
 
-    pcall(function()
-        if type(loadstring) ~= "function" then return end
+    local function LoadIconPack()
+        pcall(function()
+            if type(loadstring) ~= "function" then return end
 
-        local Url = "https://raw.githubusercontent.com/Footagesus/Icons/main/Main-v2.lua"
-        local Source = SafeHttpGet(Url)
-        if not Source then return end
+            local Url = "https://raw.githubusercontent.com/Footagesus/Icons/main/Main-v2.lua"
+            local Source = SafeHttpGet(Url)
+            if not Source then return end
 
-        local Loader = loadstring(Source)
-        if type(Loader) ~= "function" then return end
+            local Loader = loadstring(Source)
+            if type(Loader) ~= "function" then return end
 
-        IconPack = Loader()
-        if IconPack and IconPack.SetIconsType then
-            IconPack.SetIconsType("lucide")
-        end
-    end)
+            IconPack = Loader()
+            if IconPack and IconPack.SetIconsType then
+                IconPack.SetIconsType("lucide")
+            end
+        end)
+    end
+    LoadIconPack()
 
     local function ResolveIcon(Icon)
         if type(Icon) == "number" then
@@ -271,8 +274,10 @@ local Library = { } do
         return Vector2.new(0, 0)
     end
 
+    local IconRequests = setmetatable({}, { __mode = "k" })
     local function ApplyIcon(Object, Icon)
-        if not Icon then return end
+        if not Icon or Icon == "" then return end
+        IconRequests[Object] = Icon
 
         local Image, Offset, Size = ResolveIcon(Icon)
 
@@ -328,6 +333,23 @@ local Library = { } do
         Code = Font.fromEnum(Enum.Font.Code), Round = Font.fromEnum(Enum.Font.Cartoon),
         Plain = Font.fromEnum(Enum.Font.SourceSans),
     }
+
+    -- Courier Prime Bold (SIL OFL 1.1). Use a bundled typewriter face on clients without custom fonts.
+    Menu.FunctionFace = Font.fromEnum(Enum.Font.SpecialElite)
+    function Menu.PrepareFunctionFont()
+        if type(isfile) == "function" and type(readfile) == "function"
+            and type(writefile) == "function" and type(getcustomasset) == "function" then
+            Menu.FunctionFace = assert(CustomFont:New("CourierPrimeBold", 700, "normal", {
+                Url = "https://raw.githubusercontent.com/google/fonts/main/ofl/courierprime/CourierPrime-Bold.ttf"
+            }), "font.courier_prime_unavailable")
+        end
+        local Probe = Instance.new("GetTextBoundsParams")
+        Probe.Font, Probe.Text, Probe.Size, Probe.Width = Menu.FunctionFace, "One Hit Kill", 24, 1000
+        local Ok, Bounds = pcall(TextService.GetTextBoundsAsync, TextService, Probe)
+        Probe:Destroy()
+        assert(Ok and Bounds.X > 0 and Bounds.Y > 0, "font.unavailable")
+        Menu.FunctionAdvance = Bounds.X / (24 * 12)
+    end
 
     Menu.Outer, Menu.Gear, Menu.Cloud, Menu.Search = Menu.Edge, Menu.Paper, Menu.NavInk, Menu.NavInk
     Menu.Defaults = {}
@@ -620,13 +642,21 @@ local Library = { } do
     -- Startup waits for these same assets before showing the menu. Later images
     -- use background loading, and changed image sources can be loaded again.
     Library.PreloadAll = function(Self, WaitForAssets, AvatarsOnly)
-        local Roots = { Library.Holder, Library.PopupHolder, Library.UnusedHolder }
-        local AssetIds, Seen, Images = {}, {}, {}
+        if WaitForAssets and not AvatarsOnly and not IconPack then LoadIconPack() end
+        local Roots = { Library.Holder, Library.PopupHolder, Library.HUDHolder, Library.LauncherHolder, Library.UnusedHolder }
+        local Assets, Seen, Images = {}, {}, {}
         for _, Root in Roots do
             if not Root or not Root.Instance then continue end
             for _, Child in Root.Instance:GetDescendants() do
                 if not Child:IsA("ImageLabel") and not Child:IsA("ImageButton") then continue end
                 local Image = Child.Image
+                if WaitForAssets and not AvatarsOnly and IconRequests[Child]
+                    and (not Image or Image == "" or Image == "rbxassetid://0") then
+                    ApplyIcon(Child, IconRequests[Child])
+                    Image = Child.Image
+                    assert(Image and Image ~= "" and Image ~= "rbxassetid://0",
+                        "ui.icon_missing: " .. tostring(IconRequests[Child]))
+                end
                 if type(Image) ~= "string" or Image == "" or Image == "rbxassetid://0" then continue end
                 local IsAvatar = string.find(Image, "rbxthumb://type=AvatarHeadShot", 1, true) == 1
                 if AvatarsOnly ~= nil and IsAvatar ~= AvatarsOnly then continue end
@@ -634,29 +664,42 @@ local Library = { } do
                 Images[Child] = Image
                 if not Seen[Image] then
                     Seen[Image] = true
-                    table.insert(AssetIds, Image)
+                    -- Native ImageLabels let ContentProvider resolve the correct asset type.
+                    table.insert(Assets, Child)
                 end
             end
         end
-        if #AssetIds == 0 then return 0 end
+        if #Assets == 0 then return 0 end
         local function Load()
-            local Failed = {}
-            ContentProvider:PreloadAsync(AssetIds, function(Asset, Status)
+            local Failed, Received = {}, 0
+            ContentProvider:PreloadAsync(Assets, function(Asset, Status)
+                Received += 1
                 if Status ~= Enum.AssetFetchStatus.Success then table.insert(Failed, tostring(Asset)) end
             end)
             assert(not Library.Unloaded, "library.unloaded")
             assert(#Failed == 0, "ui.assets_failed: " .. table.concat(Failed, ", "))
-            for Child, Image in Images do
-                if Child.Parent and Child.Image == Image then Library.Preloaded[Child] = Image end
+            if Received < #Assets then
+                -- Some clients consolidate duplicate or cached asset identifiers.
+                for Id in Seen do
+                    assert(ContentProvider:GetAssetFetchStatus(Id) == Enum.AssetFetchStatus.Success,
+                        "ui.asset_pending: " .. tostring(Id))
+                end
             end
-            return #AssetIds
+            for Child, Image in Images do
+                if Child.Parent and Child.Image == Image then
+                    Library.Preloaded[Child] = Image
+                elseif WaitForAssets and Child.Parent then
+                    error("ui.asset_changed", 0)
+                end
+            end
+            return #Assets
         end
         if WaitForAssets then return Load() end
         Library:Thread(function()
             local Ok = pcall(Load)
             if not Ok and not Library.Unloaded then warn("[Nemesis] background image preload failed") end
         end)
-        return #AssetIds
+        return #Assets
     end
 
     local function OwnedCallback(Callback)
@@ -794,7 +837,13 @@ local Library = { } do
         if Library.Stopping and not IsUICallback(Function) then return false, "library.stopping" end
 
         local Success, Result = pcall(Function, ...)
-        if not Success then Library.LastCallbackError = Result end
+        if not Success then
+            Library.LastCallbackError = Result
+            local Session = Library.BootSession
+            if Session and Session.UIBootRunning then
+                Session.CallbackError = Session.CallbackError or tostring(Result)
+            end
+        end
 
         return Success, Result
     end
@@ -1286,6 +1335,28 @@ local Library = { } do
             end
             if Prefer then Best, Order, Z, Depth = Object, A, B, C end
         end
+        local Launcher = Library.Launcher
+        if Launcher and Launcher:Contains(Point) then
+            -- Transparent structural frames do not cover the icon. Actual controls,
+            -- notifications and popups still win even when the launcher is centered.
+            for _, Window in Library.Windows do
+                local Items = Window.Items
+                if Window.IsOpen and (self:Layer(Items.TopBar.Instance, Point) or self:Layer(Items.Footer.Instance, Point)) then
+                    return Best ~= Launcher.Instance and Best or nil
+                end
+            end
+            -- A checkbox's label has a full-row invisible button. Leave the exposed
+            -- red mark reachable through it, with the square and the gear still in front.
+            local Label = Best and self.Objects[Best] and self.Objects[Best].ToggleLabel
+            if Label and self:Layer(Label, Point) and not Launcher:CoveredByBackground(Point) then
+                return Launcher.Instance
+            end
+            if Best and Best:IsDescendantOf(Library.Holder.Instance) and
+                (Best:IsA("ScrollingFrame") or (Best:IsA("Frame") and Best.BackgroundTransparency == 1))
+                and not Launcher:CoveredByBackground(Point) then
+                return Launcher.Instance
+            end
+        end
         return Best
     end
 
@@ -1411,6 +1482,7 @@ local Library = { } do
         while Current do
             if Current:GetAttribute("NemesisPreservePalette") then Preserve = true end
             if (self.Holder and Current == self.Holder.Instance)
+                or (self.HUDHolder and Current == self.HUDHolder.Instance)
                 or (self.PopupHolder and Current == self.PopupHolder.Instance) then InMenu = true end
             Current = Current.Parent
         end
@@ -1589,7 +1661,9 @@ local Library = { } do
                 -- Pointer and absolute GUI bounds are both in CoreUISafeInsets pixels.
                 local Pointer = IsClick and Library:GetGuiPointerLocation() or Library:GetPointerPosition(Input)
                 local Point = Vector2.new(Pointer.X, Pointer.Y)
-                if not IsVisibleAt(Gui, Point) then return end
+                local Launcher = Library.Launcher
+                if Launcher and (Launcher.Press == Input or Launcher:Owns(Point)) then return end
+                if Library.VirtualInput:IsBlocked(Gui) or not IsVisibleAt(Gui, Point) then return end
                 if Handle ~= Gui then
                     if not IsVisibleAt(Handle, Point) then return end
                 else
@@ -1795,7 +1869,7 @@ local Library = { } do
                 end
             end
         end
-        local RootNames = { "PopupHolder", "UnusedHolder", "InputShieldHolder", "AudioHolder", "Holder" }
+        local RootNames = { "PopupHolder", "UnusedHolder", "InputShieldHolder", "AudioHolder", "LauncherHolder", "HUDHolder", "Holder" }
         local function IsUI(Object)
             if Library.CursorSupport and Object == Library.CursorSupport.Gui then return true end
             for _, Name in RootNames do
@@ -1840,7 +1914,8 @@ local Library = { } do
         Log("features/hooks", #Report.Errors == 0)
         if #Report.Errors > 0 then return Halt() end
         if Library.AutoSave then Library.AutoSave.Busy = false end
-        if Library.SaveAutoSettings and Library.AutoSave and Library.AutoSave.Ready then
+        if Library.SaveAutoSettings and Library.AutoSave and Library.AutoSave.Ready
+            and not (Library.BootSession and Library.BootSession.LastUIError) then
             Clean("autosave", function()
                 if not Library.SettingsMatchSaved or not Library:SettingsMatchSaved() then
                     assert(Library:SaveAutoSettings(true) ~= false, "settings save failed")
@@ -1924,6 +1999,7 @@ local Library = { } do
         Library.PendingAuth, Library.PendingBootBackdrop, Library.BootSession, Library.NativeActions = nil, nil, nil, nil
         Library.Bootstrapping, Library.ExperienceNameLoading = false, false
         Library.ExperienceLabel, Library.WatermarkBar, Library.InputShield = nil, nil, nil
+        Library.Launcher, Library.HUDScale = nil, nil
         local Cursor = Library.CursorSupport
         if Cursor then
             Cursor.Gui, Cursor.Pointer, Cursor.Visual, Cursor.MoveConnection = nil, nil, nil, nil
@@ -2347,6 +2423,17 @@ local Library = { } do
         DisplayOrder = 1000
     })
 
+    -- HUD < fixed-size launcher < scaled window and notifications < popups < cursor.
+    Library.HUDHolder = Library:Create("ScreenGui", {
+        Parent = SafeGuiParent, ZIndexBehavior = Enum.ZIndexBehavior.Global,
+        ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = Library.Holder.Instance.DisplayOrder - 2
+    })
+    Library.LauncherHolder = Library:Create("ScreenGui", {
+        Parent = SafeGuiParent, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        ResetOnSpawn = false, ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets,
+        DisplayOrder = Library.Holder.Instance.DisplayOrder - 1
+    })
+
     Library.PopupHolder = Library:Create("ScreenGui", {
         Parent = SafeGuiParent,
         ZIndexBehavior = Enum.ZIndexBehavior.Global,
@@ -2368,7 +2455,7 @@ local Library = { } do
         ZIndexBehavior = Enum.ZIndexBehavior.Global,
         ResetOnSpawn = false,
         IgnoreGuiInset = true,
-        DisplayOrder = Library.Holder.Instance.DisplayOrder - 1
+        DisplayOrder = Library.HUDHolder.Instance.DisplayOrder - 1
     })
 
     Library.InputGuard = {
@@ -2623,6 +2710,7 @@ local Library = { } do
         Scale = 1
     })
 
+    Library.HUDScale = Library:Create("UIScale", { Parent = Library.HUDHolder.Instance, Scale = 1 })
     Library.PopupScale = Library:Create("UIScale", {
         Parent = Library.PopupHolder.Instance,
         Scale = 1
@@ -2933,6 +3021,7 @@ local Library = { } do
 
         Library.UIScale.Instance.Scale = Scale
         Library.PopupScale.Instance.Scale = Scale
+        Library.HUDScale.Instance.Scale = Scale
         Library:RefreshPixelTexts()
 
         if IsMobile then
@@ -3007,6 +3096,7 @@ local Library = { } do
             if math.abs(Delta.X) > 12 or math.abs(Delta.Y) > 12 then return end
 
             local Position = Library:GetPointerPosition(Input)
+            if Library.Launcher and Library.Launcher.Claimed[Input] then return end
             local ShieldLevel = 0
 
             for Panel, Level in Library.TouchShields do
@@ -3022,8 +3112,7 @@ local Library = { } do
 
             for _, Data in Library.TouchButtons do
                 local Object = Data.Instance
-                if not Object or not Object.Visible or Library.VirtualInput:IsBlocked(Object) then continue end
-                if not PointInside(Position, Object) then continue end
+                if not Object or not Library.VirtualInput:Layer(Object, Position) then continue end
                 if Object.ZIndex < ShieldLevel then continue end
 
                 if not Best or Object.ZIndex >= Best.Instance.ZIndex then
@@ -3862,6 +3951,7 @@ local Library = { } do
             local Id = Library.InputGuard.Action .. "_bind_" .. KeyName(Key)
             local function Consume(_, State, Input)
                 if Library.Stopping or Library.Unloaded or not Alive(Owner) or Library.Binding
+                    or (Library.BootSession and not Library.BootSession.Completed)
                     or UserInputService:GetFocusedTextBox() or (Input and Library.BlockedInput == Input) then
                     return Enum.ContextActionResult.Pass
                 end
@@ -4553,14 +4643,14 @@ local Library = { } do
             local Path = Library.AssetsFolder .. "/gif-sheet-" .. HttpService:GenerateGUID(false) .. ".png"
             writefile(Path, EncodeBackgroundPng(Packed, SheetWidth, SheetHeight, Alive))
             local Asset = Register(Path)
+            assert(type(Asset) == "string" and Asset ~= "", "background.invalid_sheet")
             Sheets[#Sheets + 1] = Asset
-            -- Later sheets load on demand; do not preload an entire long GIF into VRAM.
-            if #Sheets <= 2 then
-                local Loaded = false
-                ContentProvider:PreloadAsync({ Asset }, function(_, Status) Loaded = Status == Enum.AssetFetchStatus.Success end)
-                assert(Loaded, "background.gif_sheet_load_failed")
-                Ready[#Sheets] = true
-            end
+            local Loaded = false
+            ContentProvider:PreloadAsync({ Asset }, function(_, Status)
+                Loaded = Status == Enum.AssetFetchStatus.Success
+            end)
+            assert(Loaded, "background.gif_sheet_load_failed: " .. #Sheets)
+            Ready[#Sheets] = true
             for _, Frame in Pending do Frame.Asset, Frame.Sheet = Asset, #Sheets end
             Pixels, Pending, Count = nil, nil, 0
         end
@@ -4718,6 +4808,7 @@ local Library = { } do
         self:InitAutoSave()
         local Config = self.AutoSave.Record and self.AutoSave.Record.Config
         local SavedUrl = Config and Config.UIBackgroundUrl
+        if type(SavedUrl) == "string" then SavedUrl = SavedUrl:match("^%s*(.-)%s*$") end
         self.WallpaperRequestedUrl = type(SavedUrl) == "string" and SavedUrl:find("%S") and SavedUrl or nil
         if not SkipSaved and self.WallpaperRequestedUrl then
             if not self.WallpaperAsset or self.WallpaperUrl ~= SavedUrl then
@@ -4776,39 +4867,29 @@ local Library = { } do
         end
         return Asset
     end
+    -- Retry only idempotent asset work, never user callbacks or control construction.
+    function Menu.RequireAsset(Load)
+        local Error
+        for Attempt = 1, 3 do
+            assert(not Library.Unloaded and not Library.Stopping, "library.unloaded")
+            local Ok, Result = pcall(Load)
+            if Ok and Result ~= false then return Result end
+            Error = Result
+            if Attempt < 3 then task.wait(0.35 * Attempt) end
+        end
+        error(tostring(Error), 0)
+    end
+
     function Library:PreloadBootstrapWallpaper(Actions)
-        if Actions and Actions.SetTitle then Actions:SetTitle("loading @ wallpaper.preload") end
-        local Ok, Asset = pcall(self.PreloadWallpaper, self)
-        assert(not self.Unloaded and not self.Stopping, "library.unloaded")
-        local Warning
-        if not Ok or type(Asset) ~= "string" then
-            Warning = tostring(Asset)
-            self.LastWallpaperError = Warning
-            -- A broken saved image must not silently erase the background: try the standard image first.
-            local FallbackOk, Fallback = pcall(self.PreloadWallpaper, self, true)
-            assert(not self.Unloaded and not self.Stopping, "library.unloaded")
-            if FallbackOk and type(Fallback) == "string" then
-                Asset = Fallback
-            else
-                self.LastWallpaperFallbackError = tostring(Fallback)
-                -- Last-resort recovery only if both saved and standard images fail.
-                self.WallpaperAsset, self.WallpaperUrl, self.WallpaperAnimation = "", nil, nil
-                self.WallpaperDimensions = Vector2.new(1, 1)
-                Asset = ""
-            end
-        end
+        local Asset = Menu.RequireAsset(function()
+            local Source = self:PreloadWallpaper()
+            assert(type(Source) == "string" and Source ~= "", "wallpaper.invalid_asset")
+            return Source
+        end)
         if Actions then
-            Actions:Step("wallpaper.preload", Warning == nil, 8)
-            if not Warning and Asset ~= "" then
-                Actions:Step(self.WallpaperAnimation and "wallpaper.gif.loaded" or "wallpaper.image.loaded", true, 8)
-            end
-            if Actions.SetTitle then Actions:SetTitle("Actions list") end
-            if Warning then
-                local Code = Warning:match("background%.[%w_]+") or Warning:match("wallpaper%.[%w_]+") or Warning
-                Actions:Warn("wallpaper.fallback: " .. Code, 30)
-            end
+            Actions:Step(self.WallpaperAnimation and "wallpaper.gif.loaded" or "wallpaper.image.loaded", true, 8)
         end
-        return Asset, Warning
+        return Asset
     end
 
     -- Image-only effects. Bounded sample pools are reused across slider changes.
@@ -4930,23 +5011,6 @@ local Library = { } do
             local Time = Start + (Finished and (Duration - 0.000001) or Renderer.AnimationTime % Duration)
             local Frame = 1
             while Frame < #Animation.Frames and Time >= Animation.Frames[Frame].Ends do Frame += 1 end
-            if Animation.Atlas and Animation.Sheets and Animation.ReadySheets and not Renderer.Prefetching then
-                local Sheet = (Animation.Frames[Frame].Sheet or 0) + 1
-                local Asset = Animation.Sheets[Sheet]
-                if Asset and not Animation.ReadySheets[Sheet] then
-                    Renderer.Prefetching = true
-                    Library:Thread(function()
-                        if not Library.Unloaded and not Library.Stopping and Renderer.Visible ~= false and Renderer.Animation == Animation then
-                            local Loaded = false
-                            pcall(function()
-                                ContentProvider:PreloadAsync({ Asset }, function(_, Status) Loaded = Status == Enum.AssetFetchStatus.Success end)
-                            end)
-                            Animation.ReadySheets[Sheet] = Loaded or "failed"
-                        end
-                        Renderer.Prefetching = false
-                    end)
-                end
-            end
             if Renderer.AnimationFrame == Frame then return end
             local Ok, Failure = pcall(function()
                 -- Upload the original RGBA frame, once, only when its index changes.
@@ -5138,6 +5202,30 @@ local Library = { } do
             end
             for Extra = Index + 1, #Pool do Pool[Extra].Instance.Visible = false end
         end
+        function Renderer:Prepare()
+            assert(not self.Loading and self.Asset and self.Asset ~= "", "wallpaper.not_ready")
+            local Animation = self.Animation
+            if Animation and Animation.Atlas then
+                assert(#Animation.Frames > 0 and #Animation.Sheets > 0, "background.gif_empty")
+                for Index, Sheet in Animation.Sheets do
+                    assert(Sheet ~= "" and Animation.ReadySheets[Index] == true, "background.gif_sheet_pending")
+                end
+                for _, Frame in Animation.Frames do
+                    assert(Frame.Asset and Frame.Asset == Animation.Sheets[Frame.Sheet], "background.gif_frame_pending")
+                end
+                local Start = Animation.Duration * self.State.GifStart / 100
+                self.AnimationFrame = 1
+                while self.AnimationFrame < #Animation.Frames and Animation.Frames[self.AnimationFrame].Ends <= Start do
+                    self.AnimationFrame += 1
+                end
+            end
+            -- The window root stays hidden. Render the first frame before starting the GIF clock.
+            self.Visible, Host.Instance.Visible, self.Pending = true, true, false
+            local Revision = self.Revision
+            self:Render()
+            assert(Revision == self.Revision and not self.Loading, "wallpaper.render_pending")
+            assert(self.State.Pixel <= 1 or self.PixelOk, "wallpaper.pixel_filter_failed")
+        end
         Library:OnUnload(function()
             Renderer:SetVisible(false)
             Renderer.Animation, Renderer.BlendPixels = nil, nil
@@ -5182,6 +5270,7 @@ local Library = { } do
             Url = "https://www.image2url.com/r2/default/audio/1796335424520-db3e35d2-9f6f-4dd8-99d0-facfd906c943.wav" }
     }
     function Library:PreloadUISounds(Actions)
+        self.LastUISoundError = nil
         local Container
         local function Mount()
             Container = self:EnsureAudioContainer()
@@ -5240,7 +5329,7 @@ local Library = { } do
                 self.UISounds[Definition.Key] = Sound
             end
             if Actions then
-                local Ok, Failure = Actions:Run("audio.preload." .. string.lower(Definition.Key), Load, 8)
+                local Ok, Failure = Actions:Run("audio.preload." .. string.lower(Definition.Key), function() Menu.RequireAsset(Load) end, 8)
                 if not Ok then
                     self.LastUISoundError = tostring(Failure)
                     Actions:Fail("audio." .. string.lower(Definition.Key) .. ": preload failed", 12)
@@ -5399,7 +5488,12 @@ local Library = { } do
         local Object = Label.Instance
         Object.TextColor3, Object.FontFace = Color, Face or Menu.Plain
         Object.TextStrokeColor3 = Menu.Black
-        SetRest(Object, "TextStrokeTransparency", 0.48)
+        if Face == Menu.FunctionFace then
+            Object.TextStrokeColor3 = Color3.fromRGB(19, 15, 20)
+            SetRest(Object, "TextStrokeTransparency", 0.35)
+        else
+            SetRest(Object, "TextStrokeTransparency", 0.48)
+        end
         return Label
     end
 
@@ -5688,7 +5782,7 @@ local Library = { } do
             Corner(Hit.Instance, 6)
             Menu.Watch("Selected", Hit.Instance, "BackgroundColor3")
             local Label = Menu.Text(Hit.Instance, "", 17, Menu.Ink, UDim2.fromOffset(12, 1),
-                UDim2.new(1, -24, 0, 21), Level + 3, Menu.Round, Enum.TextXAlignment.Left)
+                UDim2.new(1, -24, 0, 21), Level + 3, Menu.FunctionFace, Enum.TextXAlignment.Left)
             local Trail = Menu.Text(Hit.Instance, "", 14, Menu.NavInk, UDim2.fromOffset(12, 21),
                 UDim2.new(1, -24, 0, 17), Level + 3, Menu.Plain, Enum.TextXAlignment.Left)
             local LineMark = MakeFrame({ Parent = Hit.Instance, Raw = Menu.NavInk, Round = 1,
@@ -5762,10 +5856,242 @@ local Library = { } do
         return List
     end
 
+    -- Adapted from the ReaperLauncher mark and gesture in Stormxgen PVP.
+    -- Keep a single button alive across both menu states, outside the menu scale.
+    function Menu.CreateLauncher(Session)
+        local Layer = Library.LauncherHolder.Instance
+        assert(SafeGuiProvider == "gethui" and Layer.Parent and Layer:IsDescendantOf(SafeGuiParent),
+            "hui.launcher_unmounted: gethui() is required")
+        local Center, Middle = Vector2.new(0.5, 0.5), UDim2.fromScale(0.5, 0.5)
+        local Offset, Red = UDim2.fromOffset, Color3.fromRGB(226, 20, 32)
+        local Hit = Library:Create("TextButton", {
+            Parent = Layer, AnchorPoint = Center, Position = Middle, Size = Offset(44, 44),
+            BackgroundTransparency = 1, Text = "", AutoButtonColor = false, BorderSizePixel = 0,
+            Visible = false, Interactable = false, Active = false, Selectable = false, ZIndex = 1
+        })
+        local Button = Hit.Instance
+        local Group = Library:Create("CanvasGroup", {
+            Parent = Button, AnchorPoint = Center, Position = Middle, Size = Offset(72, 72),
+            BorderSizePixel = 0, BackgroundTransparency = 1, GroupTransparency = 1, Active = false
+        })
+        local Mark = MakeFrame({ Parent = Group.Instance, Anchor = Center, Pos = Middle, Size = Offset(32, 32) })
+        local Scale = Library:Create("UIScale", { Parent = Mark.Instance, Scale = 1 })
+        local Face = MakeFrame({ Parent = Mark.Instance, Pos = Offset(9, 8), Size = Offset(18, 20),
+            Raw = Red, Round = 12, Z = 2 })
+        local Hood = Library:Create("ImageLabel", {
+            Parent = Mark.Instance, Position = Offset(7, 5), Size = Offset(25, 27),
+            BackgroundTransparency = 1, Image = "rbxassetid://136628633825801",
+            ImageRectOffset = Vector2.new(21, 15), ImageRectSize = Vector2.new(75, 81),
+            BorderSizePixel = 0, Active = false, ZIndex = 3
+        })
+        Library:Create("UIGradient", {
+            Parent = Hood.Instance, Rotation = 45,
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.10, 1),
+                NumberSequenceKeypoint.new(0.11, 0), NumberSequenceKeypoint.new(1, 0)
+            })
+        })
+        local Blade = {}
+        local function Segment(Width, Points)
+            local Path = Library:Create("Path2D", {
+                Parent = Mark.Instance, Thickness = Width, ZIndex = 4, Color3 = Red, Visible = true
+            })
+            Path.Instance:SetControlPoints(Points)
+            table.insert(Blade, { Path = Path, Width = Width })
+        end
+        local P = Path2DControlPoint.new
+        Segment(1.6, { P(Offset(6, 14)), P(Offset(1, 5)) })
+        Segment(2.5, { P(Offset(1, 5), Offset(0, 0), Offset(6, -4)),
+            P(Offset(30, 2), Offset(-9, -1), Offset(0, 0)) })
+        Segment(3.5, { P(Offset(3, 6), Offset(0, 0), Offset(3, -3)),
+            P(Offset(13, 2), Offset(-4, 1), Offset(0, 0)) })
+
+        local Launcher = { Instance = Button, Group = Group, Hood = Hood, Face = Face, Blade = Blade,
+            Anchor = Center, Ready = false, Claimed = setmetatable({}, { __mode = "k" }) }
+        Library.Launcher, Session.Launcher = Launcher, Launcher
+        local Halos = {}
+        for Index = 1, 2 do
+            local Halo = MakeFrame({ Parent = Mark.Instance, Anchor = Center, Pos = Offset(14, 4),
+                Size = Offset(25, 6), Raw = Color3.fromRGB(255, 10, 20), Alpha = 1, Round = 20, Z = 1 })
+            Halo.Instance.Rotation = -8
+            Halos[Index] = Halo
+        end
+        local function Animate(Item, Props, Time)
+            if Item.Motion then Item.Motion:Cancel() end
+            Item.Motion = Item:Tween(Props, TweenInfo.new(Time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out))
+        end
+        function Launcher:Flash()
+            for _, Part in Blade do
+                local Path = Part.Path
+                if Path.Motion then Path.Motion:Cancel() Path.Motion = nil end
+                Path.Instance.Color3 = Color3.fromRGB(255, 59, 47)
+                Path.Instance.Thickness = Part.Width + 1.25
+                Animate(Path, { Color3 = Red, Thickness = Part.Width }, 0.32)
+            end
+            for Index, Halo in Halos do
+                if Halo.Motion then Halo.Motion:Cancel() Halo.Motion = nil end
+                Halo.Instance.Size = Offset(24, 6)
+                Halo.Instance.BackgroundTransparency = Index == 1 and 0.55 or 0.77
+                Animate(Halo, { Size = Index == 1 and Offset(38, 14) or Offset(53, 26),
+                    BackgroundTransparency = 1 }, 0.32)
+            end
+        end
+        function Launcher:Reflect(Opening)
+            local Open = false
+            for _, Window in Library.Windows do
+                if Window.IsOpen then Open = true break end
+            end
+            if self.Open == Open then return end
+            self.Open = Open
+            if Opening and Open then self:Flash() end
+            Animate(Group, { GroupTransparency = Open and 0.52 or 0 }, 0.25)
+        end
+        function Launcher:Activate()
+            if not self.Ready or not Session.Completed or Library.Unloaded or Library.Stopping or Library.Binding then return end
+            local Open = not self.Open
+            for _, Window in Library.Windows do
+                if Window.IsOpen ~= Open then Window:SetOpen(Open) end
+            end
+        end
+
+        -- As in the Studio launcher, keep the whole hit area in the device safe area.
+        -- The normalized anchor preserves placement through rotation, never across new sessions.
+        local Margin = 26
+        local function Place(Point)
+            local Size = Layer.AbsoluteSize
+            if Size.X < 2 * Margin or Size.Y < 2 * Margin then Button.Position = Middle return end
+            local W, H = Size.X - Margin * 2, Size.Y - Margin * 2
+            local X = math.clamp(Point and Point.X or Margin + Launcher.Anchor.X * W, Margin, Size.X - Margin)
+            local Y = math.clamp(Point and Point.Y or Margin + Launcher.Anchor.Y * H, Margin, Size.Y - Margin)
+            local Bar = GuiService.TopbarInset
+            if Bar and Y < Bar.Max.Y + Margin and (X < Bar.Min.X + Margin or X > Bar.Max.X - Margin) then
+                Y = math.min(Size.Y - Margin, Bar.Max.Y + Margin)
+            end
+            if Point then Launcher.Anchor = Vector2.new((X - Margin) / W, (Y - Margin) / H) end
+            Button.Position = Offset(math.round(X), math.round(Y))
+        end
+        function Launcher:Prepare()
+            -- A hidden texture can finish decoding only on its first rendered frame.
+            assert(Layer.Parent and Layer:IsDescendantOf(SafeGuiParent), "hui.launcher_unmounted")
+            Place()
+            if Hood.Instance.IsLoaded == false then
+                Group.Instance.GroupTransparency = 0.9999
+                Button.Visible = true
+                local Deadline = os.clock() + 5
+                repeat
+                    RunService.RenderStepped:Wait()
+                until Hood.Instance.IsLoaded or not Layer.Parent or Library.Unloaded or os.clock() >= Deadline
+                Button.Visible = false
+                Group.Instance.GroupTransparency = 1
+                assert(Hood.Instance.IsLoaded, "launcher.hood_load_failed")
+            end
+            assert(not Library.Unloaded and Layer.Parent, "hui.launcher_unmounted")
+            self.Prepared = true
+        end
+        function Launcher:Show()
+            Place()
+            self.Ready = true
+            Button.Interactable, Button.Active, Button.Visible = true, true, true
+            self:Reflect(false)
+        end
+
+        local Press, Origin, Initial, Moved
+        local Mouse, Touch = Enum.UserInputType.MouseButton1, Enum.UserInputType.Touch
+        local function Position(Input)
+            local Point = Library:GetPointerPosition(Input)
+            return Vector2.new(Point.X, Point.Y)
+        end
+        function Launcher:Contains(Point)
+            return self.Ready and Session.Completed and Layer.Enabled and Layer.Parent ~= nil and Button.Visible
+                and Library.VirtualInput:Bounds(Button, Point)
+        end
+        function Launcher:CoveredByBackground(Point)
+            for _, Window in Library.Windows do
+                if Window.WallpaperEnabled and Window.IsOpen
+                    and Library.VirtualInput:Layer(Window.Items.WallpaperClip.Instance, Point) then return true end
+            end
+            return false
+        end
+        function Launcher:Owns(Point)
+            return self:Contains(Point) and Library.VirtualInput:Hit(Point) == Button
+        end
+        local function Cancel()
+            if not Press then return end
+            Press, Origin, Initial, Moved = nil, nil, nil, false
+            Launcher.Press = nil
+            Library.ActiveMenuDrags[Button] = nil
+            Library:FlushDragGeometry()
+            if not Library.Stopping and not Library.Unloaded then Animate(Scale, { Scale = 1 }, 0.13) end
+        end
+        local function Locked()
+            return UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter
+                and not (Library.CursorSupport.Active and Library.CursorSupport.Virtual)
+        end
+        local function Begin(Input)
+            local Kind = Input.UserInputType
+            if (Kind ~= Mouse and Kind ~= Touch) or (Kind == Mouse and Locked()) then return end
+            if Press or Library.Binding or Library.Stopping or Library.Unloaded or not Launcher.Ready then return end
+            local Point = Position(Input)
+            if not Launcher:Owns(Point) then return end
+            Press, Origin, Moved, Launcher.Press = Input, Point, false, Input
+            Launcher.Claimed[Input] = true
+            Initial = Button.AbsolutePosition + Button.AbsoluteSize / 2 - Layer.AbsolutePosition
+            Animate(Scale, { Scale = 0.90 }, 0.075)
+        end
+        local function Move(Point)
+            local Delta = Point - Origin
+            if not Moved then
+                if Delta:Dot(Delta) < 49 then return end
+                Moved = true
+                Library.ActiveMenuDrags[Button] = true
+                Animate(Scale, { Scale = 1 }, 0.09)
+            end
+            Place(Initial + Delta)
+        end
+        local function IsPointer(Input)
+            return Press and (Input == Press or (Press.UserInputType == Mouse and Input.UserInputType == Mouse))
+        end
+        local function Finish(Input)
+            if not IsPointer(Input) then return end
+            if Input.UserInputState == Enum.UserInputState.Cancel or (Press.UserInputType == Mouse and Locked()) then
+                Cancel()
+                return
+            end
+            Move(Position(Input))
+            local Tap = not Moved
+            Cancel()
+            if Tap then Launcher:Activate() end
+        end
+        Hit:Connect("InputBegan", Begin)
+        -- UIS also delivers releases outside the button and touches over empty menu glass.
+        Library:Connect(UserInputService.InputBegan, Begin)
+        Library:Connect(UserInputService.InputChanged, function(Input)
+            if not Press then return end
+            if Press.UserInputType == Mouse then
+                if Locked() then Cancel() return end
+                if Input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+            elseif Input ~= Press then return end
+            if Input.UserInputState == Enum.UserInputState.Cancel then Cancel() return end
+            Move(Position(Input))
+        end)
+        Library:Connect(UserInputService.InputEnded, Finish)
+        Library:Connect(UserInputService.WindowFocusReleased, Cancel)
+        Library:Connect(Button:GetPropertyChangedSignal("Visible"), function()
+            if not Button.Visible then Cancel() end
+        end)
+        local function Resize() Cancel() Place() end
+        Library:Connect(Layer:GetPropertyChangedSignal("AbsoluteSize"), Resize)
+        Library:Connect(Layer:GetPropertyChangedSignal("AbsolutePosition"), Resize)
+        Library:Connect(GuiService:GetPropertyChangedSignal("TopbarInset"), Resize)
+        Library:OnUnload(function() Launcher.Ready = false Cancel() end, "ui")
+        return Launcher
+    end
+
     Library.Window = function(Self, Params)
         Params = Params or { }
         local Session, Reason = Library:Bootstrap()
         assert(Session, Reason or "auth.required")
+        assert(not Session.LastUIError, Session.LastUIError)
         assert(Session.CursorReady, Session.CursorError or "cursor.bootstrap_incomplete")
         assert(Session.UIPreflightReady, Session.UIPreflightError or "ui.preflight_incomplete")
         assert(Session.WallpaperReady, Session.WallpaperError or "wallpaper.bootstrap_incomplete")
@@ -5788,7 +6114,7 @@ local Library = { } do
             ShowKeybinds = true,
             ShowArrayList = true,
             Icon = Params.Icon or "layers",
-            IsOpen = Params.Visible ~= false and not Session.UIBootRunning,
+            IsOpen = false,
             Tabs = { },
             Current = nil,
             ColumnCount = Count,
@@ -5846,6 +6172,10 @@ local Library = { } do
             ScaleType = Enum.ScaleType.Stretch, Active = false, ZIndex = 1
         })
         local WallpaperRenderer = MakeWallpaperRenderer(Items, W - Border * 2, ContentH + 8)
+        function Window:PrepareWallpaper()
+            assert(not WallpaperRenderer.Loading, "wallpaper.pending")
+            if self.WallpaperEnabled and self.WallpaperHasImage then WallpaperRenderer:Prepare() end
+        end
         function Window:SetWallpaperVisible(Value)
             self.WallpaperEnabled = Value == true
             Items.WallpaperClip.Instance.Visible = self.WallpaperEnabled
@@ -6639,8 +6969,8 @@ local Library = { } do
                     return Request == UrlRequest and not Library.Stopping and not Library.Unloaded
                         and Items.Wallpaper.Instance.Parent ~= nil
                 end
-                Library:Thread(function()
-                    local Ok = pcall(function()
+                local function Load()
+                    local Ok, Failure = pcall(function()
                         local Asset, Width, Height, Animation = Library:LoadBackgroundAsset(Target, Alive)
                         if not Alive() then return end
                         WallpaperRenderer:SetSource(Asset, Width, Height, Animation)
@@ -6656,11 +6986,13 @@ local Library = { } do
                     if Ok then
                         Enable(true)
                     else
+                        if not Session.Completed then error(Failure, 0) end
                         State.Instance.Text = "Could not load the image. Check the URL."
                         if Library.NativeActions then Library.NativeActions:Fail("background.load_failed", 8) end
                     end
                     WallpaperRenderer:Queue()
-                end)
+                end
+                if Session.Completed then Library:Thread(Load) else Load() end
             end
             Settings.BackgroundHit, Settings.RefreshBackground = SettingsSwitch("Show background", 6,
                 function() return Window.WallpaperEnabled end, function(Value) Apply(Value, Url) end,
@@ -7099,8 +7431,13 @@ local Library = { } do
 
         function Window:SetOpen(Bool)
             if Library.Unloaded then return end
-            if Bool and Session.UIBootRunning then return end
+            if Bool and (Session.UIBootRunning or Session.LastUIError) then return end
+            if Bool and not Session.Completed and not Library:CompleteBootstrap() then return end
+            if not Bool and not Window.IsOpen and not Items.Root.Instance.Visible then return end
+            if Window.IsOpen == Bool then return end
+            Library.VirtualInput:Block(Items.Root.Instance, not Bool)
             Window.IsOpen = Bool
+            if Session.Launcher then Session.Launcher:Reflect(Bool) end
             Menu.RefreshNotifications()
             for _, Panel in Library.ActionPanels do
                 if Panel.OwnerWindow == self and Panel.UpdateDragging then Panel:UpdateDragging() end
@@ -7113,7 +7450,6 @@ local Library = { } do
             end
             if self.StatusPanel then self.StatusPanel:UpdateDragging() end
             WallpaperRenderer:SetVisible(Bool and Window.WallpaperEnabled and Window.WallpaperHasImage)
-            if Bool then Library:CompleteBootstrap() end
             Library:UpdateInputCapture()
 
             if not Bool then
@@ -7134,7 +7470,7 @@ local Library = { } do
         end
 
         Library:Connect(UserInputService.InputBegan, function(Input, Processed)
-            if Library.Binding or Library.BlockedInput == Input then return end
+            if not Session.Completed or Library.Binding or Library.BlockedInput == Input then return end
             if UserInputService:GetFocusedTextBox() then return end
             if Processed and Input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 
@@ -7255,16 +7591,16 @@ local Library = { } do
         Library:Connect(UserInputService.WindowFocusReleased, function() Window:CloseSearch() end)
 
         function Window:PlayIntro()
+            if not Session.Completed or not Window.IsOpen then return end
             Items.Zoom.Instance.Scale = 0.015
             Zoom(true)
         end
 
-        Library:Defer(function()
-            if Params.Visible ~= false and Window.IsOpen then
-                Library:CompleteBootstrap()
-                Window:PlayIntro()
-            end
-        end)
+        if not Session.UIBootRunning and not Session.Completed then
+            Library:Defer(function()
+                if not Library.Unloaded and not Session.LastUIError then Library:CompleteBootstrap() end
+            end)
+        end
 
         return setmetatable(Window, Library)
     end
@@ -8159,6 +8495,7 @@ local Library = { } do
     end
 
     Library:Connect(UserInputService.InputBegan, function(Input, Processed)
+        if Library.BootSession and not Library.BootSession.Completed then return end
         if Library.Binding or Library.BlockedInput == Input or UserInputService:GetFocusedTextBox() then return end
         local Keyboard = Input.UserInputType == Enum.UserInputType.Keyboard
         if Library.InputGuard.Active and not Keyboard then return end
@@ -8188,6 +8525,20 @@ local Library = { } do
         end
     end)
 
+    -- The menu and its read-only bind previews use the same outline, fill and timing.
+    Menu.CheckTween = TweenInfo.new(0.12, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+    function Menu.Checkbox(Parent, Pos, Size, Z, Compact, Preview)
+        local Radius = Preview and 3 or (Compact and 4 or 5)
+        local Box = MakeFrame({ Parent = Parent, Anchor = Vector2.new(Preview and 0.5 or 0, 0.5),
+            Pos = Pos, Size = UDim2.fromOffset(Size, Size), Round = Radius, Z = Z })
+        Box.Stroke = Menu.EdgeStroke(Box.Instance, Compact and "Outline" or Menu.Black, Size < 30 and 2 or 4)
+        local Fill = MakeFrame({ Parent = Box.Instance, Anchor = Vector2.new(0.5, 0.5),
+            Pos = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1), Raw = Menu.Paper,
+            Alpha = 1, Round = Radius - 1, Z = Z + 1 })
+        Box.Instance.Active, Fill.Instance.Active = false, false
+        return Box, Fill
+    end
+
     Library.Toggle = function(Self, Params)
         Params = Params or { }
         if Params.Flag then Library.AutoSaveVisualFlags[Params.Flag] = true end
@@ -8208,23 +8559,20 @@ local Library = { } do
         local Master = string.lower(Toggle.Name) == "enabled" and rawget(Section, "Rows") ~= nil
         local LabelText = Master and Section.Name or Toggle.Name
         local Compact = rawget(Section, "Compact") == true
-        local LabelX, LabelSize = Compact and 39 or 61, Compact and 17 or 23
+        local LabelX, LabelSize = Compact and 39 or 61, Compact and 17 or 24
         local BoxSize = Compact and 22 or 34
         local Row, RowData = ControlRow(Section, Compact and 36 or 50, Toggle.Name, {
             Icon = false, Description = Params.Description
         })
         local Items = { Row = Row }
-        Items.Box = MakeFrame({ Parent = Row.Instance, Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, Compact and 10 or 17, 0.5, 0), Size = UDim2.fromOffset(BoxSize, BoxSize),
-            Round = Compact and 4 or 5, Z = 5 })
-        Items.Box.Stroke = Menu.EdgeStroke(Items.Box.Instance, Compact and "Outline" or Menu.Black, Compact and 2 or 4)
-        Items.Fill = MakeFrame({ Parent = Items.Box.Instance, Anchor = Vector2.new(0.5, 0.5),
-            Pos = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1), Raw = Menu.Paper,
-            Alpha = 1, Round = Compact and 3 or 4, Z = 6 })
+        Items.Box, Items.Fill = Menu.Checkbox(Row.Instance,
+            UDim2.new(0, Compact and 10 or 17, 0.5, 0), BoxSize, 5, Compact, false)
         Items.Label = Menu.Text(Row.Instance, LabelText, LabelSize, Menu.Ink, UDim2.fromOffset(LabelX, 0),
-            UDim2.new(1, -LabelX - 10, 1, 0), 6, Compact and Menu.Round or Menu.Code, Enum.TextXAlignment.Left)
+            UDim2.new(1, -LabelX - 10, 1, 0), 6, Menu.FunctionFace, Enum.TextXAlignment.Left)
         Items.Label.Instance.TextScaled = true
-        Library:Create("UITextSizeConstraint", { Parent = Items.Label.Instance, MinTextSize = 12, MaxTextSize = LabelSize })
+        local Limit = Library:Create("UITextSizeConstraint", { Parent = Items.Label.Instance, MinTextSize = 12, MaxTextSize = LabelSize })
+        local Cells = math.max(1, utf8.len(LabelText) or #LabelText)
+        local LineWidth = Cells * (Menu.FunctionAdvance or 0.6)
         if RowData then
             RowData.Name = LabelText
             RowData.SearchLabel = Items.Label.Instance
@@ -8242,8 +8590,7 @@ local Library = { } do
             if Instant then
                 Items.Fill.Instance.BackgroundTransparency = Alpha
             else
-                Toggle.SnapTween = Items.Fill:Tween({ BackgroundTransparency = Alpha },
-                    TweenInfo.new(0.12, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut))
+                Toggle.SnapTween = Items.Fill:Tween({ BackgroundTransparency = Alpha }, Menu.CheckTween)
             end
         end
 
@@ -8276,7 +8623,12 @@ local Library = { } do
         end
 
         local function Flip() Toggle:Set(not Toggle.Value) end
-        Items.Hit:Connect("Activated", Flip)
+        Library.VirtualInput.Objects[Items.Hit.Instance].ToggleLabel = Items.Label.Instance
+        Items.Hit:Connect("Activated", function(Input)
+            local Launcher = Library.Launcher
+            if Launcher and Input and Launcher.Claimed[Input] then return end
+            Flip()
+        end)
         if Params.Tooltip ~= false then
             local Hint = HintText(Params.Tooltip) or HintText(Params.Description)
             if Master then Hint = Hint or HintText(Section.Tooltip) or HintText(Section.Description) end
@@ -8289,6 +8641,10 @@ local Library = { } do
         local function UpdateCompactWidth()
             -- Keep hotkeys and swatches at the right, badges next to the name.
             local Reserved = #Toggle.StatusIcons * (BadgeSize + BadgeGap)
+            local Available = Section.Width + Toggle.SlotX - LabelX - Reserved
+            -- Keep ordinary names on one line. Only long captions need a second line.
+            local Fit = math.floor((Available - 3) / LineWidth)
+            Limit.Instance.MaxTextSize = Fit >= 15 and math.min(LabelSize, Fit) or math.min(LabelSize, 20)
             Items.Label.Instance.Size = UDim2.new(1, Toggle.SlotX - LabelX - Reserved, 1, 0)
             Items.Hit.Instance.Size = UDim2.new(1, Toggle.SlotX - Reserved, 1, 0)
             for Object, X in Accessories do
@@ -9497,13 +9853,19 @@ local Library = { } do
             Placeholder = Textbox.Placeholder,
             Pos = UDim2.fromOffset(11, 0),
             Size = UDim2.new(1, -22, 1, 0),
-            TextSize = Params.ShowLabel == false and 22 or 15,
+            TextSize = Params.ShowLabel == false and 27 or 15,
             Align = Params.ShowLabel == false and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left,
             Z = 6
         })
 
         Textbox.Items = Items
-        if InputRow then InputRow.SearchLabel = Items.Input.Instance end
+        if InputRow then
+            local Field = Items.Input.Instance
+            InputRow.SearchLabel = Field
+            Items.Input:ChangeItemTheme({ TextColor3 = function() return Menu.Ink end })
+            Field.TextColor3, Field.TextStrokeColor3 = Menu.Ink, Menu.Black
+            SetRest(Field, "TextStrokeTransparency", 0.50)
+        end
 
         function Textbox:Set(Value)
             Textbox.Value = tostring(Value)
@@ -9727,6 +10089,7 @@ local Library = { } do
         -- Only the window listener toggles the menu. A menu editor has no separate shortcut.
         if not Keybind.MenuBinding then
             Library:Connect(UserInputService.InputBegan, function(Input, Processed)
+                if Library.BootSession and not Library.BootSession.Completed then return end
                 local MenuKeyboard = Library.InputGuard.Active and Input.UserInputType == Enum.UserInputType.Keyboard
                 if Library.InputGuard.Active and not MenuKeyboard then return end
                 if Library.Binding or Library.BlockedInput == Input or Keybind.Picking or not Keybind.Key then return end
@@ -10701,7 +11064,7 @@ local Library = { } do
         end
         Menu.HUDFitters[Id] = Fit
         Fit()
-        Library:Connect(Library.Holder.Instance:GetPropertyChangedSignal("AbsoluteSize"), Fit)
+        Library:Connect(Library.HUDHolder.Instance:GetPropertyChangedSignal("AbsoluteSize"), Fit)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Fit)
         Library:Connect(Obj:GetPropertyChangedSignal("Size"), Fit)
         Library:Connect(Obj.Destroying, function() Menu.HUDFitters[Id] = nil end)
@@ -10773,7 +11136,7 @@ local Library = { } do
         local Panel = { OwnerWindow = Self }
 
         local Root = MakeFrame({
-            Parent = Library.Holder.Instance, Pos = Params.Position,
+            Parent = Library.HUDHolder.Instance, Pos = Params.Position,
             Size = UDim2.fromOffset(Width, HeaderHeight + 38),
             Raw = Menu.Bar, Alpha = 0.25, Clip = true, Z = 65
         })
@@ -10820,7 +11183,9 @@ local Library = { } do
         end
 
         local function Visibility(Count)
-            local Want = RequestedVisible and Panel.OwnerWindow.ShowKeybinds ~= false and (not Params.HideWhenEmpty or Count > 0)
+            local Session = Library.BootSession
+            local Want = (not Session or Session.Completed == true) and RequestedVisible
+                and Panel.OwnerWindow.ShowKeybinds ~= false and (not Params.HideWhenEmpty or Count > 0)
             if Want == Shown then return end
             Shown, Panel.Visible = Want, Want
             Panel:UpdateDragging()
@@ -10829,37 +11194,20 @@ local Library = { } do
         end
 
         -- Read-only indicators never claim a tap or a drag from the HUD.
-        local Mint = Color3.fromRGB(98, 255, 214)
         local function MiniCheck(Parent)
-            local Box = MakeFrame({ Parent = Parent, Anchor = Vector2.new(0.5, 0.5),
-                Pos = UDim2.new(1, -75, 0.5, 0), Size = UDim2.fromOffset(14, 14),
-                Raw = Mint, Alpha = 1, Round = 4, Z = 68 })
-            Box.Instance.Active = false
-            Box.Stroke = Menu.EdgeStroke(Box.Instance, Mint, 1.5)
-            Box.Glow = MakeShadow(Box.Instance, Mint, UDim2.fromOffset(1, 1), UDim.new(0, 6), 1)
-            if Box.Glow then Box.Glow.Offset = UDim2.fromOffset(0, 0) end
-            local function Tick(X, Y, Length, Angle)
-                local Part = MakeFrame({ Parent = Box.Instance, Anchor = Vector2.new(0.5, 0.5),
-                    Pos = UDim2.fromOffset(X, Y), Size = UDim2.fromOffset(Length, 2),
-                    Raw = Color3.fromRGB(8, 32, 32), Round = 1, Alpha = 1, Z = 69 })
-                Part.Instance.Active = false
-                Part.Instance.Rotation = Angle
-                return Part.Instance
-            end
-            Box.Short, Box.Long = Tick(5, 8, 5, 45), Tick(9, 7, 8, -45)
+            local Box, Fill = Menu.Checkbox(Parent, UDim2.new(1, -75, 0.5, 0), 14, 68, false, true)
+            Box.Fill = Fill
             function Box:Render(Enabled, Present, Info)
-                local function Apply(Object, Property, Value)
-                    local Target = Present and Value or 1
-                    Library:StampResting(Object, Property, Target)
-                    if Info then Library:Tween({ [Property] = Target }, Info, Object)
-                    else Object[Property] = Target end
+                local Alpha = Present and Enabled and 0 or 1
+                local Edge = Present and 0 or 1
+                Library:StampResting(Fill.Instance, "BackgroundTransparency", Alpha)
+                Library:StampResting(self.Stroke.Instance, "Transparency", Edge)
+                if Info then
+                    Fill:Tween({ BackgroundTransparency = Alpha }, Present and Menu.CheckTween or Info)
+                    self.Stroke:Tween({ Transparency = Edge }, Info)
+                else
+                    Fill.Instance.BackgroundTransparency, self.Stroke.Instance.Transparency = Alpha, Edge
                 end
-                local Alpha = Enabled and 0 or 1
-                Apply(self.Instance, "BackgroundTransparency", Alpha)
-                Apply(self.Stroke.Instance, "Transparency", Enabled and 0.08 or 0.50)
-                Apply(self.Short, "BackgroundTransparency", Alpha)
-                Apply(self.Long, "BackgroundTransparency", Alpha)
-                if self.Glow then Apply(self.Glow, "Transparency", Enabled and 0.53 or 1) end
             end
             return Box
         end
@@ -11056,7 +11404,7 @@ local Library = { } do
         local Actions = { OwnerWindow = Owner, Visible = Visible }
 
         local Root = MakeFrame({
-            Parent = Library.Holder.Instance,
+            Parent = Library.HUDHolder.Instance,
             Pos = Position + UDim2.fromOffset(0, 6),
             PreservePalette = false,
             Size = Size,
@@ -11110,7 +11458,7 @@ local Library = { } do
 
         local TrimRows
         local function BodyCapacity()
-            local ParentHeight = Library.Holder.Instance.AbsoluteSize.Y / Library:GetScreenScale()
+            local ParentHeight = Library.HUDHolder.Instance.AbsoluteSize.Y / Library:GetScreenScale()
             return math.max(RowHeight, Size.Y.Scale * ParentHeight + Size.Y.Offset - HeaderHeight - 10)
         end
 
@@ -11495,10 +11843,10 @@ local Library = { } do
         local Icon = Params.Icon or (Self and Self.Icon) or "layers"
         local Items = {}
         local Height, StatsWidth = 30, 210
-        Items.Bar = MakeFrame({ Parent = Library.Holder.Instance, Pos = Params.Position,
+        Items.Bar = MakeFrame({ Parent = Library.HUDHolder.Instance, Pos = Params.Position,
             Size = UDim2.fromOffset(312, Height), Raw = Menu.Black, Alpha = 0.09, Round = 8, OutlineFree = true, Z = 65 })
         Items.Bar.Instance.Active = false
-        Items.Bar.Instance.Visible = Params.Visible ~= false
+        Items.Bar.Instance.Visible = false
         local Handle = MakeFrame({ Parent = Items.Bar.Instance, Size = UDim2.fromScale(1, 1), Z = 66 })
         Items.Icon = MakeImage({ Parent = Items.Bar.Instance, Icon = Icon, Fit = true, Raw = Menu.NavInk,
             Anchor = Vector2.new(0, 0.5), Pos = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(17, 17), Z = 68 })
@@ -11585,6 +11933,7 @@ local Library = { } do
             Bool = Bool == true
             self.Visible = Bool
             Library.StatusBarVisible, Library.Flags.UIStatusBar = Bool, Bool
+            if Library.BootSession and not Library.BootSession.Completed then return end
             self:UpdateDragging()
             Items.Bar:FadeDescendants(Bool)
         end
@@ -11934,7 +12283,7 @@ local Library = { } do
     function Library:TickAutoSave(Delta, Immediate)
         local Auto = self.AutoSave
         local Session = self.BootSession
-        if self.Bootstrapping or (Session and not Session.UICommitted) then return end
+        if self.Bootstrapping or (Session and (not Session.UICommitted or Session.LastUIError or (Session.Restoring and not Immediate))) then return end
         if #self.Windows == 0 or Auto.Busy then return end
         -- Serialize the final window position after release, outside the drag hot path.
         if not Immediate and next(self.ActiveMenuDrags) ~= nil then return end
@@ -11956,8 +12305,8 @@ local Library = { } do
                 local PreviousSilent = self.Silent
                 local Ok, Failure = pcall(self.LoadConfig, self, HttpService:JSONEncode(Record.Config), Record.UI.MenuKey)
                 self.Silent = PreviousSilent
-                if not Ok then
-                    Auto.Blocked, Auto.LastError = true, tostring(Failure)
+                if not Ok or Failure == false or (Session and Session.CallbackError) then
+                    Auto.Blocked, Auto.LastError = true, tostring((Session and Session.CallbackError) or Failure or "cfg.invalid")
                     self:SetAutoSaveStatus("error", "Could not restore settings; saved file preserved")
                     return
                 end
@@ -12077,12 +12426,13 @@ local Library = { } do
         local Session = self.BootSession
         assert(Session and Session.WallpaperReady, "wallpaper.not_ready")
         Session.UICommitted = true
+        Session.Restoring = true
         local Ok, Failure = pcall(self.TickAutoSave, self, 0.5, true)
+        Session.Restoring = false
         if not Ok then
             self.AutoSave.LastError = tostring(Failure)
             self:SetAutoSaveStatus("error", "Could not initialize configuration")
         end
-        if Session then Session.ConfigCommitted = true end
         local Status = self:GetConfigConnection()
         if Status.State == "connecting" then
             Status.State, Status.Reason = "disconnected", "cfg.pending"
@@ -12210,6 +12560,56 @@ local Library = { } do
         -- The report title remains clickable if components are unavailable.
         if Payload.embeds and Payload.embeds[1] then Payload.embeds[1].url = Link end
         return Link
+    end
+
+    -- Read the saved choice before the window exists. A disabled background consumes no network or GPU.
+    function Library:PrepareBootAssets(Session, Params)
+        local Actions = Session.Actions
+        local Stage = "cfg.read"
+        local Ok, Failure = pcall(function()
+            self:InitAutoSave()
+            local Auto = self.AutoSave
+            assert(not Auto.Blocked and not Auto.LastError, Auto.LastError or "cfg.read_failed")
+            local Config = Auto.Record and Auto.Record.Config or {}
+            local Url = Config.UIBackgroundUrl
+            if type(Url) == "string" then Url = Url:match("^%s*(.-)%s*$") else Url = "" end
+            self.WallpaperRequestedUrl = Url
+            local Enabled = Config.UIBackgroundEnabled
+            Session.UseWallpaper = Enabled == true or (Enabled == nil and Params.Wallpaper == true)
+            Session.WallpaperAsset = ""
+            if Session.UseWallpaper and (Url ~= "" or Enabled == nil) then
+                Stage = "wallpaper.preload"
+                Actions:SetTitle("loading @ " .. Stage)
+                Session.WallpaperAsset = self:PreloadBootstrapWallpaper(Actions)
+                assert(Url == "" or self.WallpaperUrl == Url, "wallpaper.source_mismatch")
+            end
+            Session.WallpaperReady = true
+            Stage = "font.preload"
+            Actions:SetTitle("loading @ " .. Stage)
+            Menu.RequireAsset(Menu.PrepareFunctionFont)
+            Session.FontReady = true
+            Stage = "audio.preload"
+            Actions:SetTitle("loading @ " .. Stage)
+            self:PreloadUISounds(Actions)
+            assert(not self.LastUISoundError, self.LastUISoundError)
+            for _, Definition in self.UISoundDefinitions do
+                assert(self.UISounds[Definition.Key], "audio.missing: " .. Definition.Key)
+            end
+            assert(not self.Unloaded and not self.Stopping, "library.unloaded")
+            Session.AudioReady = true
+        end)
+        if not Ok then
+            Session.LastUIError = Stage .. ": " .. tostring(Failure)
+            if Stage == "wallpaper.preload" then
+                Session.WallpaperReady, Session.WallpaperError = false, Session.LastUIError
+                self.LastWallpaperError = Session.LastUIError
+            end
+            Actions:SetTitle("halt @ " .. Stage)
+            Actions:Fail(Stage, 15)
+            return false, Session.LastUIError
+        end
+        Actions:SetTitle("Actions list")
+        return true
     end
 
     local function RunNativeBootstrap(Params)
@@ -12830,7 +13230,7 @@ local Library = { } do
         BootBackdrop.Gui.Name = "NemesisBootBackdrop"
         BootBackdrop.Gui.IgnoreGuiInset = true
         BootBackdrop.Gui.ResetOnSpawn = false
-        BootBackdrop.Gui.DisplayOrder = Library.Holder.Instance.DisplayOrder - 1
+        BootBackdrop.Gui.DisplayOrder = Library.HUDHolder.Instance.DisplayOrder - 1
         BootBackdrop.Gui.Enabled = false
         BootBackdrop.Gui.Parent = Library.Holder.Instance.Parent
         BootBackdrop.Panel = Instance.new("Frame")
@@ -12869,7 +13269,7 @@ local Library = { } do
         local Mounted, MountError = Actions:Run("hui.mount", function()
             assert(not Library.Unloaded and Library.Holder.Instance.Parent, "hui.unavailable")
             assert(Library.Holder.Instance:IsDescendantOf(SafeGuiParent), "hui.bad_parent")
-            assert(Actions.Instance:IsDescendantOf(Library.Holder.Instance), "hui.actions_unmounted")
+            assert(Actions.Instance:IsDescendantOf(Library.HUDHolder.Instance), "hui.actions_unmounted")
         end, 8)
         if not Mounted then Actions:SetTitle("halt @ hui.mount") end
         local CursorReady, CursorError = false, MountError
@@ -12904,19 +13304,14 @@ local Library = { } do
             Session.UIPreflightReady = Ready
             Session.UIPreflightError = not Ready and tostring(Failure) or nil
             if Ready then
-                Session.UseWallpaper = Params.Wallpaper == true
-                local Asset, Warning = "", nil
-                if Session.UseWallpaper then
-                    Asset, Warning = Library:PreloadBootstrapWallpaper(Actions)
-                else
-                    Library:InitAutoSave()
-                end
-                Session.WallpaperReady, Session.WallpaperAsset = true, Asset
-                Session.WallpaperError, Session.WallpaperWarning = nil, Warning
-                Library:PreloadUISounds(Actions)
+                Library:PrepareBootAssets(Session, Params)
             else
                 Actions:SetTitle("halt @ ui.preflight")
             end
+        end
+        if not Session.CursorReady or not Session.UIPreflightReady or Session.LastUIError then
+            Session.LastUIError = Session.LastUIError or Session.CursorError or Session.UIPreflightError or "ui.preflight_failed"
+            BootBackdrop:Hide()
         end
         RunService.RenderStepped:Wait()
         Library.NativeActions = Actions
@@ -12957,13 +13352,21 @@ local Library = { } do
 
     Library.CompleteBootstrap = function(Self)
         local Session = Library.BootSession
-        if not Session or Session.Completed then return false end
-        if not Session.WallpaperReady then return false end
-        if Session.UIBootRunning then return false end
-        if not Session.ConfigCommitted then Library:CommitConfig() end
-        RunService.RenderStepped:Wait()
-        if Library.Unloaded or Session.Completed then return false end
+        if not Session or Session.Completed or Session.UIBootRunning or Session.LastUIError then return false end
+        if not Session.Prepared then
+            if #Library.Windows == 0 then return false end
+            -- Direct Window() users go through the same readiness checks.
+            local Ready = Library:BootstrapUI({ BuildUI = function() return true end, Notify = false }, true)
+            return Ready ~= nil and Session.Completed == true
+        end
+        if not (Session.WallpaperReady and Session.FontReady and Session.AudioReady
+            and Session.IconsReady and Session.AvatarReady and Session.ConfigCommitted) then return false end
+        if Library.Unloaded or Library.Stopping or Session.CallbackError then return false end
+        if not Session.Launcher or not Session.Launcher.Prepared then return false end
         Session.Completed = true
+        Session.Launcher:Show()
+        for _, Panel in Library.KeybindPanels do Panel:Refresh() end
+        if Library.StatusPanel then Library.StatusPanel:SetVisible(Library.StatusPanel.Visible) end
         Session.Actions:SetTitle("Actions list")
         Session.Backdrop:Hide()
         if Session.Actions.OwnerWindow then Session.Actions:SetVisible(Session.Actions.OwnerWindow.ShowArrayList) end
@@ -12971,14 +13374,17 @@ local Library = { } do
     end
 
     Library.FullBootstrapVersion = 1
-    Library.BootstrapUI = function(Self, Params)
+    Library.ReadyGateVersion = 1
+    Library.LauncherVersion = 1
+    Library.BootstrapUI = function(Self, Params, Existing)
         Params = Params or {}
         local Session, Reason = Library:Bootstrap(Params)
         if not Session then return nil, Reason end
         if Session.UIBootCompleted then return Session end
         if Session.LastUIError then return nil, Session.LastUIError end
         if Session.UIBootRunning then return nil, "ui.bootstrap_running" end
-        if not Session.CursorReady or not Session.UIPreflightReady or not Session.WallpaperReady then
+        if not Session.CursorReady or not Session.UIPreflightReady or not Session.WallpaperReady
+            or not Session.FontReady or not Session.AudioReady then
             return nil, Session.CursorError or Session.UIPreflightError or Session.WallpaperError
                 or "ui.bootstrap_incomplete"
         end
@@ -12986,22 +13392,25 @@ local Library = { } do
         local State = Params.State or { Errors = {}, Complete = false }
         State.Errors = State.Errors or {}
         Session.State = State
+        State.Ready, State.Complete = false, false
         Session.UIBootRunning = true
         local Actions = Session.Actions
-        local FirstWindow = #Library.Windows + 1
+        local FirstWindow = Existing and 1 or #Library.Windows + 1
         local Duration = Params.Duration or 8
         local function Alive()
-            return not Library.Unloaded and not State.Destroyed
+            return not Library.Unloaded and not Library.Stopping and not State.Destroyed
                 and Library.Holder.Instance.Parent and Actions.Instance.Parent
         end
         local function Fail(Name, Failure)
-            Session.UIBootRunning = false
+            Session.UIBootRunning, Session.Prepared, State.Ready = false, false, false
             Session.LastUIError = tostring(Failure)
+            Session.Backdrop:Hide()
             State.Aborted, State.CriticalFailed = true, true
             table.insert(State.Errors, { Name = Name, Error = Failure })
             Actions:SetTitle("halt @ " .. Name)
             for Index = FirstWindow, #Library.Windows do
-                Library.Windows[Index]:SetOpen(false)
+                local Window = Library.Windows[Index]
+                Window.IsOpen, Window.Items.Root.Instance.Visible = false, false
             end
             if type(Params.OnFailure) == "function" then pcall(Params.OnFailure, Failure) end
             return nil, Session.LastUIError
@@ -13010,6 +13419,9 @@ local Library = { } do
             return Actions:Run(Name, function()
                 assert(Alive(), "library.unloaded")
                 local Result = Callback()
+                assert(Result ~= false, Name .. ".failed")
+                assert(not Session.CallbackError, Session.CallbackError)
+                assert(not next(State.Errors), Name .. ".initialization_failed")
                 assert(Alive(), "library.unloaded")
                 return Result
             end, Duration)
@@ -13020,61 +13432,85 @@ local Library = { } do
             { Name = "modules.init", Callbacks = Params.Modules, Flag = "ModulesReady" }
         } do
             local Ok, Failure = Step(Stage.Name, function()
-                for _, Initialize in ipairs(Stage.Callbacks or {}) do Initialize(Library, State) end
+                for _, Initialize in ipairs(Stage.Callbacks or {}) do
+                    assert(Initialize(Library, State) ~= false, Stage.Name .. ".failed")
+                end
                 State[Stage.Flag] = true
             end)
             if not Ok then return Fail(Stage.Name, Failure) end
         end
-        State.Ready = true
         local WasSilent = Library.Silent
         Library.Silent = true
         local Built, Result = Step("ui.commit", Params.BuildUI)
         Library.Silent = WasSilent
         if not Built then return Fail("ui.commit", Result) end
         Session.UIResult = Result
-        local IconsReady, IconsError = Step("icons.preload", function()
-            return Library:PreloadAll(true, false)
-        end)
-        if not IconsReady then Actions:Warn("icons.preload: images unavailable", Duration) end
-        local AvatarReady, AvatarError = Step("avatar.preload", function()
-            return Library:PreloadAll(true, true)
-        end)
-        if not AvatarReady then Actions:Warn("avatar.preload: image unavailable", Duration) end
-        Session.IconsReady, Session.AvatarReady = IconsReady, AvatarReady
+        -- Restoring settings can change icons, background filters and the visible page.
+        -- Only scan final sources once the callbacks have finished.
         local Configured, Config = Step("cfg.load", function()
             assert(#Library.Windows >= FirstWindow, "ui.no_window")
             local Status = Library:CommitConfig()
+            if Status.Reason == "cfg.pending" then Status = Library:WaitForConfigReady(8) end
             assert(not Library.AutoSave.Blocked and not Library.AutoSave.LastError,
                 Library.AutoSave.LastError or "cfg.restore_failed")
+            assert(Status.Connected or (Status.Reason == "cfg.session_only" and Library.AutoSave.Ready),
+                Status.Reason or "cfg.restore_failed")
+            State.ConfigSnapshot = Library:GetConfig()
             return Status
         end)
         if not Configured then return Fail("cfg.load", Config) end
-        Session.ConfigConnection = Config
+        Session.ConfigCommitted, Session.ConfigConnection = true, Config
         State.ConfigConnection, State.ConfigConnected = Config, Config.Connected
-        State.ConfigSnapshot = Library:GetConfig()
         if Config.Connected then Actions:Step("cfg.connected", true, Duration)
-        else Actions:Warn("cfg.disconnected", Duration) end
-        RunService.RenderStepped:Wait()
-        if not Alive() then return Fail("ui.ready", "library.unloaded") end
-        Session.UIBootRunning = false
+        else Actions:Warn("cfg.session_only", Duration) end
+        local Rendered, RenderError = Step("wallpaper.prepare", function()
+            for Index = FirstWindow, #Library.Windows do Library.Windows[Index]:PrepareWallpaper() end
+        end)
+        if not Rendered then
+            Session.WallpaperReady, Session.WallpaperError = false, tostring(RenderError)
+            return Fail("wallpaper.prepare", RenderError)
+        end
+        local Mounted, MountError = Step("launcher.mount", function()
+            return Menu.CreateLauncher(Session)
+        end)
+        if not Mounted then return Fail("launcher.mount", MountError) end
+        for _, Stage in {
+            { Name = "icons.preload", Avatar = false, Flag = "IconsReady" },
+            { Name = "avatar.preload", Avatar = true, Flag = "AvatarReady" }
+        } do
+            local Loaded, Error = Step(Stage.Name, function()
+                return Menu.RequireAsset(function()
+                    return Library:PreloadAll(true, Stage.Avatar)
+                end)
+            end)
+            Session[Stage.Flag] = Loaded
+            if not Loaded then return Fail(Stage.Name, Error) end
+        end
+        -- A setter or a deferred UI task can replace an icon while another batch is loading.
+        -- Require one settled frame with no new sources before starting the intro.
+        local Stable, FinalError = Step("ui.ready", function()
+            Session.Launcher:Prepare()
+            for Pass = 1, 3 do
+                RunService.RenderStepped:Wait()
+                assert(Alive(), "library.unloaded")
+                local Added = Menu.RequireAsset(function() return Library:PreloadAll(true) end)
+                if not Added or Added == 0 then
+                    Library.PreloadDirty = false
+                    return
+                end
+            end
+            error("ui.assets_still_changing", 0)
+        end)
+        if not Stable then return Fail("ui.ready", FinalError) end
+        Session.Prepared, Session.UIBootRunning = true, false
         if not Library:CompleteBootstrap() and not Session.Completed then
             return Fail("ui.ready", "ui.bootstrap_incomplete")
         end
-        for Index = FirstWindow, #Library.Windows do Library.Windows[Index]:SetOpen(true) end
-        Session.UIBootCompleted, State.Complete = true, true
+        Session.UIBootCompleted, State.Ready, State.Complete = true, true, true
         if not Session.BootSoundPlayed then
             Session.BootSoundPlayed = Library:PlayUISound("Bootstrap")
         end
-        if not Config.Connected and Config.Reason == "cfg.pending" then
-            Library:Thread(function()
-                local Updated = Library:WaitForConfigReady(8)
-                if not Alive() then return end
-                Session.ConfigConnection = Updated
-                State.ConfigConnection, State.ConfigConnected = Updated, Updated.Connected
-                if Updated.Connected then Actions:Step("cfg.connected", true, Duration) end
-            end)
-        end
-        if Params.Notify ~= false then
+        if Params.Notify == true then
             Library:Notification({ Name = "Loaded", Description = "The library initialized successfully.",
                 Icon = "sparkles", Duration = 3 })
         end
