@@ -1682,7 +1682,7 @@ local Library = { } do
                 NewY = math.clamp(math.round(NewY), MinY, MaxY)
                 if NewX ~= GoalX or NewY ~= GoalY then
                     GoalX, GoalY = NewX, NewY
-                    Remaining = 0.21
+                    Remaining = 0.17
                 end
                 return
             end
@@ -3561,19 +3561,19 @@ local Library = { } do
         }
 
         local Items = { }
-        local RowHeight = 33
-        local SearchHeight = 30
+        local RowHeight = 30
+        local SearchHeight = 28
 
         Items.Frame = MakeFrame({
             Parent = Library.UnusedHolder.Instance,
-            Size = UDim2.fromOffset(150, 0),
+            Size = UDim2.fromOffset(124, 0),
             Raw = Menu.Bar, Alpha = 0.22,
-            Round = 9,
+            Round = 5,
             Clip = true,
             Z = Level
         })
 
-        Items.Frame.Stroke = Menu.EdgeStroke(Items.Frame.Instance, "Outline", 2)
+        Items.Frame.Stroke = Menu.EdgeStroke(Items.Frame.Instance, "Edge", 1.5)
         Items.Frame.Instance.Visible = false
 
         Items.SearchHolder = MakeFrame({
@@ -3673,13 +3673,13 @@ local Library = { } do
 
         function Popup:AddRow(Text)
             local Row = MakeFrame({ Parent = Items.Scroll.Instance, Size = UDim2.new(1, 0, 0, RowHeight - 3),
-                Raw = Menu.Selected, Alpha = 1, Round = 7, Z = Level + 5 })
-            local Square = MakeFrame({ Parent = Row.Instance, Pos = UDim2.new(0, 8, 0.5, 0),
-                Anchor = Vector2.new(0, 0.5), Size = UDim2.fromOffset(16, 16),
+                Raw = Menu.Selected, Alpha = 1, Round = 4, Z = Level + 5 })
+            local Square = MakeFrame({ Parent = Row.Instance, Pos = UDim2.new(0, 6, 0.5, 0),
+                Anchor = Vector2.new(0, 0.5), Size = UDim2.fromOffset(14, 14),
                 Raw = Menu.Paper, Alpha = 1, Round = 3, Z = Level + 6 })
             Square.Stroke = Menu.EdgeStroke(Square.Instance, Menu.Black, 2)
-            local Label = Menu.Text(Row.Instance, Text, 16, Menu.Ink, UDim2.fromOffset(32, 0),
-                UDim2.new(1, -36, 1, 0), Level + 6, Menu.Round, Enum.TextXAlignment.Left)
+            local Label = Menu.Text(Row.Instance, Text, 16, Menu.Ink, UDim2.fromOffset(27, 0),
+                UDim2.new(1, -30, 1, 0), Level + 6, Menu.Round, Enum.TextXAlignment.Left)
             local Hit = MakeButton({ Parent = Row.Instance, Z = Level + 7 })
             local Data = { Name = Text, Selected = false, Row = Row, Label = Label, Hit = Hit, Square = Square }
             function Data:Set(Active, Instant)
@@ -3724,8 +3724,8 @@ local Library = { } do
                 local Anchor = GetAnchor()
                 local Scale = Library:GetScreenScale()
                 local ShowSearch = #Popup.Order > 8
-                local Width = WidthOverride or math.max(150, Anchor.AbsoluteSize.X / Scale)
-                local ListHeight = math.min(#Popup.Order * RowHeight + 8, 168)
+                local Width = WidthOverride or math.max(120, math.round(Anchor.AbsoluteSize.X / Scale))
+                local ListHeight = math.min(#Popup.Order, 5) * RowHeight + 5
 
                 Items.Scroll.Instance.CanvasPosition = Vector2.zero
                 Items.Search.Instance.Text = ""
@@ -5729,14 +5729,9 @@ local Library = { } do
     end
 
     -- Triangles use two gradient masks so they never depend on icon downloads or fallback glyphs.
-    function Menu.Arrow(Parent, Direction, Z, Action, Compact)
+    function Menu.Triangle(Parent, Direction, Z, Side, Color)
         local Left = Direction < 0
-        local Color = Compact and Menu.NavInk or Menu.Black
-        local Side = Compact and 12 or 22
-        local Hit = MakeButton({ Parent = Parent, Z = Z,
-            Anchor = Vector2.new(Left and 0 or 1, 0.5), Pos = UDim2.fromScale(Left and 0 or 1, 0.5),
-            Size = UDim2.new(0, Compact and 26 or 36, 1, 0) })
-        local Mark = MakeFrame({ Parent = Hit.Instance, Z = Z + 1, Anchor = Vector2.new(0.5, 0.5),
+        local Mark = MakeFrame({ Parent = Parent, Z = Z + 1, Anchor = Vector2.new(0.5, 0.5),
             Pos = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(Side, Side) })
         local Parts = {}
         for Index = 1, 2 do
@@ -5752,6 +5747,16 @@ local Library = { } do
             })
             Parts[Index] = Half
         end
+        return Mark, Parts
+    end
+
+    function Menu.Arrow(Parent, Direction, Z, Action, Compact)
+        local Left = Direction < 0
+        local Color = Compact and Menu.NavInk or Menu.Black
+        local Hit = MakeButton({ Parent = Parent, Z = Z,
+            Anchor = Vector2.new(Left and 0 or 1, 0.5), Pos = UDim2.fromScale(Left and 0 or 1, 0.5),
+            Size = UDim2.new(0, Compact and 26 or 36, 1, 0) })
+        local Mark, Parts = Menu.Triangle(Hit.Instance, Direction, Z, Compact and 12 or 22, Color)
         local Arrow = { Hit = Hit, Mark = Mark }
         local Hovering = false
         local function Refresh()
@@ -8500,9 +8505,10 @@ local Library = { } do
         })
         local Glyph
         if Icon then
+            local FieldIcon = DefaultIcon == "list" or DefaultIcon == "pencil" or DefaultIcon == "palette"
             Glyph = MakeImage({
                 Parent = Outer.Instance, Icon = Icon, Color = "AccentText",
-                Raw = typeof(Params.IconColor) == "Color3" and Params.IconColor or nil,
+                Raw = typeof(Params.IconColor) == "Color3" and Params.IconColor or (FieldIcon and Menu.NavInk or nil),
                 Size = UDim2.fromOffset(16, 16), Pos = UDim2.fromOffset(12, math.floor((math.min(Height, 32) - 16) / 2)),
                 Fit = true, Z = Outer.Instance.ZIndex + 1
             })
@@ -9606,7 +9612,7 @@ local Library = { } do
     end
 
     local function MakeFieldRow(Section, Name, Params, Flat)
-        local RowHeight = Flat and 40 or 32
+        local RowHeight = Flat and 36 or 32
         -- Center between both dividers; reserve equal space above and below.
         local CenterY = RowHeight / 2
         local Row, RowData = ControlRow(Section, RowHeight, Name, Params, Flat and "list" or "pencil")
@@ -9616,7 +9622,8 @@ local Library = { } do
         local ContentWidth = Section.Width - (RowData and RowData.LeadingInset or 0)
         local LabelGap = Flat and 8 or 12
         local MinField = math.min(120, math.floor((ContentWidth - 30) / 2))
-        local LabelWidth = math.min(math.ceil(MeasureText(Name, Flat and 17 or 14, Section.Width, Flat and Menu.Round or UiFont).X) + (Flat and 2 or 0),
+        local Measured = math.ceil(MeasureText(Name, Flat and 17 or 14, Section.Width, Flat and Menu.FunctionFace or UiFont).X)
+        local LabelWidth = math.min(Flat and math.max(84, Measured + 2) or Measured,
             math.max(0, ContentWidth - 30 - LabelGap - MinField))
         local FieldLeft = 15 + LabelWidth + LabelGap
 
@@ -9634,7 +9641,7 @@ local Library = { } do
 
         if Flat then
             Items.Label.Instance.TextSize = 17
-            Items.Label.Instance.FontFace = Menu.Round
+            Items.Label.Instance.FontFace = Menu.FunctionFace
             Items.Label.Instance.TextColor3 = Menu.Ink
             Items.Label.Instance.TextStrokeColor3 = Menu.Black
             SetRest(Items.Label.Instance, "TextStrokeTransparency", 0.38)
@@ -9645,26 +9652,25 @@ local Library = { } do
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.fromOffset(FieldLeft, CenterY),
             Size = UDim2.fromOffset(Section.Width - FieldLeft - 15, 24),
-            Color = not Flat and "Element" or nil, Raw = Flat and Menu.Bar or nil, Alpha = Flat and 0.08 or 0,
-            Round = Flat and 9 or 4,
+            Color = not Flat and "Element" or nil,
+            Round = not Flat and 4 or nil, OutlineFree = Flat,
             Stroke = not Flat and "Border" or nil, StrokeTransparency = 0.55,
             Clip = true,
             Z = 5
         })
 
-        if Flat then Items.Box.Stroke = Menu.EdgeStroke(Items.Box.Instance, "Outline", 2) end
         if RowData then RowData.SearchLabel = Items.Label.Instance end
         -- Native layout keeps both margins and the center line during move, zoom
         -- and scroll, without per-field AbsolutePosition / AbsoluteSize listeners.
         Items.Label.Instance.Position = UDim2.new(0, 15, 0.5, 0)
-        Items.Box.Instance.AnchorPoint = Vector2.new(1, 0.5)
-        Items.Box.Instance.Position = UDim2.new(1, -15, 0.5, 0)
-        Items.Box.Instance.Size = UDim2.new(1, -FieldLeft - 15, 0, Flat and 29 or 24)
+        Items.Box.Instance.AnchorPoint = Vector2.new(Flat and 0 or 1, 0.5)
+        Items.Box.Instance.Position = Flat and UDim2.new(0, FieldLeft, 0.5, 0) or UDim2.new(1, -15, 0.5, 0)
+        Items.Box.Instance.Size = UDim2.new(1, -FieldLeft - 15, 0, Flat and 32 or 24)
         function Items:SetFieldWidth(Width)
+            if self.FieldWidth == Width then return end
             self.FieldWidth = Width
             if RowData and Flat then
                 RowData.PreferredWidth = FieldLeft + Width + 15
-                if rawget(Section, "Reflow") then Section:Reflow() end
             end
             if not self.Constraint then
                 self.Constraint = Library:Create("UISizeConstraint", { Parent = self.Box.Instance })
@@ -9833,20 +9839,23 @@ local Library = { } do
         Dropdown.Value = {}
 
         local Items = MakeFieldRow(Section, Dropdown.Name, Params, true)
-        -- Use the whole remaining cell, keeping the anchor fixed while choices change.
+        -- Keep the trigger compact and leave the game visible behind it.
         local function RefreshWidth()
-            if tonumber(Params.Width) then Items:SetFieldWidth(tonumber(Params.Width)) end
+            Items:SetFieldWidth(tonumber(Params.Width) or 124)
         end
         RefreshWidth()
-        Items.Selected = Menu.Text(Items.Box.Instance, "None", 16, Menu.NavInk,
-            UDim2.fromOffset(8, 0), UDim2.new(1, -31, 1, 0), 6, Menu.Round, Enum.TextXAlignment.Left)
-        Items.Arrow = MakeImage({ Parent = Items.Box.Instance, Icon = "chevron-down",
-            Anchor = Vector2.new(0.5, 0.5), Pos = UDim2.new(1, -14, 0.5, 0),
-            Size = UDim2.fromOffset(16, 16), Raw = Menu.NavInk, Z = 6 })
+        Items.Selected = Menu.Text(Items.Box.Instance, "None", 19, Color3.new(1, 1, 1),
+            UDim2.fromOffset(1, 0), UDim2.new(1, -26, 1, 0), 6, Menu.Plain)
+        Items.More = Menu.Text(Items.Box.Instance, "", 16, Menu.NavInk,
+            UDim2.new(1, -52, 0, 0), UDim2.new(0, 27, 1, 0), 6, Menu.Round)
+        Items.Arrow = MakeFrame({ Parent = Items.Box.Instance, Anchor = Vector2.new(0.5, 0.5),
+            Pos = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(14, 14), Z = 6 })
+        local Triangle, Parts = Menu.Triangle(Items.Arrow.Instance, 1, 6, 14, Menu.Black)
+        Triangle.Instance.Rotation = 90
 
         Items.Hit = MakeButton({
             Parent = Items.Box.Instance,
-            Z = 7
+            Z = 8
         })
 
         Dropdown.Items = Items
@@ -9855,8 +9864,16 @@ local Library = { } do
             return Items.Box.Instance
         end)
 
+        local Hovering = false
+        local Motion = TweenInfo.new(0.14, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out)
+        local function TintArrow(Inside)
+            Hovering = Inside
+            local Color = (Inside or Popup.IsOpen) and Menu.Ink or Menu.Black
+            for _, Half in Parts do Half:Tween({ BackgroundColor3 = Color }, Motion) end
+        end
         Popup.OnState = function(Open)
-            Items.Arrow:Tween({ Rotation = Open and 180 or 0 })
+            Items.Arrow:Tween({ Rotation = Open and 180 or 0 }, Motion)
+            TintArrow(Hovering)
         end
 
         Dropdown.Popup = Popup
@@ -9866,7 +9883,10 @@ local Library = { } do
                 Library:SetControlFlag(Dropdown.Flag, Dropdown.Value)
             end
 
-            Items.Selected.Instance.Text = #Dropdown.Value > 0 and table.concat(Dropdown.Value, ", ") or "None"
+            local Count = #Dropdown.Value
+            Items.Selected.Instance.Text = Count > 0 and tostring(Dropdown.Value[1]) or "None"
+            Items.Selected.Instance.Size = UDim2.new(1, Count > 1 and -54 or -26, 1, 0)
+            Items.More.Instance.Text = Count > 1 and ("+" .. (Count - 1)) or ""
 
             Library:SafeCall(Dropdown.Callback, Dropdown.Value)
         end
@@ -9912,8 +9932,7 @@ local Library = { } do
             Popup:SetOpen(not Popup.IsOpen)
         end)
 
-        Items.Hit:OnHover(function() Items.Box:Tween({ BackgroundColor3 = Menu.Selected }) end,
-            function() Items.Box:Tween({ BackgroundColor3 = Menu.Bar }) end)
+        Items.Hit:OnHover(function() TintArrow(true) end, function() TintArrow(false) end)
 
         for _, Option in Dropdown.Options do
             Popup:AddRow(tostring(Option))
