@@ -1612,13 +1612,15 @@ local Library = { } do
         local LastBeginInput
         local PerFrame = Instant == "Render"
         local WindowDrag = PerFrame and Handle == Gui
-        local TravelX, TravelY
+        local GoalX, GoalY, CurrentX, CurrentY
+        local Remaining = 0
         local Moved = false
         local function StopDrag()
             if not Dragging then return end
             local Changed = Moved
             Library.VirtualInput.HoverX = nil
             Dragging, Moved = false, false
+            Remaining = 0
             ActiveInput = nil
             Library.ActiveMenuDrags[Gui] = nil
             Library:FlushDragGeometry()
@@ -1645,14 +1647,23 @@ local Library = { } do
             return true
         end
 
-        -- Suppress one pixel of jitter per axis. Taper the correction to zero
-        -- over the next four pixels so fast movement follows the hand immediately.
-        local function Follow(Target, Previous)
-            local Delta = Target - Previous
-            local Distance = math.abs(Delta)
-            if Distance <= 1 then return Previous end
-            if Distance >= 5 or Target == 0 then return Target end
-            return Target - math.sign(Delta) * (5 - Distance) * 0.25
+        -- Same Cubic Out curve as Zoom. Keep fractional coordinates between
+        -- frames, and retarget the current motion without allocating tweens.
+        local function AdvanceWindow(Seconds)
+            local Left = math.max(0, Remaining - Seconds)
+            local Weight = (Left / Remaining) ^ 3
+            CurrentX = GoalX + (CurrentX - GoalX) * Weight
+            CurrentY = GoalY + (CurrentY - GoalY) * Weight
+            Remaining = Left
+            local X, Y = math.round(CurrentX), math.round(CurrentY)
+            local Pos = Gui.Position
+            if X ~= Pos.X.Offset or Y ~= Pos.Y.Offset then
+                Gui.Position = UDim2.fromOffset(X, Y)
+            end
+            if X == GoalX and Y == GoalY then
+                CurrentX, CurrentY, Remaining = GoalX, GoalY, 0
+            end
+            if Remaining == 0 and not ActiveInput then StopDrag() end
         end
 
         local function Set(Position)
@@ -1661,26 +1672,26 @@ local Library = { } do
             LastX, LastY = Position.X, Position.Y
             local Scale = DragScale
             local DX, DY = Position.X - DragStart.X, Position.Y - DragStart.Y
-            if WindowDrag then
-                DX, DY = Follow(DX, TravelX), Follow(DY, TravelY)
-                if DX == TravelX and DY == TravelY then return end
-                TravelX, TravelY = DX, DY
-            elseif not Moved and DX * DX + DY * DY < 4 then
-                return
-            end
+            if not Moved and DX * DX + DY * DY < 4 then return end
             Moved = true
             local NewX = StartPosition.X + DX / Scale
             local NewY = StartPosition.Y + DY / Scale
 
             if WindowDrag then
-                NewX, NewY = math.round(NewX), math.round(NewY)
+                NewX = math.clamp(math.round(NewX), MinX, MaxX)
+                NewY = math.clamp(math.round(NewY), MinY, MaxY)
+                if NewX ~= GoalX or NewY ~= GoalY then
+                    GoalX, GoalY = NewX, NewY
+                    Remaining = 0.21
+                end
+                return
             end
             if not ClampDrag then
                 NewX = math.clamp(NewX, MinX, MaxX)
                 NewY = math.clamp(NewY, MinY, MaxY)
             end
 
-            if PerFrame and not WindowDrag then
+            if PerFrame then
                 NewX = math.floor(NewX * Scale + 0.5) / Scale
                 NewY = math.floor(NewY * Scale + 0.5) / Scale
             end
@@ -1699,6 +1710,8 @@ local Library = { } do
             local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
 
             if not IsClick and not IsTouch then return end
+            -- A fresh press takes control at the currently displayed position.
+            if Dragging and not ActiveInput then StopDrag() end
             if CanDrag and not CanDrag(Input) then return end
             if Library.Binding then return end
             -- UIS and GUI surfaces can deliver the same press; hit-test it only once.
@@ -1754,7 +1767,6 @@ local Library = { } do
             local Mouse = IsClick and Library:GetGuiPointerLocation() or Library:GetPointerPosition(Input)
             DragStart = Vector2.new(Mouse.X, Mouse.Y)
             LastX, LastY = Mouse.X, Mouse.Y
-            TravelX, TravelY = 0, 0
 
             local Scale = Library:GetScreenScale()
             local ParentSize = Gui.Parent.AbsoluteSize / Scale
@@ -1772,7 +1784,10 @@ local Library = { } do
                 Gui.Position.X.Scale * ParentSize.X + Gui.Position.X.Offset,
                 Gui.Position.Y.Scale * ParentSize.Y + Gui.Position.Y.Offset
             )
-
+            if WindowDrag then
+                CurrentX, CurrentY = StartPosition.X, StartPosition.Y
+                GoalX, GoalY = CurrentX, CurrentY
+            end
         end
 
         -- One lifetime connection replaces allocations and tracked connections on every drag.
@@ -1782,10 +1797,14 @@ local Library = { } do
             local MouseReleased = Input.UserInputType == Enum.UserInputType.MouseButton1
                 and ActiveInput.UserInputType == Enum.UserInputType.MouseButton1
             if MouseReleased or Input == ActiveInput then
-                if Gui.Parent and Gui.Visible then
+                if Gui.Parent and Gui.Visible and Input.UserInputState ~= Enum.UserInputState.Cancel then
                     local Pointer = ActiveInput.UserInputType == Enum.UserInputType.Touch
                         and Library:GetPointerPosition(ActiveInput) or Library:GetGuiPointerLocation()
                     Set(Vector2.new(Pointer.X, Pointer.Y))
+                    if WindowDrag and Remaining > 0 then
+                        ActiveInput = nil
+                        return
+                    end
                 end
                 StopDrag()
             end
@@ -1815,12 +1834,15 @@ local Library = { } do
         if PerFrame then
             -- Read the virtual pointer after its update in this same frame.
             local Priority = WindowDrag and Enum.RenderPriority.Last.Value + 2 or Enum.RenderPriority.Input.Value + 1
-            Library:BindRenderStep(GenerateSafeName(), Priority, function()
-                if not Dragging or not ActiveInput then return end
+            Library:BindRenderStep(GenerateSafeName(), Priority, function(Seconds)
+                if not Dragging then return end
                 if not Gui.Parent or not Gui.Visible then StopDrag() return end
-                local Position = ActiveInput.UserInputType == Enum.UserInputType.Touch
-                    and Library:GetPointerPosition(ActiveInput) or Library:GetGuiPointerLocation()
-                Set(Vector2.new(Position.X, Position.Y))
+                if ActiveInput then
+                    local Position = ActiveInput.UserInputType == Enum.UserInputType.Touch
+                        and Library:GetPointerPosition(ActiveInput) or Library:GetGuiPointerLocation()
+                    Set(Position)
+                end
+                if Remaining > 0 then AdvanceWindow(Seconds) end
             end)
         end
         return StopDrag
@@ -2278,7 +2300,8 @@ local Library = { } do
     -- Explicitly follow Roblox Settings > Camera Sensitivity.
     -- Cache updates rather than reading services for every mouse movement.
     Library.CursorSupport.CameraSensitivity = 1
-    Library.CursorSupport.UIMovementMultiplier = 5
+    Library.CursorSupport.DefaultSpeed = UserInputService.MouseEnabled and 5.5 or 5
+    Library.CursorSupport.UIMovementMultiplier = Library.CursorSupport.DefaultSpeed
     do
         local Cursor = Library.CursorSupport
         local Ok, Settings = pcall(function() return UserSettings():GetService("UserGameSettings") end)
@@ -3222,6 +3245,7 @@ local Library = { } do
         for Index, Window in Library.Windows do
             local Root = Window.Items and Window.Items.Root
             if not Root then continue end
+            if Window.StopDrag then Window.StopDrag() end
 
             local Pos = Root.Instance.Position
             local Size = Root.Instance.Size
@@ -7584,7 +7608,7 @@ local Library = { } do
         for _, Refresh in SettingsSwitches do Refresh() end
 
         Window.Items = Items
-        Items.Root:MakeDraggable(Items.Root.Instance, "Render", {
+        Window.StopDrag = Items.Root:MakeDraggable(Items.Root.Instance, "Render", {
             Items.Main.Instance, Items.TopBar.Instance, Items.Brand.Instance, Items.Footer.Instance,
             Items.Content.Instance
         })
@@ -7594,6 +7618,7 @@ local Library = { } do
         Library:UpdateInputCapture()
 
         function Window:Center()
+            self.StopDrag()
             local CScale = Library:GetScreenScale()
             local Vp = Workspace.CurrentCamera.ViewportSize
 
@@ -7708,6 +7733,7 @@ local Library = { } do
             if Bool and not Session.Completed and not Library:CompleteBootstrap() then return end
             if not Bool and not Window.IsOpen and not Items.Root.Instance.Visible then return end
             if Window.IsOpen == Bool then return end
+            if not Bool then Window.StopDrag() end
             Library.VirtualInput:Block(Items.Root.Instance, not Bool)
             Window.IsOpen = Bool
             if Session.Launcher then Session.Launcher:Reflect(Bool) end
@@ -8850,8 +8876,13 @@ local Library = { } do
         local Items = { Row = Row }
         Items.Box, Items.Fill = Menu.Checkbox(Row.Instance,
             UDim2.new(0, Compact and 10 or 17, 0.5, 0), BoxSize, 5, Compact, false)
-        Items.Label = Menu.Text(Row.Instance, LabelText, LabelSize, Menu.Ink, UDim2.fromOffset(LabelX, 0),
+        -- Align to the same row center as the checkbox and gear. Courier Prime's
+        -- main letter bodies sit slightly above the center of its line box.
+        local OpticalY = Compact and 0 or 1
+        Items.Label = Menu.Text(Row.Instance, LabelText, LabelSize, Menu.Ink, UDim2.new(0, LabelX, 0.5, OpticalY),
             UDim2.new(1, -LabelX - 10, 1, 0), 6, Menu.FunctionFace, Enum.TextXAlignment.Left)
+        Items.Label.Instance.AnchorPoint = Vector2.new(0, 0.5)
+        Items.Label.Instance.TextYAlignment = Enum.TextYAlignment.Center
         Items.Label.Instance.TextScaled = true
         local Limit = Library:Create("UITextSizeConstraint", { Parent = Items.Label.Instance, MinTextSize = 12, MaxTextSize = LabelSize })
         local Cells = math.max(1, utf8.len(LabelText) or #LabelText)
@@ -12625,7 +12656,7 @@ local Library = { } do
             if Config.__theme[Key] ~= Self.Theme[Key]:ToHex() then return false end
         end
         if not SameSavedValue(Menu.HUDPositions, UI.HUD) then return false end
-        if (UI.CursorSpeed or 5) ~= Self.CursorSupport.UIMovementMultiplier then return false end
+        if (UI.CursorSpeed or Self.CursorSupport.DefaultSpeed) ~= Self.CursorSupport.UIMovementMultiplier then return false end
         if UI.Scale ~= Self.UserScale or UI.MenuKey ~= tostring(Self.MenuKeybind) or type(UI.Windows) ~= "table" then return false end
         local Count = 0
         for _ in UI.Windows do Count += 1 end
