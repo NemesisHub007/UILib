@@ -4962,7 +4962,7 @@ local Library = { } do
                 Rotation = 0, Blur = 0, Pixel = 0, Opacity = 100,
                 GifSpeed = 1, GifStart = 0, GifEnd = 100, GifFPS = 60 },
             SourceSize = Library.WallpaperDimensions or Vector2.new(BaseWidth, BaseHeight),
-            Pool = {}, PixelPool = {}, Pending = false, Animation = nil
+            Pool = {}, PixelPool = {}, Pending = false, Animation = nil, Paused = true
         }
         local Host = MakeFrame({ Parent = Items.WallpaperClip.Instance,
             Anchor = Vector2.new(0.5, 0.5), Pos = UDim2.fromScale(0.5, 0.5),
@@ -4974,11 +4974,11 @@ local Library = { } do
             if Library.Unloaded then return end
             self.Pending = true
             self.Revision = (self.Revision or 0) + 1
-            if self.Running or self.Visible == false or self.Loading then return end
+            if self.Running or self.Paused or self.Visible == false or self.Loading then return end
             self.Running = true
             Library:Defer(function()
                 while self.Pending and not Library.Unloaded and not Library.Stopping
-                    and self.Visible ~= false and not self.Loading and Host.Instance.Parent do
+                    and not self.Paused and self.Visible ~= false and not self.Loading and Host.Instance.Parent do
                     self.Pending = false
                     local Ok, Failure = pcall(self.Render, self)
                     if not Ok then
@@ -5058,7 +5058,7 @@ local Library = { } do
             self:SetVisible(self.Visible ~= false)
         end
         Renderer.Tick = function(Delta)
-            if Library.Unloaded or Library.Stopping or Renderer.Visible == false or Renderer.Loading then return end
+            if Renderer.Paused then return end
             local Animation = Renderer.Animation
             if Library.Unloaded or Library.Stopping or Renderer.Visible == false or Renderer.Loading
                 or not Animation or not Host.Instance.Parent or #Animation.Frames < 2 then return end
@@ -5091,34 +5091,39 @@ local Library = { } do
                 if Library.NativeActions then Library.NativeActions:Fail("background.gif_playback_failed", 12) end
             end
         end
-        function Renderer:SetVisible(Value)
-            self.Visible = Value == true
-            Host.Instance.Visible = self.Visible
-            if not self.Visible then
-                if self.FrameConnection then
-                    self.FrameConnection:Disconnect()
-                    local Index = table.find(Library.Connections, self.FrameConnection)
-                    if Index then table.remove(Library.Connections, Index) end
-                    Library.UIConnections[self.FrameConnection] = nil
-                    self.FrameConnection = nil
-                end
-                for _, Image in self.Pool do Image.Instance.Image = "" Image.SourceAsset = nil end
-                for _, Image in self.PixelPool do Image.Instance.Image = "" Image.Instance.Visible = false end
-                if self.EditableOutput then self.EditableOutput:Destroy() self.EditableOutput = nil end
-                if self.EditableSource then self.EditableSource:Destroy() self.EditableSource = nil end
-                self.EditableAsset, self.PixelKey = nil, nil
-                return
-            end
-            if self.Animation and not self.FrameConnection then
+        function Renderer:SyncPlayback()
+            local Play = self.Visible and not self.Paused and self.Animation and #self.Animation.Frames > 1
+            if Play and not self.FrameConnection then
                 self.FrameConnection = Library:Connect(RunService.Heartbeat, self.Tick)
-            elseif not self.Animation and self.FrameConnection then
+            elseif not Play and self.FrameConnection then
                 self.FrameConnection:Disconnect()
                 local Index = table.find(Library.Connections, self.FrameConnection)
                 if Index then table.remove(Library.Connections, Index) end
                 Library.UIConnections[self.FrameConnection] = nil
                 self.FrameConnection = nil
             end
-            self:Queue()
+        end
+
+        -- Closing the window only stops the GIF clock. Keep the last frame,
+        -- loaded texture and filter outputs for the next open.
+        function Renderer:SetMenuOpen(Open)
+            self.Paused = not Open
+            self:SyncPlayback()
+            if Open and self.Visible and self.Pending and not self.Running then self:Queue() end
+        end
+
+        -- Only disabling/replacing the wallpaper or unloading releases its buffers.
+        function Renderer:SetVisible(Value)
+            self.Visible = Value == true
+            Host.Instance.Visible = self.Visible
+            self:SyncPlayback()
+            if self.Visible then self:Queue() return end
+            self.Pending = false
+            for _, Image in self.Pool do Image.Instance.Image = "" Image.SourceAsset = nil end
+            for _, Image in self.PixelPool do Image.Instance.Image = "" Image.Instance.Visible = false end
+            if self.EditableOutput then self.EditableOutput:Destroy() self.EditableOutput = nil end
+            if self.EditableSource then self.EditableSource:Destroy() self.EditableSource = nil end
+            self.EditableAsset, self.PixelKey = nil, nil
         end
 
         function Renderer:Render()
@@ -5938,22 +5943,26 @@ local Library = { } do
         return Root
     end
 
-    function Menu.DrawScythe(Parent, Color, Level)
-        local Offset = UDim2.fromOffset
+    function Menu.DrawScythe(Parent, Color, Level, Size)
+        -- Path2D pixel offsets and thickness stay in screen pixels under UIScale.
+        -- Express the curve AND both tangents in the hood's 32-unit coordinate space.
+        local function At(X, Y) return UDim2.fromScale(X / 32, Y / 32) end
         local Blade = {}
-        local function Segment(Width, Points)
+        local function Segment(Width, Points, Z)
+            local Weight = Width * Size / 32
             local Path = Library:Create("Path2D", {
-                Parent = Parent, Thickness = Width, ZIndex = Level, Color3 = Color, Visible = true
+                Parent = Parent, Thickness = Weight, ZIndex = Z or Level, Color3 = Color, Visible = true
             })
             Path.Instance:SetControlPoints(Points)
-            table.insert(Blade, { Path = Path, Width = Width })
+            table.insert(Blade, { Path = Path, Width = Weight })
         end
         local P = Path2DControlPoint.new
-        Segment(1.6, { P(Offset(6, 14)), P(Offset(1, 5)) })
-        Segment(2.5, { P(Offset(1, 5), Offset(0, 0), Offset(6, -4)),
-            P(Offset(30, 2), Offset(-9, -1), Offset(0, 0)) })
-        Segment(3.5, { P(Offset(3, 6), Offset(0, 0), Offset(3, -3)),
-            P(Offset(13, 2), Offset(-4, 1), Offset(0, 0)) })
+        -- The staff extends under the cloak so rounding cannot open a gap.
+        Segment(1.6, { P(At(11, 22)), P(At(1, 5)) }, Level - 3)
+        Segment(2.5, { P(At(1, 5), At(0, 0), At(6, -4)),
+            P(At(30, 2), At(-9, -1), At(0, 0)) })
+        Segment(3.5, { P(At(3, 6), At(0, 0), At(3, -3)),
+            P(At(13, 2), At(-4, 1), At(0, 0)) })
         return Blade
     end
 
@@ -5993,7 +6002,7 @@ local Library = { } do
                 NumberSequenceKeypoint.new(0.11, 0), NumberSequenceKeypoint.new(1, 0)
             })
         })
-        local Blade = Menu.DrawScythe(Mark.Instance, Red, 4)
+        local Blade = Menu.DrawScythe(Mark.Instance, Red, 4, 32 * RestScale)
 
         local Launcher = { Instance = Button, Group = Group, Hood = Hood, Face = Face, Blade = Blade,
             Anchor = Center, Ready = false, Claimed = setmetatable({}, { __mode = "k" }) }
@@ -6014,7 +6023,7 @@ local Library = { } do
                 local Path = Part.Path
                 if Path.Motion then Path.Motion:Cancel() Path.Motion = nil end
                 Path.Instance.Color3 = Color3.fromRGB(255, 59, 47)
-                Path.Instance.Thickness = Part.Width + 1.25
+                Path.Instance.Thickness = Part.Width + 1.25 * RestScale
                 Animate(Path, { Color3 = Red, Thickness = Part.Width }, 0.32)
             end
             for Index, Halo in Halos do
@@ -6265,8 +6274,15 @@ local Library = { } do
 
         Items.Root.Instance.Visible = Window.IsOpen
 
+        -- Keep the contents at their final pixel size. Only the centered
+        -- clipping rectangle and its four edges change size during a transition.
+        Items.Reveal = MakeFrame({
+            Parent = Items.Root.Instance, Anchor = Vector2.new(0.5, 0.5),
+            Pos = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(0.015, 0.015),
+            Clip = true, OutlineFree = true, Z = 1
+        })
         Items.Main = MakeFrame({
-            Parent = Items.Root.Instance,
+            Parent = Items.Reveal.Instance,
             Size = UDim2.fromOffset(W, H),
             Anchor = Vector2.new(0.5, 0.5), Pos = UDim2.fromScale(0.5, 0.5),
             OutlineFree = true,
@@ -6298,7 +6314,7 @@ local Library = { } do
         function Window:SetWallpaperVisible(Value)
             self.WallpaperEnabled = Value == true
             Items.WallpaperClip.Instance.Visible = self.WallpaperEnabled
-            WallpaperRenderer:SetVisible(self.WallpaperEnabled and self.IsOpen and self.WallpaperHasImage)
+            WallpaperRenderer:SetVisible(self.WallpaperEnabled and self.WallpaperHasImage)
         end
         Window:SetWallpaperVisible(Window.WallpaperEnabled)
         Items.WallpaperTint = MakeFrame({
@@ -6312,8 +6328,13 @@ local Library = { } do
         end
 
         local function Line(X, Y, Width, Height, Key)
-            local BorderLine = MakeFrame({ Parent = Items.Main.Instance, Pos = UDim2.fromOffset(X, Y),
-                Size = UDim2.fromOffset(Width, Height), Raw = Menu.Edge, Z = 28 })
+            local Outer = Key == nil
+            local BorderLine = MakeFrame({
+                Parent = Outer and Items.Reveal.Instance or Items.Main.Instance,
+                Pos = Outer and UDim2.fromScale(X / W, Y / H) or UDim2.fromOffset(X, Y),
+                Size = Outer and UDim2.fromScale(Width / W, Height / H) or UDim2.fromOffset(Width, Height),
+                Raw = Menu.Edge, Z = 28
+            })
             Menu.Watch(Key or "Outer", BorderLine.Instance, "BackgroundColor3")
             return BorderLine
         end
@@ -6337,7 +6358,6 @@ local Library = { } do
             27, Menu.Green, UDim2.fromOffset(12, 0), UDim2.new(1, -24, 1, 0), 13)
         Menu.Watch("Green", Items.FooterLabel.Instance, "TextColor3")
         Items.FooterLabel:ChangeItemTheme({ TextColor3 = function() return Menu.Green end })
-        Items.Zoom = Library:Create("UIScale", { Parent = Items.Main.Instance, Scale = 1 })
         local Hue, Highlight = 0.33, nil
         local function RestingColor(Label, Fallback)
             local Entry = Library.ThemeMap[Label]
@@ -6357,7 +6377,7 @@ local Library = { } do
         end
         -- Share the title's hue and frame connection with temporary search highlights.
         Library:Connect(RunService.RenderStepped, function(Delta)
-            if not Items.Root.Instance.Visible then return end
+            if not Items.Root.Instance.Visible or Window.ZoomMotion then return end
             -- Title hue is decorative. The cursor and dragging still use every frame.
             Hue = (Hue + Delta / 5.5) % 1
             Window.HueElapsed = (Window.HueElapsed or 0) + Delta
@@ -7504,21 +7524,27 @@ local Library = { } do
         end
         Window.FitSubBar = Window.LayoutSubBar
 
-        -- Scale the whole menu about its own center without changing the saved UI scale.
-        local function Zoom(Open)
-            if Window.ZoomMotion then Window.ZoomMotion:Cancel() end
-            local Surface = Items.Zoom.Instance
-            if not Items.Root.Instance.Visible then Surface.Scale = 0.015 end
+        -- Same cubic timing in both directions. Reversing an in-flight transition
+        -- starts from its current size, without rescaling any text or controls.
+        local function Reveal(Open)
+            local Previous = Window.ZoomMotion
+            if Previous then
+                Window.ZoomMotion = nil
+                Previous:Cancel()
+            end
+            local Surface = Items.Reveal.Instance
+            if not Items.Root.Instance.Visible then Surface.Size = UDim2.fromScale(0.015, 0.015) end
             Items.Root.Instance.Visible = true
             local Target = Open and 1 or 0.015
-            local Duration = (Open and 0.4 or 0.21) * math.abs(Target - Surface.Scale)
-            local Motion = Items.Zoom:Tween({ Scale = Target }, TweenInfo.new(math.max(0.03, Duration),
-                Enum.EasingStyle.Cubic, Enum.EasingDirection.Out))
+            local Duration = (Open and 0.4 or 0.21) * math.abs(Target - Surface.Size.X.Scale)
+            local Motion = Items.Reveal:Tween({ Size = UDim2.fromScale(Target, Target) },
+                TweenInfo.new(math.max(0.03, Duration), Enum.EasingStyle.Cubic, Enum.EasingDirection.Out))
             Window.ZoomMotion = Motion
             Motion.Completed:Once(function(State)
                 if State ~= Enum.PlaybackState.Completed or Window.ZoomMotion ~= Motion then return end
                 Window.ZoomMotion = nil
                 if not Window.IsOpen then Items.Root.Instance.Visible = false end
+                Library.VirtualInput.HoverX = nil
             end)
         end
 
@@ -7567,7 +7593,7 @@ local Library = { } do
                 end
             end
             if self.StatusPanel then self.StatusPanel:UpdateDragging() end
-            WallpaperRenderer:SetVisible(Bool and Window.WallpaperEnabled and Window.WallpaperHasImage)
+            WallpaperRenderer:SetMenuOpen(Bool)
             Library:UpdateInputCapture()
 
             if not Bool then
@@ -7584,7 +7610,7 @@ local Library = { } do
                 Sub:SnapVisible()
             end
 
-            Zoom(Bool)
+            Reveal(Bool)
         end
 
         Library:Connect(UserInputService.InputBegan, function(Input, Processed)
@@ -7710,8 +7736,8 @@ local Library = { } do
 
         function Window:PlayIntro()
             if not Session.Completed or not Window.IsOpen then return end
-            Items.Zoom.Instance.Scale = 0.015
-            Zoom(true)
+            Items.Reveal.Instance.Size = UDim2.fromScale(0.015, 0.015)
+            Reveal(true)
         end
 
         if not Session.UIBootRunning and not Session.Completed then
@@ -11991,7 +12017,7 @@ local Library = { } do
             Pos = UDim2.new(0, 16, 0.5, 0), Size = UDim2.fromOffset(32, 32), Z = 68 })
         Library:Create("UIScale", { Parent = Mark.Instance, Scale = 22 / 32 })
         Menu.DrawLocalHood(Mark.Instance, Menu.Ink, 68, Color3.fromRGB(21, 47, 59))
-        Menu.DrawScythe(Mark.Instance, Menu.NavInk, 72)
+        Menu.DrawScythe(Mark.Instance, Menu.NavInk, 72, 22)
         return Mark
     end
 
