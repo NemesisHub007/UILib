@@ -331,7 +331,7 @@ local Library = { } do
         Title = Color3.fromRGB(182, 75, 194), Green = Color3.fromRGB(76, 246, 74),
         Black = Color3.fromRGB(6, 5, 8), Paper = Color3.fromRGB(218, 216, 216),
         Code = Font.fromEnum(Enum.Font.Code), Round = Font.fromEnum(Enum.Font.Cartoon),
-        Plain = Font.fromEnum(Enum.Font.SourceSans),
+        Plain = Font.fromEnum(Enum.Font.SourceSans), FieldTextSize = 17,
     }
 
     -- Courier Prime Bold (SIL OFL 1.1). Use a bundled typewriter face on clients without custom fonts.
@@ -3670,6 +3670,7 @@ local Library = { } do
             Z = Level + 6
         })
 
+        Items.Search.Instance.FontFace = Menu.FunctionFace
         Items.Search.Instance.TextColor3 = Menu.Ink
         Items.Search:ChangeItemTheme({ TextColor3 = function() return Menu.Ink end })
         local Underline = Items.Search.FocusLine
@@ -3745,8 +3746,8 @@ local Library = { } do
                 Anchor = Vector2.new(0, 0.5), Size = UDim2.fromOffset(14, 14),
                 Raw = Menu.Paper, Alpha = 1, Round = 3, Z = Level + 6 })
             Square.Stroke = Menu.EdgeStroke(Square.Instance, Menu.Black, 2)
-            local Label = Menu.Text(Row.Instance, Text, 16, Menu.Ink, UDim2.fromOffset(27, 0),
-                UDim2.new(1, -30, 1, 0), Level + 6, Menu.Round, Enum.TextXAlignment.Left)
+            local Label = Menu.Text(Row.Instance, Text, Menu.FieldTextSize, Menu.Ink, UDim2.fromOffset(27, 0),
+                UDim2.new(1, -30, 1, 0), Level + 6, Menu.FunctionFace, Enum.TextXAlignment.Left)
             local Hit = MakeButton({ Parent = Row.Instance, Z = Level + 7 })
             local Data = { Name = Text, Selected = false, Row = Row, Label = Label, Hit = Hit, Square = Square }
             function Data:Set(Active, Instant)
@@ -4330,9 +4331,14 @@ local Library = { } do
             for _, Window in Library.Windows do
                 if Window.Settings then Window.Settings.MenuKeyText.Instance.Text = KeyName(Key) end
             end
+            local HasEditor = false
             for _, Source in Library.KeybindSources do
-                if rawget(Source, "MenuBinding") then Source:ApplyKey(Key) end
+                if rawget(Source, "MenuBinding") then
+                    HasEditor = true
+                    Source:ApplyKey(Key)
+                end
             end
+            if not HasEditor then Library:RefreshKeybinds() end
         end
 
         function Hotkeys:Decide(Yes)
@@ -6335,7 +6341,7 @@ local Library = { } do
         local Blade = Menu.DrawScythe(Mark.Instance, Red, 4, 32 * RestScale)
 
         local Launcher = { Instance = Button, Group = Group, Hood = Hood, Face = Face, Blade = Blade,
-            Anchor = Vector2.new(0.58, 0.56), Ready = false, Claimed = setmetatable({}, { __mode = "k" }) }
+            Anchor = Vector2.new(0.70, 0.56), Ready = false, Claimed = setmetatable({}, { __mode = "k" }) }
         Library.Launcher, Session.Launcher = Launcher, Launcher
         local Halos = {}
         for Index = 1, 2 do
@@ -7827,17 +7833,16 @@ local Library = { } do
                 for _, Root in Tab.Subs do
                     local Cell = Root.Items.Cell
                     table.insert(Cells, Cell)
-                    if Root == Tab.Current then
-                        -- A root is its own first page. Only show an extra first-page
-                        -- caption if the caller explicitly supplied a distinct PageName.
-                        Selected = Cell
-                        if #Root.Pages > 1 then
-                            for _, Page in Root.Pages do
-                                local Child = Page.Items.PageCell
-                                if Child ~= Cell then
-                                    table.insert(Cells, Child)
-                                    if Root.CurrentPage == Page then Selected = Child end
-                                end
+                    local Active = Root == Tab.Current
+                    if Active then Selected = Cell end
+                    -- Keep the whole lower strip stable. Only the highlight depends
+                    -- on which root and page are active.
+                    if #Root.Pages > 1 then
+                        for _, Page in Root.Pages do
+                            local Child = Page.Items.PageCell
+                            if Child ~= Cell then
+                                table.insert(Cells, Child)
+                                if Active and Root.CurrentPage == Page then Selected = Child end
                             end
                         end
                     end
@@ -8904,7 +8909,7 @@ local Library = { } do
     function Menu.OpenBindingEditor(Bind)
         local Gear = Bind.Hit.Instance
         local Width = 190
-        local Panel = Menu.EditorPanel(Bind.Name, Width, Bind.Action and 78 or 112, 40)
+        local Panel = Menu.EditorPanel(Bind.Name, Width, Bind.Action and 78 or 144, 40)
         Bind.Panel = Panel
         local KeyBox = MakeFrame({ Parent = Panel.Instance, Raw = Menu.Bar, Round = 6,
             Pos = UDim2.fromOffset(8, 37), Size = UDim2.new(1, -49, 0, 30), Z = 41 })
@@ -8930,6 +8935,17 @@ local Library = { } do
                 Cell.Hit:Connect("Activated", function() Bind:SetMode(Mode) end)
                 Bind.Modes[Mode] = Cell
             end
+            local NoticeRow = MakeFrame({ Parent = Panel.Instance,
+                Pos = UDim2.fromOffset(8, 108), Size = UDim2.new(1, -16, 0, 30), Z = 41 })
+            Bind.NotifyBox, Bind.NotifyFill = Menu.Checkbox(NoticeRow.Instance,
+                UDim2.new(0, 4, 0.5, 0), 19, 42, true, false)
+            Menu.Text(NoticeRow.Instance, "Notifications", Menu.FieldTextSize, Menu.Ink,
+                UDim2.fromOffset(32, 1), UDim2.new(1, -34, 1, 0), 42, Menu.FunctionFace, Enum.TextXAlignment.Left)
+            Bind.NotifyHit = MakeButton({ Parent = NoticeRow.Instance, Z = 44 })
+            Bind.NotifyHit:Connect("Activated", function()
+                if Bind.Picking then Library:CancelKeyCapture() end
+                Bind:SetNotifications(not Bind.Notifications)
+            end)
             Bind:Render(true)
         end
         AttachPopup({
@@ -8948,7 +8964,7 @@ local Library = { } do
         Bind:SetOpen(true)
     end
 
-    function Menu.InstallBinding(Owner, Host, Parent, Right, Action, Flag)
+    function Menu.InstallBinding(Owner, Host, Parent, Right, Action, Flag, Notifications)
         local Items = Owner.Items
         Items.BindIcon, Items.BindHit = Menu.RowIcon(Parent, Right, "settings")
         local Bind = {
@@ -8956,7 +8972,10 @@ local Library = { } do
             Action = Action and Owner or nil, Mode = Action and "Press" or "Toggle",
             ShowInList = true, Picking = false, IsOpen = false, Debounce = false
         }
-        if not Action then Bind.LinkedToggle = Owner end
+        if not Action then
+            Bind.LinkedToggle = Owner
+            Bind.Notifications = Notifications == true
+        end
         if rawget(Host, "SetChildDim") then Bind.Host = Host end
         Owner.Binding = Bind
         local AutoFlag = Flag and (tostring(Flag) .. ".keybind")
@@ -8982,6 +9001,12 @@ local Library = { } do
             Items.BindIcon.Instance.ImageColor3 = Menu.Gear
             if self.Display then self.Display.Instance.Text = KeyName(self.Key) end
             if self.CompactKey then self.CompactKey.Instance.Text = KeyName(self.Key) end
+            if self.NotifyFill then
+                local Alpha = self.Notifications and 0 or 1
+                Library:StampResting(self.NotifyFill.Instance, "BackgroundTransparency", Alpha)
+                if Instant then self.NotifyFill.Instance.BackgroundTransparency = Alpha
+                else self.NotifyFill:Tween({ BackgroundTransparency = Alpha }, Menu.CheckTween) end
+            end
             if self.Modes then
                 for Name, Cell in self.Modes do
                     local Color = Name == self.Mode and Menu.Selected or Menu.Bar
@@ -8993,7 +9018,8 @@ local Library = { } do
         function Bind:Save(Instant)
             self:Render(Instant)
             if self.Flag then
-                Library:SetControlFlag(self.Flag, { Key = self.Key and tostring(self.Key) or "None", Mode = self.Mode })
+                Library:SetControlFlag(self.Flag, { Key = self.Key and tostring(self.Key) or "None",
+                    Mode = self.Mode, Notifications = self.Notifications })
             end
             Library:RefreshKeybinds()
         end
@@ -9017,9 +9043,17 @@ local Library = { } do
             self.Mode = self.Action and "Press" or (Mode == "Hold" and "Hold" or "Toggle")
             self:Save(Instant)
         end
+        function Bind:SetNotifications(Enabled)
+            if self.Action or self.Notifications == (Enabled == true) then return end
+            self.Notifications = Enabled == true
+            self:Save(false)
+        end
         local function Restore(Value)
             if type(Value) == "table" then
                 if Value.Mode and not Bind.Action then Bind.Mode = Value.Mode == "Hold" and "Hold" or "Toggle" end
+                if not Bind.Action and type(Value.Notifications) == "boolean" then
+                    Bind.Notifications = Value.Notifications
+                end
                 Value = Value.Key
             end
             Bind:Set(Value)
@@ -9033,6 +9067,9 @@ local Library = { } do
             end
             self.Name, self.Flag = Options.Name or self.Name, NewFlag
             self.ShowInList = Options.ShowInList ~= false
+            if not self.Action and type(Options.Notifications) == "boolean" then
+                self.Notifications = Options.Notifications
+            end
             self.RespectProcessed = Options.RespectProcessed == true
             self.Mode = self.Action and "Press" or (Options.Mode == "Hold" and "Hold" or "Toggle")
             if self.Flag then
@@ -9162,8 +9199,7 @@ local Library = { } do
             local Session = Library.BootSession
             -- Hold is silent on both edges. A Toggle shortcut sounds on each
             -- change, while clicks and direct Set calls keep their enable cue.
-            local PlayCue = BindMode ~= "Hold" and WasEnabled ~= Enabled
-                and (Enabled or BindMode == "Toggle") and not Library.Silent
+            local LiveChange = WasEnabled ~= Enabled and not Library.Silent
                 and Session and Session.UIBootCompleted
                 and not (Library.AutoSave and Library.AutoSave.Restoring)
 
@@ -9175,9 +9211,15 @@ local Library = { } do
             for _, Badge in ipairs(Toggle.StatusIcons) do Badge:Refresh() end
             Library:RefreshKeybinds()
             local Success, Result = Library:SafeCall(Toggle.Callback, Toggle.Value)
-            if PlayCue and Success and Result ~= false and Toggle.Value == Enabled
+            if LiveChange and Success and Result ~= false and Toggle.Value == Enabled
                 and Toggle.SoundRevision == SoundRevision then
-                Library:PlayUISound("Toggle")
+                if BindMode ~= "Hold" and (Enabled or BindMode == "Toggle") then
+                    Library:PlayUISound("Toggle")
+                end
+                if Toggle.Binding and Toggle.Binding.Notifications and not Library.Stopping then
+                    Library:Notification({ Name = LabelText, Description = Enabled and "Enabled" or "Disabled",
+                        Icon = Enabled and "check" or "x", Duration = 2.5 })
+                end
             end
         end
 
@@ -9326,7 +9368,7 @@ local Library = { } do
             return Picker
         end
 
-        Menu.InstallBinding(Toggle, Section, Row.Instance, TakeSlot(20), false, Params.Flag)
+        Menu.InstallBinding(Toggle, Section, Row.Instance, TakeSlot(20), false, Params.Flag, Params.Notifications)
         function Toggle:Keybind(KParams)
             local Bind = self.Binding
             Bind:Configure(KParams or {})
@@ -9895,7 +9937,8 @@ local Library = { } do
         local ContentWidth = Section.Width - (RowData and RowData.LeadingInset or 0)
         local LabelGap = Flat and 10 or 12
         local MinField = math.min(120, math.floor((ContentWidth - 30) / 2))
-        local Measured = math.ceil(MeasureText(Name, Flat and 17 or 14, Section.Width, Flat and Menu.FunctionFace or UiFont).X)
+        local TextSize = Flat and Menu.FieldTextSize or 14
+        local Measured = math.ceil(MeasureText(Name, TextSize, Section.Width, Flat and Menu.FunctionFace or UiFont).X)
         local LabelWidth = math.min(Flat and Measured + 3 or Measured,
             math.max(0, ContentWidth - 30 - LabelGap - MinField))
         local FieldLeft = 15 + LabelWidth + LabelGap
@@ -9903,18 +9946,18 @@ local Library = { } do
         Items.Label = MakeText({
             Parent = Row.Instance,
             Text = Name,
-            TextSize = 14,
+            TextSize = TextSize,
             Anchor = Vector2.new(0, 0.5),
             Pos = UDim2.fromOffset(15, CenterY),
-            Size = UDim2.fromOffset(LabelWidth, 20),
+            Size = UDim2.fromOffset(LabelWidth, Flat and 32 or 20),
             Color = "DimText",
             Truncate = true,
             Z = 5
         })
 
         if Flat then
-            Items.Label.Instance.TextSize = 17
             Items.Label.Instance.FontFace = Menu.FunctionFace
+            Items.Label.Instance.TextYAlignment = Enum.TextYAlignment.Center
             Items.Label.Instance.TextColor3 = Menu.Ink
             Items.Label.Instance.TextStrokeColor3 = Menu.Black
             SetRest(Items.Label.Instance, "TextStrokeTransparency", 0.38)
@@ -10133,15 +10176,20 @@ local Library = { } do
             Items:SetFieldWidth(tonumber(Params.Width) or 124)
         end
         RefreshWidth()
-        Items.Selected = Menu.Text(Items.Box.Instance, "None", 19, Color3.new(1, 1, 1),
-            UDim2.fromOffset(1, 0), UDim2.new(1, -26, 1, 0), 6, Menu.Plain, Enum.TextXAlignment.Left)
-        Items.More = Menu.Text(Items.Box.Instance, "", 16, Menu.NavInk,
-            UDim2.new(1, -52, 0, 0), UDim2.new(0, 27, 1, 0), 6, Menu.Round, Enum.TextXAlignment.Left)
+        -- Use the same line metrics as the caption, including at fractional UI scales.
+        Items.Selected = Menu.Text(Items.Box.Instance, "None", Menu.FieldTextSize, Color3.new(1, 1, 1),
+            UDim2.fromOffset(1, 0), UDim2.new(1, -26, 1, 0), 6, Menu.FunctionFace, Enum.TextXAlignment.Left)
+        Items.More = Menu.Text(Items.Box.Instance, "", Menu.FieldTextSize, Menu.NavInk,
+            UDim2.new(1, -52, 0, 0), UDim2.new(0, 27, 1, 0), 6, Menu.FunctionFace, Enum.TextXAlignment.Left)
         Items.Arrow = MakeFrame({ Parent = Items.Box.Instance, Anchor = Vector2.new(0.5, 0.5),
             Pos = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(14, 14), Z = 6 })
         local Triangle, Parts = Menu.Triangle(Items.Arrow.Instance, 1, 6, 14, Menu.Black)
         Triangle.Instance.Rotation = 90
+        -- The centroid of the downward triangle is above its box center.
+        -- Offset it inside the rotating parent so the open arrow mirrors it.
+        Triangle.Instance.Position = UDim2.new(0.5, 0, 0.5, 2)
         local Selected, More = Items.Selected.Instance, Items.More.Instance
+        Selected.TextYAlignment, More.TextYAlignment = Enum.TextYAlignment.Center, Enum.TextYAlignment.Center
         local function AlignSummary()
             local Span = Selected.AbsoluteSize.X
             local Fill = Span > 0 and math.clamp(Selected.TextBounds.X / Span, 0, 1) or 0
@@ -11696,13 +11744,20 @@ local Library = { } do
             end
             local Target = Custom
             if not Target then
-                local Width = Kind == "binds" and Obj.Size.X.Offset or 234
-                local Left = math.min(28, math.floor(View.X / 2 - 234 - Width - 14))
-                local Top = math.max(-170, math.ceil(64 - View.Y / 2))
-                Target = UDim2.new(0.5, Left + (Kind == "binds" and 234 or 0), 0.5,
-                    Top - (Kind == "status" and Obj.Size.Y.Offset + 14 or 0))
+                -- Use logical pixels from the top right. The watermark grows to
+                -- the left as the game title changes. Never persist these defaults.
+                local Right, Top = 15, 64
+                if Kind == "status" then
+                    Right = math.max(12, Menu.StatusMistRadius + math.ceil(2 / Library:GetScreenScale()))
+                    Top = Right
+                elseif Kind == "binds" then
+                    -- Align with the bottom of the standard 220 x 268 action list.
+                    Right = math.min(413, math.max(15, math.floor(View.X - Obj.Size.X.Offset - 12)))
+                    Top = 334
+                end
+                Target = UDim2.new(1 - Obj.Size.X.Scale, -Obj.Size.X.Offset - Right, 0, Top)
             end
-            if Kind == "status" then
+            if not Custom or Kind == "status" then
                 local X = Target.X.Scale * View.X + Target.X.Offset
                 local Y = Target.Y.Scale * View.Y + Target.Y.Offset
                 local SafeX, SafeY = ClampPosition(X, Y, View)
@@ -11901,12 +11956,31 @@ local Library = { } do
             Row.CollapseAt = os.clock() + 0.2
         end
 
+        -- The window owns the menu shortcut even if no page creates a key editor.
+        -- This is a display source only, never a second input handler.
+        local DefaultMenu = { Name = "Open Menu", ShowInList = true, MenuBinding = true, SourceInstance = Root.Instance }
+        local MenuSource = DefaultMenu
         function Panel:Refresh()
             if not Alive() then return end
             local Active = { }
             local Count = 0
             local EnabledCount = 0
-            for Order, Source in Library.KeybindSources do
+            local FoundMenu = false
+            DefaultMenu.Key = Library.MenuKeybind
+            for Order = 1, #Library.KeybindSources + 1 do
+                local Source = Library.KeybindSources[Order] or DefaultMenu
+                if rawget(Source, "MenuBinding") then
+                    if FoundMenu or not Source.SourceInstance.Parent then continue end
+                    FoundMenu = true
+                    if Source ~= MenuSource then
+                        local Existing = Rows[MenuSource]
+                        if Existing then
+                            Rows[MenuSource], Rows[Source] = nil, Existing
+                            Existing.Slot.Instance.LayoutOrder = Order
+                        end
+                        MenuSource = Source
+                    end
+                end
                 -- Source may inherit Library.Toggle, which is a FUNCTION.
                 -- Read only instance-owned state, never library factory methods.
                 local Owner = rawget(Source, "LinkedToggle")
