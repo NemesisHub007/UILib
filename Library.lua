@@ -765,7 +765,10 @@ local Library = { } do
                 if Cursor and Cursor.Virtual and Cursor.Active then
                     local Input = ...
                     local PointerEvent = VirtualSignal.Name ~= "InputBegan" and VirtualSignal.Name ~= "InputEnded"
-                    if PointerEvent or (Input and (Input.UserInputType == Enum.UserInputType.MouseButton1
+                    -- Hybrid devices can send a real touch activation while the mouse cursor is active.
+                    local TouchActivation = VirtualSignal.Name == "Activated" and Input
+                        and Input.UserInputType == Enum.UserInputType.Touch
+                    if (PointerEvent and not TouchActivation) or (Input and (Input.UserInputType == Enum.UserInputType.MouseButton1
                         or Input.UserInputType == Enum.UserInputType.MouseButton2
                         or Input.UserInputType == Enum.UserInputType.MouseButton3
                         or Input.UserInputType == Enum.UserInputType.MouseMovement)) then return end
@@ -1308,7 +1311,10 @@ local Library = { } do
     function Library.VirtualInput:ReleaseUnder(Root)
         self.HoverX = nil
         for Kind, Target in self.Pressed do
-            if Target == Root or Target:IsDescendantOf(Root) then self.Pressed[Kind] = nil end
+            if Target == Root or Target:IsDescendantOf(Root) then
+                self.Pressed[Kind] = nil
+                if Kind == Enum.UserInputType.MouseButton1 then self.TabPress = nil end
+            end
         end
         for Target in self.Hovered do
             if Target == Root or Target:IsDescendantOf(Root) then
@@ -1453,6 +1459,10 @@ local Library = { } do
         local ScreenPoint = Point + GuiService:GetGuiInset()
         local Target = self:Hit(Point)
         self.Pressed[Kind] = Target
+        if Kind == Enum.UserInputType.MouseButton1 then
+            local Entry = Target and self.Objects[Target]
+            self.TabPress = Entry and Entry.TabStrip and not Entry.TabStrip.ScrollingEnabled and Point or nil
+        end
         if not Target then return end
         if Kind == Enum.UserInputType.MouseButton1 then
             local Focused = UserInputService:GetFocusedTextBox()
@@ -1473,6 +1483,10 @@ local Library = { } do
         local Kind = Input.UserInputType
         local Target = self.Pressed[Kind]
         self.Pressed[Kind] = nil
+        local Down
+        if Kind == Enum.UserInputType.MouseButton1 then
+            Down, self.TabPress = self.TabPress, nil
+        end
         if not Target or not Target.Parent then return end
         local Point = Library:GetGuiPointerLocation()
         local ScreenPoint = Point + GuiService:GetGuiInset()
@@ -1483,7 +1497,15 @@ local Library = { } do
         end
         if Kind == Enum.UserInputType.MouseButton1 then
             self:Fire(Target, "MouseButton1Up", ScreenPoint.X, ScreenPoint.Y)
-            if self:Hit(Point) == Target then
+            local Released = self:Hit(Point)
+            local Activate = Released == Target
+            if not Activate and Down then
+                -- A slight drift across a tab edge still belongs to the pressed cell.
+                -- Re-check the original hit so a hidden cell or a new popup cannot receive a stale click.
+                local Delta = Point - Down
+                Activate = Delta:Dot(Delta) <= 36 and self:Hit(Down) == Target
+            end
+            if Activate then
                 self:Fire(Target, "MouseButton1Click", ScreenPoint.X, ScreenPoint.Y)
                 self:Fire(Target, "Activated", Input, 1)
             end
@@ -5948,6 +5970,7 @@ local Library = { } do
         local Label = Menu.Text(Holder.Instance, Caption, 22, Menu.NavInk, UDim2.fromOffset(6, 0),
             UDim2.new(1, -12, 1, 0), 23, Menu.Round)
         local Hit = MakeButton({ Parent = Holder.Instance, Z = 25 })
+        Library.VirtualInput.Objects[Hit.Instance].TabStrip = Strip.Scroll.Instance
         Hit:Connect("Activated", OnSelect)
         local Cell = { Holder = Holder, Fill = Fill, Label = Label, Rule = Rule, Hit = Hit }
         Cell.Width = math.clamp(math.ceil(MeasureText(Caption, 22, 2000, Menu.Round).X) + 34, 100, 260)
@@ -12881,6 +12904,38 @@ local Library = { } do
             Auto.Blocked and "Cannot read saved settings; original file preserved" or "Loading local settings...")
     end
 
+    -- The active page is still stored in Tab/SubTab/PageTab for older profiles.
+    -- Other tabs retain their own lower-strip selection across launches too.
+    local function TabSelections(Window)
+        local Selections = {}
+        for _, Tab in Window.Tabs do
+            local Sub = Tab.Current
+            if Sub and (#Tab.Subs > 1 or #Sub.Pages > 1) then
+                Selections[Tab.Name] = { SubTab = Sub.Name, PageTab = Sub.CurrentPage.Name }
+            end
+        end
+        return Selections
+    end
+
+    local function RestoreInactiveTabs(Window, Selections)
+        if type(Selections) ~= "table" then return end
+        for _, Tab in Window.Tabs do
+            local Saved = Selections[Tab.Name]
+            if Tab == Window.Current or type(Saved) ~= "table" then continue end
+            for _, Sub in Tab.Subs do
+                if Sub.Name ~= Saved.SubTab then continue end
+                for _, Page in Sub.Pages do
+                    if Page.Name == Saved.PageTab then
+                        -- Leave the inactive view unmounted until Tab:Select shows it.
+                        Tab.Current, Sub.CurrentPage = Sub, Page
+                        break
+                    end
+                end
+                break
+            end
+        end
+    end
+
     function Library:CaptureAutoSave()
         local Auto = self.AutoSave
         local Config = HttpService:JSONDecode(self:GetConfig("autosave"))
@@ -12900,6 +12955,7 @@ local Library = { } do
                 XScale = Position.X.Scale, X = Position.X.Offset,
                 YScale = Position.Y.Scale, Y = Position.Y.Offset,
                 Tab = Window.Current and Window.Current.Name or nil,
+                Selections = TabSelections(Window),
                 SubTab = Window.Current and Window.Current.Current and Window.Current.Current.Name or nil,
                 PageTab = Window.Current and Window.Current.Current and Window.Current.Current.CurrentPage
                     and Window.Current.Current.CurrentPage.Name or nil
@@ -13005,6 +13061,17 @@ local Library = { } do
                 or Saved.Y ~= Pos.Y.Offset or Saved.XScale ~= Pos.X.Scale or Saved.YScale ~= Pos.Y.Scale
                 or Saved.Tab ~= (Tab and Tab.Name) or Saved.SubTab ~= (Sub and Sub.Name)
                 or Saved.PageTab ~= (Page and Page.Name) then return false end
+            -- A quick round trip can change another tab while ending up back on this one.
+            if type(Saved.Selections) == "table" then
+                for _, Other in Window.Tabs do
+                    local Current = Other.Current
+                    if Current and (#Other.Subs > 1 or #Current.Pages > 1) then
+                        local Choice = Saved.Selections[Other.Name]
+                        if type(Choice) ~= "table" or Choice.SubTab ~= Current.Name
+                            or Choice.PageTab ~= Current.CurrentPage.Name then return false end
+                    end
+                end
+            end
         end
         return true
     end
@@ -13089,6 +13156,7 @@ local Library = { } do
                                 break
                             end
                         end
+                        RestoreInactiveTabs(Window, Saved.Selections)
                     end
                     if Window.RefreshPreferenceControls then Window:RefreshPreferenceControls() end
                 end
