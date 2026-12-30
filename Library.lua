@@ -6178,7 +6178,9 @@ local Library = { } do
                     if Button then
                         local H = Button.TextOnly and 30 or 22
                         local Pad = math.floor((Slots[1] - H - Button.CaptionHeight) / 2)
-                        Mount(Button.Items.Frame.Instance, X + 15, Y + Pad, Width - 30, H)
+                        local W = Width - 30
+                        if Button.FitCaption then W = math.min(W, Button.Items.Frame.Instance.Size.X.Offset) end
+                        Mount(Button.Items.Frame.Instance, X + math.round((Width - W) / 2), Y + Pad, W, H)
                         Y += Slots[1]
                     else
                         for N, Row in Match.Rows do
@@ -9073,7 +9075,8 @@ local Library = { } do
         local Compact = rawget(Section, "Compact") == true
         local LabelX, LabelSize = Compact and 39 or 61, Compact and 17 or 24
         local BoxSize = Compact and 22 or 34
-        local Row, RowData = ControlRow(Section, Compact and 36 or 48, Toggle.Name, {
+        local RowHeight = Compact and 36 or 48
+        local Row, RowData = ControlRow(Section, RowHeight, Toggle.Name, {
             Icon = false, Description = Params.Description
         })
         local Items = { Row = Row }
@@ -9155,19 +9158,52 @@ local Library = { } do
         Toggle.StatusIcons = {}
         Toggle.SlotX = -12
         local Accessories = {}
+        local Label = Items.Label.Instance
+        local Window = RowData and RowData.Window
+        local GearX, LastShift
+        local function PlaceSlots(Force)
+            if not Items.BindHit then return end
+            local Gear = Items.BindHit.Instance
+            GearX = GearX or Gear.Position.X.Offset
+            local Shift = 0
+            local Size, Bounds = Label.AbsoluteSize, Label.TextBounds
+            -- TextScaled can wrap at a space even when a character count
+            -- predicts one line. TextBounds.X accounts for the longest line.
+            -- Convert screen pixels to local units using the actual row height.
+            if Size.Y > 0 and Bounds.X > 0 then
+                local Units = RowHeight / Size.Y
+                if Bounds.Y * Units > Limit.Instance.MaxTextSize + 2 then
+                    local Spare = math.max(0, Size.X - Bounds.X) * Units
+                    Shift = math.max(0, math.round(Spare - 4))
+                end
+            end
+            if not Force and Shift == LastShift then return end
+            LastShift = Shift
+            local Reserved = #Toggle.StatusIcons * (BadgeSize + BadgeGap)
+            local Offset = GearX - Shift
+            Gear.Position = UDim2.new(1, Offset, 0.5, 0)
+            for Index, Badge in Toggle.StatusIcons do
+                Badge.Instance.Position = UDim2.new(1, Offset - Index * (BadgeSize + BadgeGap), 0.5, 0)
+            end
+            for Object, X in Accessories do
+                Object.Position = UDim2.new(1, X - Reserved - Shift, 0.5, 0)
+            end
+            Items.Hit.Instance.Size = UDim2.new(1, Toggle.SlotX - Reserved - Shift, 1, 0)
+        end
         local function UpdateCompactWidth()
-            -- Keep hotkeys and swatches at the right, badges next to the name.
             local Reserved = #Toggle.StatusIcons * (BadgeSize + BadgeGap)
             local Available = Section.Width + Toggle.SlotX - LabelX - Reserved
-            -- Keep ordinary names on one line. Only long captions need a second line.
             local Fit = math.floor((Available - 3) / LineWidth)
             Limit.Instance.MaxTextSize = Fit >= 15 and math.min(LabelSize, Fit) or math.min(LabelSize, 20)
-            Items.Label.Instance.Size = UDim2.new(1, Toggle.SlotX - LabelX - Reserved, 1, 0)
-            Items.Hit.Instance.Size = UDim2.new(1, Toggle.SlotX - Reserved, 1, 0)
-            for Object, X in Accessories do
-                Object.Position = UDim2.new(1, X - Reserved, 0.5, 0)
-            end
+            -- Preserve the full text area: shifting the hit target must never
+            -- change the wrap point or trigger a second layout.
+            Label.Size = UDim2.new(1, Toggle.SlotX - LabelX - Reserved, 1, 0)
+            PlaceSlots(true)
         end
+        Library:Connect(Label:GetPropertyChangedSignal("TextBounds"), function()
+            if Window and Window.ZoomMotion and (not Window.IsOpen or Window.Items.Zoom.Instance.Scale < 0.9) then return end
+            PlaceSlots(false)
+        end)
         local function RegisterAccessory(Item)
             Accessories[Item.Instance] = Item.Instance.Position.X.Offset
             UpdateCompactWidth()
@@ -10226,8 +10262,10 @@ local Library = { } do
             for Index, Button in self.Buttons do
                 local TextW = math.ceil(MeasureText(Button.Name, Button.TextOnly and 22 or 13, 2000,
                     Button.TextOnly and Menu.Round or UiFont).X)
-                local Desired = Button.TextOnly and Button.Standalone and Available
-                    or (TextW + (Button.TextOnly and 6 or 36) + Button.StatusWidth + 27)
+                local Desired = TextW + (Button.TextOnly and 6 or 36) + Button.StatusWidth + 27
+                if Button.TextOnly and Button.Standalone then
+                    Desired = Button.FitCaption and (TextW + Button.StatusWidth + 39) or Available
+                end
                 local Width = math.clamp(Button.RequestedWidth or Desired, math.min(54, Available), Available)
                 if Button.CaptionHeight > 0 then Width = Available end
                 if X > 0 and X + Width > Available then
@@ -10287,6 +10325,8 @@ local Library = { } do
         Button.TextOnly = Params.TextOnly == true or Params.IconButton ~= true and (rawget(Group.Section, "Rows") ~= nil
             or rawget(Group.Section, "NextY") ~= nil)
         Button.Standalone = not rawget(Self, "ButtonGroup")
+        Button.FitCaption = Button.TextOnly and Button.Standalone and rawget(Group.Section, "SubTab") ~= nil
+            and not Button.RequestedWidth and not HintText(Params.Description)
         Button.CaptionHeight = DescriptionHeight(Params.Description, Group.Width - 42)
         if Button.CaptionHeight > 0 and rawget(Group.Section, "Rows") then Group.Section.HasDetails = true end
         local Items = { Row = Group.Row }
@@ -10333,7 +10373,7 @@ local Library = { } do
         end
         Items.Hit.Instance.Size = UDim2.new(1, -27, 1, 0)
         local function FitActionLabel()
-            local Inset = Button.TextOnly and Button.Standalone and 27 or 0
+            local Inset = Button.TextOnly and Button.Standalone and not Button.FitCaption and 27 or 0
             if Button.TextOnly then Items.Label.Instance.Position = UDim2.fromOffset(Inset, 0) end
             Items.Label.Instance.Size = UDim2.new(1, -(Button.TextOnly and Inset or 28) - 27 - Button.StatusWidth, 1, 0)
         end
@@ -10503,35 +10543,41 @@ local Library = { } do
             Items = { }
         }
 
-        -- Keep the label, key and gear together even with a one-letter binding.
-        -- The width never changes during capture or when a saved key is restored.
+        -- The menu shortcut shows its key only inside the editor and the HUD.
+        -- Ordinary standalone keybinds retain their inline key preview.
         local LeadingIcon
         if not Keybind.MenuBinding then LeadingIcon = "keyboard" end
         local Row, RowData = ControlRow(Section, 36, Keybind.Name, Params, LeadingIcon)
         local Items = { Row = Row }
         local Width = Section.Width - (RowData and RowData.LeadingInset or 0)
-        local CapW, Gap, GearW = 62, 10, 26
-        local Letters = utf8.len(Keybind.Name) or #Keybind.Name
-        local NameW = math.ceil(Letters * 19 * (Menu.FunctionAdvance or 0.6)) + 4
+        local CapW, Gap, GearW = Keybind.MenuBinding and 0 or 62, 10, Keybind.MenuBinding and 18 or 26
+        local Face = Keybind.MenuBinding and Menu.Round or Menu.FunctionFace
+        local Size = Keybind.MenuBinding and 22 or 19
+        local NameW = math.ceil(MeasureText(Keybind.Name, Size, 2000, Face).X) + 4
         local GroupW = math.min(Width - 12, NameW + Gap + CapW + GearW + 10)
         Items.Group = MakeFrame({ Parent = Row.Instance, Anchor = Vector2.new(0.5, 0.5),
             Pos = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(GroupW, 34), Z = 5 })
         local Group = Items.Group.Instance
-        Items.Label = Menu.Text(Group, Keybind.Name, 19, Menu.Ink, UDim2.fromOffset(5, 0),
-            UDim2.new(1, -CapW - Gap - GearW - 10, 1, 0), 6, Menu.FunctionFace, Enum.TextXAlignment.Right)
-        Items.Keycap = MakeFrame({ Parent = Group, Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -GearW - 5, 0.5, 0), Size = UDim2.fromOffset(CapW, 25),
-            Raw = Menu.Bar, Round = 7, Z = 5 })
-        Items.Keycap.Stroke = Menu.EdgeStroke(Items.Keycap.Instance, "Outline", 1.5)
-        Items.KeyName = Menu.Text(Items.Keycap.Instance, "None", 17, Menu.Ink,
-            UDim2.fromOffset(4, 0), UDim2.new(1, -8, 1, 0), 6, Menu.Round)
-        Items.KeyName.Instance.TextScaled = true
-        Library:Create("UITextSizeConstraint", {
-            Parent = Items.KeyName.Instance, MinTextSize = 10, MaxTextSize = 17
-        })
-        Items.Hit = MakeButton({ Parent = Group, Z = 8 })
+        Items.Label = Menu.Text(Group, Keybind.Name, Size, Menu.Ink, UDim2.fromOffset(5, 0),
+            UDim2.new(1, -CapW - Gap - GearW - 10, 1, 0), 6, Face, Enum.TextXAlignment.Right)
+        Items.Label.Instance.Active = false
+        if not Keybind.MenuBinding then
+            Items.Keycap = MakeFrame({ Parent = Group, Anchor = Vector2.new(1, 0.5),
+                Pos = UDim2.new(1, -GearW - 5, 0.5, 0), Size = UDim2.fromOffset(CapW, 25),
+                Raw = Menu.Bar, Round = 7, Z = 5 })
+            Items.Keycap.Stroke = Menu.EdgeStroke(Items.Keycap.Instance, "Outline", 1.5)
+            Items.KeyName = Menu.Text(Items.Keycap.Instance, "None", 17, Menu.Ink,
+                UDim2.fromOffset(4, 0), UDim2.new(1, -8, 1, 0), 6, Menu.Round)
+            Items.KeyName.Instance.TextScaled = true
+            Library:Create("UITextSizeConstraint", {
+                Parent = Items.KeyName.Instance, MinTextSize = 10, MaxTextSize = 17
+            })
+            Items.Hit = MakeButton({ Parent = Group, Z = 8 })
+        end
         Items.Icon, Items.BindHit = Menu.RowIcon(Group, -5, "settings")
         Items.BindIcon = Items.Icon
+        -- No button over the menu title. The only target in that row is the gear.
+        Items.Hit = Items.Hit or Items.BindHit
 
         Keybind.Items = Items
         if RowData then RowData.SearchLabel = Items.Label.Instance end
@@ -10545,12 +10591,14 @@ local Library = { } do
             UDim2.fromOffset(4, 0), UDim2.new(1, -8, 1, 0), 42, Menu.Plain)
         local KeyHit = MakeButton({ Parent = KeyBox.Instance, Z = 43 })
         local Motion = TweenInfo.new(0.14, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
-        local Hovering = false
-        local function RefreshCap()
-            Items.Keycap:Tween({ BackgroundColor3 = (Hovering or Keybind.IsOpen) and Menu.Selected or Menu.Bar }, Motion)
+        if Items.Keycap then
+            local Hovering = false
+            local function RefreshCap()
+                Items.Keycap:Tween({ BackgroundColor3 = (Hovering or Keybind.IsOpen) and Menu.Selected or Menu.Bar }, Motion)
+            end
+            Items.Hit:OnHover(function() Hovering = true RefreshCap() end, function() Hovering = false RefreshCap() end)
+            Keybind.OnState = RefreshCap
         end
-        Items.Hit:OnHover(function() Hovering = true RefreshCap() end, function() Hovering = false RefreshCap() end)
-        Keybind.OnState = RefreshCap
         KeyHit:OnHover(function()
             KeyBox:Tween({ BackgroundColor3 = Menu.Selected }, Motion)
         end, function()
@@ -10567,7 +10615,7 @@ local Library = { } do
             Keybind.Key = Key
             local Text = KeyName(Key)
             PanelKey.Instance.Text = Text
-            Items.KeyName.Instance.Text = Menu.ShortKeys[Text] or Text
+            if Items.KeyName then Items.KeyName.Instance.Text = Menu.ShortKeys[Text] or Text end
             Keybind.Picking = false
 
             if Keybind.Flag then
@@ -10591,7 +10639,7 @@ local Library = { } do
             Frame = Panel,
             Level = 40,
             GetAnchor = function()
-                return Items.Hit.Instance
+                return Group
             end,
             Place = function(Off)
                 local Anchor = Items.Icon.Instance
@@ -10613,7 +10661,7 @@ local Library = { } do
         local function ToggleEditor()
             Keybind:SetOpen(not Keybind.IsOpen)
         end
-        Items.Hit:Connect("Activated", ToggleEditor)
+        if not Keybind.MenuBinding then Items.Hit:Connect("Activated", ToggleEditor) end
         Items.BindHit:Connect("Activated", ToggleEditor)
         KeyHit:Connect("Activated", function()
             CaptureKey(Keybind, PanelKey.Instance, function(Key)
