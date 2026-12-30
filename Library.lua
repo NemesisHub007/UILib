@@ -565,10 +565,22 @@ local Library = { } do
 
     Library.VirtualInput = {
         Objects = setmetatable({}, { __mode = "k" }),
+        Targets = setmetatable({}, { __mode = "k" }),
         Signals = setmetatable({}, { __mode = "k" }),
         Blocked = setmetatable({}, { __mode = "k" }),
         Pressed = {}, Hovered = setmetatable({}, { __mode = "k" })
     }
+
+    -- Index only controls that can own a press. Entire closed popups and
+    -- hidden pages can then be skipped with one visibility check per root.
+    function Library.VirtualInput:Register(Object, Entry)
+        local Group = self.Targets[Entry.Scope]
+        if not Group then
+            Group = setmetatable({}, { __mode = "k" })
+            self.Targets[Entry.Scope] = Group
+        end
+        Group[Object] = Entry
+    end
 
     Library.PixelTexts = setmetatable({}, { __mode = "k" })
     Library.Create = function(Self, Class, Properties)
@@ -621,8 +633,13 @@ local Library = { } do
         end
 
         if Inst:IsA("GuiObject") then
-            local Entry = { Events = {} }
-            Library.VirtualInput.Objects[Inst] = Entry
+            local Input = Library.VirtualInput
+            local ParentEntry = TargetParent and Input.Objects[TargetParent]
+            local Entry = { Events = {}, Scope = ParentEntry and ParentEntry.Scope or Inst }
+            Input.Objects[Inst] = Entry
+            if Inst:IsA("GuiButton") or Inst:IsA("TextBox") or Inst:IsA("ScrollingFrame") then
+                Input:Register(Inst, Entry)
+            end
             local Names = { "InputBegan", "InputEnded", "MouseEnter", "MouseLeave" }
             if Inst:IsA("GuiButton") then
                 for _, Name in { "Activated", "MouseButton1Down", "MouseButton1Up", "MouseButton1Click" } do
@@ -787,6 +804,9 @@ local Library = { } do
         end
 
         if VirtualSignal then
+            if VirtualSignal.Name == "InputBegan" then
+                Library.VirtualInput:Register(VirtualSignal.Object, VirtualSignal.Entry)
+            end
             local Events = VirtualSignal.Entry.Events
             Events[VirtualSignal.Name] = Events[VirtualSignal.Name] or {}
             table.insert(Events[VirtualSignal.Name], { Callback = VirtualCallback, Connection = Connection })
@@ -1079,6 +1099,9 @@ local Library = { } do
         for _, Child in Children do Library.FadeOwners[Child] = Owner end
 
         ForEachFadeable(Children, function(Child, Property)
+            -- A transparent hit surface, spacer or label background stays transparent.
+            local Base = Library.Baselines[Child]
+            if Base and Base[Property] == 1 and Child[Property] == 1 then return end
             Library:Fade(Property, Visibility, Child, Info)
         end)
 
@@ -1282,9 +1305,8 @@ local Library = { } do
         return false
     end
 
-    function Library.VirtualInput:Block(Root, Disabled)
-        if not Disabled then self.Blocked[Root] = nil return end
-        if self.Blocked[Root] then return end
+    function Library.VirtualInput:ReleaseUnder(Root)
+        self.HoverX = nil
         for Kind, Target in self.Pressed do
             if Target == Root or Target:IsDescendantOf(Root) then self.Pressed[Kind] = nil end
         end
@@ -1294,6 +1316,13 @@ local Library = { } do
                 self:Fire(Target, "MouseLeave")
             end
         end
+    end
+
+    function Library.VirtualInput:Block(Root, Disabled)
+        self.HoverX = nil
+        if not Disabled then self.Blocked[Root] = nil return end
+        if self.Blocked[Root] then return end
+        self:ReleaseUnder(Root)
         self.Blocked[Root] = true
     end
 
@@ -1318,24 +1347,28 @@ local Library = { } do
 
     function Library.VirtualInput:Hit(Point)
         local Best, Order, Z, Depth
-        for Object, Entry in self.Objects do
-            local Interactive = Object:IsA("GuiButton") or Object:IsA("TextBox")
-                or Object:IsA("ScrollingFrame") or Entry.Events.InputBegan
-            if Entry.Ignore or not Interactive or (Library.InputShield and Object == Library.InputShield.Instance) then continue end
-            local A, B, C = self:Layer(Object, Point)
-            local Prefer = A and (not Best or A > Order)
-            if A and Best and A == Order then
-                -- A scrolling ancestor owns scrolling, not clicks on its
-                -- interactive descendants. Never let it swallow an option.
-                if Best:IsA("ScrollingFrame") and Object:IsDescendantOf(Best) then
-                    Prefer = true
-                elseif Object:IsA("ScrollingFrame") and Best:IsDescendantOf(Object) then
-                    Prefer = false
-                else
-                    Prefer = B > Z or (B == Z and C > Depth)
+        local Unused = Library.UnusedHolder.Instance
+        local Shield = Library.InputShield and Library.InputShield.Instance
+        for Root, Group in self.Targets do
+            if not (self.Searching and self.Objects[Root].Page) and
+                (not Root.Visible or Root.Parent == Unused or self.Blocked[Root]) then continue end
+            for Object, Entry in Group do
+                if Entry.Ignore or Object == Shield then continue end
+                local A, B, C = self:Layer(Object, Point)
+                local Prefer = A and (not Best or A > Order)
+                if A and Best and A == Order then
+                    -- A scrolling ancestor owns scrolling, not clicks on its
+                    -- interactive descendants. Never let it swallow an option.
+                    if Best:IsA("ScrollingFrame") and Object:IsDescendantOf(Best) then
+                        Prefer = true
+                    elseif Object:IsA("ScrollingFrame") and Best:IsDescendantOf(Object) then
+                        Prefer = false
+                    else
+                        Prefer = B > Z or (B == Z and C > Depth)
+                    end
                 end
+                if Prefer then Best, Order, Z, Depth = Object, A, B, C end
             end
-            if Prefer then Best, Order, Z, Depth = Object, A, B, C end
         end
         local Launcher = Library.Launcher
         if Launcher and Launcher:Contains(Point) then
@@ -1350,7 +1383,10 @@ local Library = { } do
             -- A checkbox's label has a full-row invisible button. Leave the exposed
             -- red mark reachable through it, with the square and the gear still in front.
             local Label = Best and self.Objects[Best] and self.Objects[Best].ToggleLabel
-            if Label and self:Layer(Label, Point) and not Launcher:CoveredByBackground(Point) then
+            local Center = Launcher.Instance.AbsolutePosition + Launcher.Instance.AbsoluteSize / 2
+            local Delta = Point - Center
+            if Label and Delta:Dot(Delta) <= 16 * 16 and self:Layer(Label, Point)
+                and not Launcher:CoveredByBackground(Point) then
                 return Launcher.Instance
             end
             if Best and Best:IsDescendantOf(Library.Holder.Instance) and
@@ -1377,9 +1413,13 @@ local Library = { } do
         local Dragging = next(Library.ActiveMenuDrags) ~= nil
         if Dragging and next(self.Hovered) == nil then return end
         local Point = Library:GetGuiPointerLocation()
-        local ScreenPoint = Point + GuiService:GetGuiInset()
+        local Now = os.clock()
+        if not Dragging and self.HoverX == Point.X and self.HoverY == Point.Y and Now < self.HoverUntil then return end
+        self.HoverX, self.HoverY, self.HoverUntil = Point.X, Point.Y, Now + 0.12
         local Target = not Dragging and self:Hit(Point) or nil
-        local Next = {}
+        local ScreenPoint = Point + GuiService:GetGuiInset()
+        local Next = self.HoverPool or {}
+        table.clear(Next)
         -- Only the hit target and its ancestors can receive hover events.
         local Current = Target
         while Current do
@@ -1391,7 +1431,7 @@ local Library = { } do
             Current = Current.Parent
         end
         local Previous = self.Hovered
-        self.Hovered = Next
+        self.Hovered, self.HoverPool = Next, Previous
         for Object in Previous do
             if not Next[Object] then self:Fire(Object, "MouseLeave", ScreenPoint.X, ScreenPoint.Y) end
         end
@@ -1447,6 +1487,7 @@ local Library = { } do
 
     function Library.VirtualInput:Scroll(Input)
         if Input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
+        self.HoverX = nil
         local Target = self:Hit(Library:GetGuiPointerLocation())
         -- Columns don't scroll independently. Bubble the wheel to the page.
         while Target and not (Target:IsA("ScrollingFrame") and Target.ScrollingEnabled) do
@@ -1561,7 +1602,9 @@ local Library = { } do
         local PerFrame = Instant == "Render"
         local Moved = false
         local function StopDrag()
-            local Changed = Dragging and Moved
+            if not Dragging then return end
+            local Changed = Moved
+            Library.VirtualInput.HoverX = nil
             Dragging, Moved = false, false
             ActiveInput = nil
             Library.ActiveMenuDrags[Gui] = nil
@@ -1569,35 +1612,7 @@ local Library = { } do
             if Changed and OnDrop and Gui.Parent then OnDrop(Gui.Position) end
         end
         local DragScale, MinX, MinY, MaxX, MaxY
-        local Controls = { }
-        local ClaimedInput
-        local WatchedControls = setmetatable({ }, { __mode = "k" })
-
-        if PerFrame then
-            local function Track(Object)
-                local Interactive = Object:IsA("GuiButton") or Object:IsA("TextBox")
-                if Interactive or Object:IsA("ScrollingFrame") then
-                    Controls[Object] = true
-                end
-                if Interactive and not WatchedControls[Object] then
-                    WatchedControls[Object] = true
-                    -- The control's native event owns this press regardless of UIS event order.
-                    Library.Connect({ Instance = Object }, "InputBegan", function(Input)
-                        if Input.UserInputType ~= Enum.UserInputType.MouseButton1
-                            and Input.UserInputType ~= Enum.UserInputType.Touch then return end
-                        ClaimedInput = Input
-                        if ActiveInput == Input then
-                            StopDrag()
-                        end
-                    end)
-                end
-            end
-            -- Build once, then maintain incrementally instead of scanning the menu on each press.
-            for _, Object in Gui:GetDescendants() do Track(Object) end
-            Library:Connect(Gui.DescendantAdded, Track)
-            Library:Connect(Gui.DescendantRemoving, function(Object) Controls[Object] = nil end)
-        end
-
+        local LastX, LastY
         local function Contains(Object, Point)
             local Pos, Size = Object.AbsolutePosition, Object.AbsoluteSize
             return Point.X >= Pos.X and Point.Y >= Pos.Y
@@ -1619,6 +1634,8 @@ local Library = { } do
 
         local function Set(Position)
             if CanDrag and not CanDrag(ActiveInput) then StopDrag() return end
+            if Position.X == LastX and Position.Y == LastY then return end
+            LastX, LastY = Position.X, Position.Y
             local Scale = DragScale
             local PixelDelta = Position - DragStart
             if not Moved then
@@ -1632,14 +1649,12 @@ local Library = { } do
             NewX = math.clamp(NewX, MinX, MaxX)
             NewY = math.clamp(NewY, MinY, MaxY)
 
+            if PerFrame then
+                NewX = math.floor(NewX * Scale + 0.5) / Scale
+                NewY = math.floor(NewY * Scale + 0.5) / Scale
+            end
             local Position = UDim2.fromOffset(NewX, NewY)
             if Instant then
-                if PerFrame then
-                    Position = UDim2.fromOffset(
-                        math.floor(NewX * Scale + 0.5) / Scale,
-                        math.floor(NewY * Scale + 0.5) / Scale
-                    )
-                end
                 if Gui.Position ~= Position then Gui.Position = Position end
             else
                 local Info = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
@@ -1653,7 +1668,7 @@ local Library = { } do
 
             if not IsClick and not IsTouch then return end
             if CanDrag and not CanDrag(Input) then return end
-            if ClaimedInput == Input or Library.Binding then return end
+            if Library.Binding then return end
             -- UIS and GUI surfaces can deliver the same press; hit-test it only once.
             if LastBeginInput == Input then return end
             LastBeginInput = Input
@@ -1682,16 +1697,20 @@ local Library = { } do
                         if Header and Header.Active and IsVisibleAt(Header, Point) then return end
                     end
                 end
-                -- Buttons, text inputs and scrollbars retain their own gestures.
-                for Child in Controls do
-                    if Child:IsA("GuiButton") or Child:IsA("TextBox") then
-                        if IsVisibleAt(Child, Point) then return end
-                    elseif Child:IsA("ScrollingFrame") and Child.ScrollBarThickness > 0
-                        and IsVisibleAt(Child, Point) then
-                        local Right = Child.AbsolutePosition.X + Child.AbsoluteSize.X
-                        local Bottom = Child.AbsolutePosition.Y + Child.AbsoluteSize.Y
-                        if Point.X >= Right - Child.ScrollBarThickness
-                            or Point.Y >= Bottom - Child.ScrollBarThickness then return end
+                if Gui == Handle then
+                    -- Resolve the same topmost control as pointer input. No extra
+                    -- listeners or subtree rescans as search moves rows around.
+                    local Target = Library.VirtualInput:Hit(Point)
+                    if Target and (Target:IsA("GuiButton") or Target:IsA("TextBox")) then return end
+                    while Target and Target ~= Gui do
+                        if Target:IsA("ScrollingFrame") and Target.ScrollingEnabled then
+                            if IsTouch then return end
+                            local Pos, Size = Target.AbsolutePosition, Target.AbsoluteSize
+                            local Thickness = Target.ScrollBarThickness
+                            if Thickness > 0 and (Point.X >= Pos.X + Size.X - Thickness
+                                or Point.Y >= Pos.Y + Size.Y - Thickness) then return end
+                        end
+                        Target = Target.Parent
                     end
                 end
             end
@@ -1702,6 +1721,7 @@ local Library = { } do
             ActiveInput = Input
             local Mouse = IsClick and Library:GetGuiPointerLocation() or Library:GetPointerPosition(Input)
             DragStart = Vector2.new(Mouse.X, Mouse.Y)
+            LastX, LastY = Mouse.X, Mouse.Y
 
             local Scale = Library:GetScreenScale()
             local ParentSize = Gui.Parent.AbsoluteSize / Scale
@@ -1722,7 +1742,6 @@ local Library = { } do
         -- One lifetime connection replaces allocations and tracked connections on every drag.
         Library:Connect(UserInputService.InputEnded, function(Input)
             if LastBeginInput == Input then LastBeginInput = nil end
-            if ClaimedInput == Input then ClaimedInput = nil end
             if not ActiveInput then return end
             local MouseReleased = Input.UserInputType == Enum.UserInputType.MouseButton1
                 and ActiveInput.UserInputType == Enum.UserInputType.MouseButton1
@@ -2072,6 +2091,8 @@ local Library = { } do
             return Inside, Distance >= 0.65 * 0.65
         end
         for _, Child in self.Visual:GetChildren() do Child:Destroy() end
+        if self.Raster then self.Raster:Destroy() self.Raster = nil end
+        local Pixels = buffer.create(Width * Height * 4)
         local FillColor = Color3.fromRGB(12, 13, 16)
         local OutlineColor = Color3.fromRGB(204, 208, 216)
         -- Coverage affects the contour only; pointer movement remains unsmoothed.
@@ -2088,15 +2109,60 @@ local Library = { } do
                     end
                 end
                 if Covered > 0 then
-                    local Pixel = Instance.new("Frame")
-                    Pixel.Name = GenerateSafeName()
-                    Pixel.BorderSizePixel = 0
-                    Pixel.BackgroundColor3 = OutlineColor:Lerp(FillColor, Filled / Covered)
-                    Pixel.BackgroundTransparency = 1 - Covered / 16
-                    Pixel.Position = UDim2.fromOffset(X, Y)
-                    Pixel.Size = UDim2.fromOffset(1, 1)
-                    Pixel.Active = false
-                    Pixel.Parent = self.Visual
+                    local Offset = (Y * Width + X) * 4
+                    local Color = OutlineColor:Lerp(FillColor, Filled / Covered)
+                    buffer.writeu8(Pixels, Offset, math.round(Color.R * 255))
+                    buffer.writeu8(Pixels, Offset + 1, math.round(Color.G * 255))
+                    buffer.writeu8(Pixels, Offset + 2, math.round(Color.B * 255))
+                    buffer.writeu8(Pixels, Offset + 3, math.round(Covered * 255 / 16))
+                end
+            end
+        end
+
+        -- The arrow is static at a given screen scale. Moving it should only
+        -- translate one small texture, even on high refresh rate displays.
+        local Size, Raster, Label = Vector2.new(Width, Height), nil, nil
+        local Ready = not self.NoRaster and pcall(function()
+            Raster = game:GetService("AssetService"):CreateEditableImage({ Size = Size })
+            if not Raster then error("cursor.image_unavailable") end
+            Raster:WritePixelsBuffer(Vector2.zero, Size, Pixels)
+            Label = Instance.new("ImageLabel")
+            Label.Name = GenerateSafeName()
+            Label.BackgroundTransparency = 1
+            Label.Size = UDim2.fromScale(1, 1)
+            Label.Active = false
+            Label.ImageContent = Content.fromObject(Raster)
+            Label.Parent = self.Visual
+        end)
+        if Ready then
+            self.Raster = Raster
+        else
+            if Label then Label:Destroy() end
+            if Raster then Raster:Destroy() end
+            self.NoRaster = true
+            -- Editable images are optional. Combine adjacent identical pixels.
+            for Y = 0, Height - 1 do
+                local X = 0
+                while X < Width do
+                    local Offset = (Y * Width + X) * 4
+                    local Packed = buffer.readu32(Pixels, Offset)
+                    local Right = X + 1
+                    while Right < Width and buffer.readu32(Pixels, (Y * Width + Right) * 4) == Packed do
+                        Right += 1
+                    end
+                    if Packed ~= 0 then
+                        local Span = Instance.new("Frame")
+                        Span.Name = GenerateSafeName()
+                        Span.BorderSizePixel = 0
+                        Span.BackgroundColor3 = Color3.fromRGB(buffer.readu8(Pixels, Offset),
+                            buffer.readu8(Pixels, Offset + 1), buffer.readu8(Pixels, Offset + 2))
+                        Span.BackgroundTransparency = 1 - buffer.readu8(Pixels, Offset + 3) / 255
+                        Span.Position = UDim2.fromOffset(X, Y)
+                        Span.Size = UDim2.fromOffset(Right - X, 1)
+                        Span.Active = false
+                        Span.Parent = self.Visual
+                    end
+                    X = Right
                 end
             end
         end
@@ -2258,8 +2324,9 @@ local Library = { } do
     end
 
     function Library.CursorSupport:Release(RestoreNative)
-        if self.Gui then self.Gui.Enabled = false end
         if not self.Active and not self.SavedMouse then return end
+        if self.Gui then self.Gui.Enabled = false end
+        Library.VirtualInput.HoverX = nil
         self.Active = false
         self.Virtual = false
         self.ResumeVirtual = nil
@@ -2280,9 +2347,10 @@ local Library = { } do
         if not self.Ready or not self.Active or not self.Pointer or not self.Pointer.Parent
             or not self.Pointer.Visible then return end
         local Point = self.LatestPointer or UserInputService:GetMouseLocation()
-        local Position = UDim2.fromOffset(Point.X, Point.Y)
-        -- Direct assignment: no tween, interpolation or trailing position buffer.
-        if self.Pointer.Position ~= Position then self.Pointer.Position = Position end
+        local Position = self.Pointer.Position
+        if Position.X.Offset ~= Point.X or Position.Y.Offset ~= Point.Y then
+            self.Pointer.Position = UDim2.fromOffset(Point.X, Point.Y)
+        end
     end
 
     function Library.CursorSupport:Update()
@@ -2304,14 +2372,19 @@ local Library = { } do
             if not self.Virtual then self.LatestPointer = UserInputService:GetMouseLocation() end
             self.Active = true
         end
-        if not self:Ensure() then
+        if (not self.Gui or not self.Gui.Parent or not self.Pointer or not self.Pointer.Parent
+            or not self.NextHealthCheck or os.clock() >= self.NextHealthCheck) and not self:Ensure() then
             -- Leave a native fallback if the provider itself is temporarily unavailable.
             self.Virtual = false
             UserInputService.MouseBehavior = Enum.MouseBehavior.Default
             UserInputService.MouseIconEnabled = true
             return
         end
-        self:Draw()
+        if not self.NextHealthCheck or os.clock() >= self.NextHealthCheck then
+            self.NextHealthCheck = os.clock() + 0.5
+        end
+        local Scale = Library:GetScreenScale()
+        if Scale ~= self.DrawScale then self.DrawScale = Scale self:Draw() end
         local Mouse = UserInputService.MouseEnabled
         local CameraGesture = Mouse and not (Guard and Guard.Active)
             and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
@@ -2411,8 +2484,11 @@ local Library = { } do
     end
     Library:OnUnload(function()
         Library.CursorSupport:Release()
-        Library.CursorSupport.Ready = false
-        for _, Name in { "Objects", "Signals", "Pressed", "Hovered", "Blocked" } do
+        local Cursor = Library.CursorSupport
+        if Cursor.Raster then Cursor.Raster:Destroy() Cursor.Raster = nil end
+        Cursor.Ready = false
+        Library.VirtualInput.HoverPool = nil
+        for _, Name in { "Objects", "Targets", "Signals", "Pressed", "Hovered", "Blocked" } do
             table.clear(Library.VirtualInput[Name])
         end
     end, "ui")
@@ -2514,9 +2590,9 @@ local Library = { } do
         end
         -- Input actions cannot block cameras that read raw mouse delta.
         -- Stop the default controller and hold the view after game render updates.
-        Camera.CameraType = Enum.CameraType.Scriptable
-        Camera.CFrame = Saved.CFrame
-        Camera.Focus = Saved.Focus
+        if Camera.CameraType ~= Enum.CameraType.Scriptable then Camera.CameraType = Enum.CameraType.Scriptable end
+        if Camera.CFrame ~= Saved.CFrame then Camera.CFrame = Saved.CFrame end
+        if Camera.Focus ~= Saved.Focus then Camera.Focus = Saved.Focus end
     end
 
     function Library:QueueNativeMouseRestore(Saved, Generation)
@@ -2843,6 +2919,7 @@ local Library = { } do
             Text = Params.Text or "",
             TextSize = Params.TextSize or 15,
             ClearTextOnFocus = false,
+            TextTruncate = Params.Truncate and Enum.TextTruncate.AtEnd or Enum.TextTruncate.None,
             CursorPosition = -1,
             BackgroundTransparency = 1,
             Position = Params.Pos or UDim2.fromOffset(0, 0),
@@ -2863,8 +2940,14 @@ local Library = { } do
         Menu.Watch("Edge", FocusLine.Instance, "BackgroundColor3")
         Input.FocusLine = FocusLine
         FocusLine.Instance.Visible = false
-        Input:Connect("Focused", function() FocusLine.Instance.Visible = true end)
-        Input:Connect("FocusLost", function() FocusLine.Instance.Visible = false end)
+        Input:Connect("Focused", function()
+            if Params.Truncate then Input.Instance.TextTruncate = Enum.TextTruncate.None end
+            FocusLine.Instance.Visible = true
+        end)
+        Input:Connect("FocusLost", function()
+            if Params.Truncate then Input.Instance.TextTruncate = Enum.TextTruncate.AtEnd end
+            FocusLine.Instance.Visible = false
+        end)
         if IsMobile then
             local Focus = MakeButton({
                 Parent = Params.Parent,
@@ -3202,6 +3285,17 @@ local Library = { } do
         return UDim2.fromOffset(Current.X.Offset - 8, Current.Y.Offset)
     end
 
+    -- One outside-press listener, regardless of the number of hidden pickers.
+    Library:Connect(UserInputService.InputBegan, function(Input)
+        local Kind = Input.UserInputType
+        if not next(Library.OpenFrames) or (Kind ~= Enum.UserInputType.MouseButton1
+            and Kind ~= Enum.UserInputType.Touch) then return end
+        local Point = Library:GetPointerPosition(Input)
+        for _, Popup in Library.OpenFrames do
+            if Popup.OutsidePress then Popup.OutsidePress(Point) end
+        end
+    end)
+
     local function AttachPopup(Config)
         local Popup = Config.Popup
         local Frame = Config.Frame
@@ -3292,18 +3386,11 @@ local Library = { } do
             end
         end
 
-        Library:Connect(UserInputService.InputBegan, function(Input)
-            local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if not IsClick and not IsTouch then return end
-            if not Popup.IsOpen then return end
-            if Config.HoldOpen and Config.HoldOpen() then return end
-            local Position = Library:GetPointerPosition(Input)
+        function Popup.OutsidePress(Position)
+            if not Popup.IsOpen or (Config.HoldOpen and Config.HoldOpen()) then return end
             if PointInside(Position, Frame.Instance) or PointInside(Position, GetAnchor()) then return end
-
             Popup:SetOpen(false)
-        end)
+        end
 
         return Popup
     end
@@ -3798,42 +3885,16 @@ local Library = { } do
             Refresh()
         end
 
-        local function Grabber(Object, Mode)
-            local Watcher
-
-            Library.Connect({ Instance = Object }, "InputBegan", function(Input)
-                local IsClick = Input.UserInputType == Enum.UserInputType.MouseButton1
-                local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-                if not IsClick and not IsTouch then return end
-
-                Grabbing = Mode
-                Slide(Input)
-
-                if Watcher then return end
-
-                Watcher = Library:Connect(Input.Changed, function()
-                    if Input.UserInputState == Enum.UserInputState.End then
-                        if Grabbing == Mode then Grabbing = nil end
-                        Watcher:Disconnect()
-                        Watcher = nil
-                    end
-                end)
-            end)
+        local function Grabber(Item, Mode)
+            AttachDrag(Item, {
+                OnGrab = function(Input) Grabbing = Mode Slide(Input) end,
+                OnMove = Slide,
+                OnRelease = function() if Grabbing == Mode then Grabbing = nil end end
+            })
         end
-
-        Grabber(Items.Field.Instance, "Field")
-        Grabber(Items.HueBar.Instance, "Hue")
-        Grabber(Items.AlphaBar.Instance, "Alpha")
-
-        Library:Connect(UserInputService.InputChanged, function(Input)
-            local IsMove = Input.UserInputType == Enum.UserInputType.MouseMovement
-            local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
-
-            if (IsMove or IsTouch) and Grabbing then
-                Slide(Input)
-            end
-        end)
+        Grabber(Items.Field, "Field")
+        Grabber(Items.HueBar, "Hue")
+        Grabber(Items.AlphaBar, "Alpha")
 
         Items.HexInput:Connect("FocusLost", function()
             local Text = string.gsub(Items.HexInput.Instance.Text, "#", "")
@@ -5544,6 +5605,7 @@ local Library = { } do
             end
         end
         function Arrow:Enable(Enabled)
+            if self.Enabled == Enabled then return end
             self.Enabled = Enabled
             Hit.Instance.Selectable = Enabled
             Refresh()
@@ -5603,9 +5665,16 @@ local Library = { } do
         function Cell:Select(Active, Instant)
             self.Selected = Active
             local Alpha = self.Hovering and not Active and 0.68 or 1
+            if self.HoverAlpha == Alpha then return end
+            self.HoverAlpha = Alpha
+            if self.HoverTween then self.HoverTween:Cancel() self.HoverTween = nil end
             Library:StampResting(Fill.Instance, "BackgroundTransparency", Alpha)
-            Fill:Tween({ BackgroundTransparency = Alpha }, TweenInfo.new(Instant and 0 or 0.16,
-                Enum.EasingStyle.Quart, Enum.EasingDirection.Out))
+            if Instant or Fill.Instance.BackgroundTransparency == Alpha then
+                Fill.Instance.BackgroundTransparency = Alpha
+            else
+                self.HoverTween = Fill:Tween({ BackgroundTransparency = Alpha },
+                    TweenInfo.new(0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.Out))
+            end
         end
         function Cell:Status(Preset)
             if Preset and not self.Icon then
@@ -5736,137 +5805,121 @@ local Library = { } do
         end
     end
 
-    function Menu.ResultList(Items, Pick)
-        local Line, Limit, Level = 42, 6, 90
-        local Field = Items.Search.Instance
-        local Width = Field.Size.X.Offset
-        local List = { Matches = {}, Cells = {}, Index = 1, Open = false }
-        local Panel = MakeFrame({ Parent = Field.Parent, Raw = Menu.Bar, Round = 9, Clip = true,
-            Pos = Field.Position + UDim2.fromOffset(0, Field.Size.Y.Offset + 4),
-            Size = UDim2.fromOffset(Width, 0), Z = Level })
-        Panel.Stroke = Menu.EdgeStroke(Panel.Instance, "Outline", 2)
-        Panel.Instance.Visible, Panel.Instance.Active = false, true
+    -- The search view lives in the same content rectangle as a tab. Move the
+    -- real controls, keeping their callbacks, values and bindings in one place.
+    function Menu.SearchGrid(Window, Items)
+        local Gap = Library.WindowLayout.ColumnGap
+        local Width = math.floor((Window.ContentW - 2 * Gap) / 3)
+        local List = { Matches = {}, Mounted = {}, Index = 1, Open = false }
         local Scroll = Library:Create("ScrollingFrame", {
-            Parent = Panel.Instance, Position = UDim2.fromOffset(4, 4), Size = UDim2.new(1, -8, 1, -8),
-            BackgroundTransparency = 1, BorderSizePixel = 0, Active = true, ClipsDescendants = true,
-            ScrollingDirection = Enum.ScrollingDirection.Y, ElasticBehavior = Enum.ElasticBehavior.Never,
-            VerticalScrollBarPosition = Enum.VerticalScrollBarPosition.Right,
-            ScrollBarImageColor3 = Menu.Edge, ScrollBarImageTransparency = 0.14,
-            ScrollBarThickness = 4, CanvasSize = UDim2.fromOffset(0, 0), ZIndex = Level + 1
+            Parent = Items.Content.Instance, Size = UDim2.fromOffset(Window.ContentW, Window.ContentH),
+            Visible = false, Active = true, BackgroundTransparency = 1, BorderSizePixel = 0,
+            ClipsDescendants = true, ScrollingDirection = Enum.ScrollingDirection.Y,
+            ElasticBehavior = Enum.ElasticBehavior.Never, ScrollBarImageColor3 = Menu.Edge,
+            ScrollBarImageTransparency = 0.68, ScrollBarThickness = 0,
+            CanvasSize = UDim2.fromOffset(0, 0), ZIndex = 3
         })
-        Menu.Watch("Edge", Scroll.Instance, "ScrollBarImageColor3")
-        local Empty = Menu.Text(Panel.Instance, "No matches", 16, Menu.Paper, UDim2.fromOffset(0, 0),
-            UDim2.fromScale(1, 1), Level + 2, Menu.Plain)
-        List.Panel, List.Scroll, List.Empty = Panel, Scroll, Empty
-        local Ease = TweenInfo.new(0.13, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-        local function Resize(Height)
-            if List.Motion then List.Motion:Cancel() end
-            local Motion = Panel:Tween({ Size = UDim2.fromOffset(Width, Height) }, Ease)
-            List.Motion = Motion
-            if Height == 0 and Motion then
-                Motion.Completed:Once(function()
-                    if List.Motion ~= Motion or List.Open then return end
-                    Panel.Instance.Visible = false
-                    Library.TouchShields[Panel.Instance] = nil
-                    for _, Cell in List.Cells do Cell.Hit.Instance.Visible = false Cell.Entry = nil end
-                end)
+        local View = Scroll.Instance
+        Menu.Watch("Edge", View, "ScrollBarImageColor3")
+        local Empty = Menu.Text(View, "No matches", 20, Menu.Ink, UDim2.fromOffset(0, 14),
+            UDim2.new(1, 0, 0, 32), 5, Menu.Round)
+        local Mark = MakeFrame({ Parent = View, Raw = Menu.NavInk, Round = 1, Z = 6 })
+        List.Scroll, List.Empty, List.Mark = Scroll, Empty, Mark
+        local function Restore(Object, Prior)
+            if Object.Parent ~= View then return end
+            Library.VirtualInput:ReleaseUnder(Object)
+            if Prior.Parent.Parent then
+                Object.Parent = Prior.Parent
+                Object.Position, Object.Size = Prior.Position, Prior.Size
             end
         end
-        local function RowPixels()
-            local Canvas = Scroll.Instance.AbsoluteCanvasSize
-            if Canvas and Canvas.Y > 0 and #List.Matches > Limit then return Canvas.Y / #List.Matches end
-            return Line
-        end
-        local function CellAt(Slot)
-            if List.Cells[Slot] then return List.Cells[Slot] end
-            local Hit = MakeButton({ Parent = Scroll.Instance, Size = UDim2.new(1, -6, 0, Line - 2), Z = Level + 2 })
-            Hit.Instance.BackgroundColor3 = Menu.Selected
-            Corner(Hit.Instance, 6)
-            Menu.Watch("Selected", Hit.Instance, "BackgroundColor3")
-            local Label = Menu.Text(Hit.Instance, "", 17, Menu.Ink, UDim2.fromOffset(12, 1),
-                UDim2.new(1, -24, 0, 21), Level + 3, Menu.FunctionFace, Enum.TextXAlignment.Left)
-            local Trail = Menu.Text(Hit.Instance, "", 14, Menu.NavInk, UDim2.fromOffset(12, 21),
-                UDim2.new(1, -24, 0, 17), Level + 3, Menu.Plain, Enum.TextXAlignment.Left)
-            local LineMark = MakeFrame({ Parent = Hit.Instance, Raw = Menu.NavInk, Round = 1,
-                Pos = UDim2.fromOffset(3, 7), Size = UDim2.fromOffset(2, 26), Z = Level + 3 })
-            local Cell = { Hit = Hit, Label = Label, Trail = Trail, Mark = LineMark }
-            Hit:OnHover(function()
-                if List.Open and Cell.Entry then List:Select(Cell.Index, false) end
-            end, function() end)
-            Hit:Connect("Activated", function()
-                if List.Open and Cell.Entry and List.Matches[Cell.Index] == Cell.Entry then Pick(Cell.Entry) end
-            end)
-            List.Cells[Slot] = Cell
-            return Cell
-        end
-        -- Reuse the visible rows plus one partially visible row while scrolling.
-        function List:Paint()
+        function List:Hide()
             if not self.Open then return end
-            local First = math.clamp(math.floor(Scroll.Instance.CanvasPosition.Y / RowPixels()), 0,
-                math.max(0, #self.Matches - Limit))
-            for Slot = 1, Limit + 1 do
-                local Index = First + Slot
-                local Entry = self.Matches[Index]
-                if not Entry then
-                    local Cell = self.Cells[Slot]
-                    if Cell then Cell.Entry = nil Cell.Hit.Instance.Visible = false end
-                    continue
-                end
-                local Cell = CellAt(Slot)
-                if Cell.Entry ~= Entry then
-                    Cell.Entry, Cell.Index = Entry, Index
-                    Cell.Label.Instance.Text, Cell.Trail.Instance.Text = Entry.Name, Entry.Path
-                    Cell.Hit.Instance.Position = UDim2.fromOffset(0, (Index - 1) * Line)
-                    Cell.Hit.Instance.Visible = true
-                end
-                local Selected = self.Index == Index
-                Cell.Mark.Instance.Visible = Selected
-                Cell.Hit.Instance.BackgroundTransparency = Selected and 0.62 or 1
-            end
+            self.Open, self.Matches, self.Index = false, {}, 1
+            View.Visible = false
+            Library.VirtualInput:Block(View, true)
+            for Object, Prior in self.Mounted do Restore(Object, Prior) end
+            table.clear(self.Mounted)
+            Library.VirtualInput.Searching = nil
+            if Window.Current then Window.Current.Items.Page.Instance.Visible = true end
         end
         function List:Select(Index, Reveal)
             if not self.Open or #self.Matches == 0 then return end
             self.Index = math.clamp(Index, 1, #self.Matches)
+            local Match = self.Matches[self.Index]
+            Mark.Instance.Position = UDim2.fromOffset(Match.X, Match.Y + 6)
+            Mark.Instance.Size = UDim2.fromOffset(2, math.max(4, Match.Height - 12))
+            Mark.Instance.Visible = true
             if Reveal then
-                local H = RowPixels()
-                local Top = Scroll.Instance.CanvasPosition.Y
-                local Y = math.clamp(Top, (self.Index - Limit) * H, (self.Index - 1) * H)
-                Scroll.Instance.CanvasPosition = Vector2.new(0, math.max(0, Y))
+                local Scale = Library:GetScreenScale()
+                local Top = View.CanvasPosition.Y
+                local Upper, Lower = Match.Y * Scale, (Match.Y + Match.Height - Window.ContentH) * Scale
+                View.CanvasPosition = Vector2.new(0, math.max(0, math.min(Upper, math.max(Top, Lower))))
             end
-            self:Paint()
-        end
-        function List:Hide()
-            if not self.Open then return end
-            self.Open, self.Matches = false, {}
-            Library.VirtualInput:Block(Panel.Instance, true)
-            Library.TouchShields[Panel.Instance] = nil
-            Resize(0)
         end
         function List:Show(Matches)
-            Library.VirtualInput:Block(Panel.Instance, false)
+            local V = Library.VirtualInput
+            V.Searching = true
+            V:Block(View, false)
+            if Window.Current then Window.Current.Items.Page.Instance.Visible = false end
             self.Open, self.Matches, self.Index = true, Matches, 1
-            Panel.Instance.Visible = true
-            Library.TouchShields[Panel.Instance] = Level
+            Mark.Instance.Visible = false
             Empty.Instance.Visible = #Matches == 0
-            Scroll.Instance.CanvasPosition = Vector2.new(0, 0)
-            Scroll.Instance.CanvasSize = UDim2.fromOffset(0, Line * #Matches)
-            Scroll.Instance.ScrollBarThickness = #Matches > Limit and 4 or 0
-            self:Paint()
-            Resize(8 + Line * math.clamp(#Matches, 1, Limit))
+            View.Visible = true
+            local Heights = { 2, 2, 2 }
+            local Keep = {}
+            local function Mount(Object, X, Y, W, H)
+                local Prior = self.Mounted[Object]
+                if not Prior then
+                    Prior = { Parent = Object.Parent, Position = Object.Position, Size = Object.Size }
+                    Object.Parent = View
+                end
+                Keep[Object] = Prior
+                Object.Position = UDim2.fromOffset(X, Y)
+                Object.Size = UDim2.fromOffset(W, H)
+            end
+            for Index, Match in Matches do
+                local Col = (Index - 1) % 3 + 1
+                local X, Y = (Col - 1) * (Width + Gap), Heights[Col]
+                Match.X, Match.Y = X, Y
+                if Match.Button then
+                    -- A button group may have siblings whose names did not match.
+                    local Button = Match.Button
+                    local H = Button.TextOnly and 30 or 22
+                    Mount(Button.Items.Frame.Instance, X + 15, Y + 5, Width - 30, H)
+                    Y += H + Button.CaptionHeight + 10
+                else
+                    for _, Row in Match.Rows do
+                        Mount(Row.Frame.Instance, X, Y, Width, Row.Height)
+                        Y += Row.Height
+                    end
+                end
+                Match.Height = Y - Match.Y
+                Heights[Col] = Y + 2
+            end
+            for Object, Prior in self.Mounted do
+                if not Keep[Object] then Restore(Object, Prior) end
+            end
+            self.Mounted = Keep
+            local Height = math.max(Heights[1], Heights[2], Heights[3])
+            View.CanvasSize = UDim2.fromOffset(0, Height)
+            View.ScrollingEnabled = Height > Window.ContentH
+            View.ScrollBarThickness = View.ScrollingEnabled and 3 or 0
+            View.CanvasPosition = Vector2.zero
         end
-        Library:Connect(Scroll.Instance:GetPropertyChangedSignal("CanvasPosition"), function() List:Paint() end)
         return List
     end
 
     -- A small native rendering of the same hood keeps the red face and eyes
     -- together when a client cannot display the original 96px texture.
-    function Menu.DrawLocalHood(Mark, Red)
-        local Ink = Color3.fromRGB(9, 10, 13)
-        local Root = MakeFrame({ Parent = Mark, Size = UDim2.fromOffset(32, 32), Clip = true, Z = 2 })
+    function Menu.DrawLocalHood(Mark, FaceColor, Level, HoodColor)
+        Level = Level or 0
+        local Ink = HoodColor or Color3.fromRGB(9, 10, 13)
+        local Root = MakeFrame({ Parent = Mark, Size = UDim2.fromOffset(32, 32), Clip = true, Z = Level + 2 })
         local function Shape(X, Y, W, H, Radius, Color, Z, Rotation)
             local Piece = MakeFrame({ Parent = Root.Instance, Anchor = Vector2.new(0.5, 0.5),
                 Pos = UDim2.fromOffset(X, Y), Size = UDim2.fromOffset(W, H),
-                Raw = Color, Round = Radius, Z = Z })
+                Raw = Color, Round = Radius, Z = Level + Z })
             if Rotation then Piece.Instance.Rotation = Rotation end
         end
         -- Cloak, pointed crown and the two sides of the cowl.
@@ -5876,13 +5929,32 @@ local Library = { } do
         Shape(10, 23, 5, 17, 2, Ink, 1, 7)
         Shape(26, 23, 5, 17, 2, Ink, 1, -7)
         -- Forehead, jaw, eye sockets and teeth.
-        Shape(18, 16, 14, 14, 7, Red, 2)
-        Shape(18, 22, 10, 6, 1, Red, 2)
+        Shape(18, 16, 14, 14, 7, FaceColor, 2)
+        Shape(18, 22, 10, 6, 1, FaceColor, 2)
         for _, Sign in { -1, 1 } do
             Shape(18 + 3.25 * Sign, 18, 4, 5, 2, Ink, 3, 22 * Sign)
             Shape(18 + 1.5 * Sign, 24.5, 1, 2, 0, Ink, 3)
         end
         return Root
+    end
+
+    function Menu.DrawScythe(Parent, Color, Level)
+        local Offset = UDim2.fromOffset
+        local Blade = {}
+        local function Segment(Width, Points)
+            local Path = Library:Create("Path2D", {
+                Parent = Parent, Thickness = Width, ZIndex = Level, Color3 = Color, Visible = true
+            })
+            Path.Instance:SetControlPoints(Points)
+            table.insert(Blade, { Path = Path, Width = Width })
+        end
+        local P = Path2DControlPoint.new
+        Segment(1.6, { P(Offset(6, 14)), P(Offset(1, 5)) })
+        Segment(2.5, { P(Offset(1, 5), Offset(0, 0), Offset(6, -4)),
+            P(Offset(30, 2), Offset(-9, -1), Offset(0, 0)) })
+        Segment(3.5, { P(Offset(3, 6), Offset(0, 0), Offset(3, -3)),
+            P(Offset(13, 2), Offset(-4, 1), Offset(0, 0)) })
+        return Blade
     end
 
     -- Adapted from the ReaperLauncher mark and gesture in Stormxgen PVP.
@@ -5893,18 +5965,19 @@ local Library = { } do
             "hui.launcher_unmounted: gethui() is required")
         local Center, Middle = Vector2.new(0.5, 0.5), UDim2.fromScale(0.5, 0.5)
         local Offset, Red = UDim2.fromOffset, Color3.fromRGB(226, 20, 32)
+        local RestScale, TargetSize = 54 / 32, 64
         local Hit = Library:Create("TextButton", {
-            Parent = Layer, AnchorPoint = Center, Position = Middle, Size = Offset(44, 44),
+            Parent = Layer, AnchorPoint = Center, Position = Middle, Size = Offset(TargetSize, TargetSize),
             BackgroundTransparency = 1, Text = "", AutoButtonColor = false, BorderSizePixel = 0,
             Visible = false, Interactable = false, Active = false, Selectable = false, ZIndex = 1
         })
         local Button = Hit.Instance
         local Group = Library:Create("CanvasGroup", {
-            Parent = Button, AnchorPoint = Center, Position = Middle, Size = Offset(72, 72),
+            Parent = Button, AnchorPoint = Center, Position = Middle, Size = Offset(112, 112),
             BorderSizePixel = 0, BackgroundTransparency = 1, GroupTransparency = 1, Active = false
         })
         local Mark = MakeFrame({ Parent = Group.Instance, Anchor = Center, Pos = Middle, Size = Offset(32, 32) })
-        local Scale = Library:Create("UIScale", { Parent = Mark.Instance, Scale = 1 })
+        local Scale = Library:Create("UIScale", { Parent = Mark.Instance, Scale = RestScale })
         local Face = MakeFrame({ Parent = Mark.Instance, Pos = Offset(9, 8), Size = Offset(18, 20),
             Raw = Red, Round = 12, Z = 2 })
         local Hood = Library:Create("ImageLabel", {
@@ -5920,20 +5993,7 @@ local Library = { } do
                 NumberSequenceKeypoint.new(0.11, 0), NumberSequenceKeypoint.new(1, 0)
             })
         })
-        local Blade = {}
-        local function Segment(Width, Points)
-            local Path = Library:Create("Path2D", {
-                Parent = Mark.Instance, Thickness = Width, ZIndex = 4, Color3 = Red, Visible = true
-            })
-            Path.Instance:SetControlPoints(Points)
-            table.insert(Blade, { Path = Path, Width = Width })
-        end
-        local P = Path2DControlPoint.new
-        Segment(1.6, { P(Offset(6, 14)), P(Offset(1, 5)) })
-        Segment(2.5, { P(Offset(1, 5), Offset(0, 0), Offset(6, -4)),
-            P(Offset(30, 2), Offset(-9, -1), Offset(0, 0)) })
-        Segment(3.5, { P(Offset(3, 6), Offset(0, 0), Offset(3, -3)),
-            P(Offset(13, 2), Offset(-4, 1), Offset(0, 0)) })
+        local Blade = Menu.DrawScythe(Mark.Instance, Red, 4)
 
         local Launcher = { Instance = Button, Group = Group, Hood = Hood, Face = Face, Blade = Blade,
             Anchor = Center, Ready = false, Claimed = setmetatable({}, { __mode = "k" }) }
@@ -5985,7 +6045,7 @@ local Library = { } do
 
         -- As in the Studio launcher, keep the whole hit area in the device safe area.
         -- The normalized anchor preserves placement through rotation, never across new sessions.
-        local Margin = 26
+        local Margin = TargetSize / 2 + 4
         local function Place(Point)
             local Size = Layer.AbsoluteSize
             if Size.X < 2 * Margin or Size.Y < 2 * Margin then Button.Position = Middle return end
@@ -6077,7 +6137,7 @@ local Library = { } do
             Launcher.Press = nil
             Library.ActiveMenuDrags[Button] = nil
             Library:FlushDragGeometry()
-            if not Library.Stopping and not Library.Unloaded then Animate(Scale, { Scale = 1 }, 0.13) end
+            if not Library.Stopping and not Library.Unloaded then Animate(Scale, { Scale = RestScale }, 0.13) end
         end
         local function Locked()
             return UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter
@@ -6087,12 +6147,15 @@ local Library = { } do
             local Kind = Input.UserInputType
             if (Kind ~= Mouse and Kind ~= Touch) or (Kind == Mouse and Locked()) then return end
             if Press or Library.Binding or Library.Stopping or Library.Unloaded or not Launcher.Ready then return end
+            -- Roblox can reuse MouseButton1 across presses. A previous icon tap
+            -- must never suppress the next control's Activated callback.
+            Launcher.Claimed[Input] = nil
             local Point = Position(Input)
             if not Launcher:Owns(Point) then return end
             Press, Origin, Moved, Launcher.Press = Input, Point, false, Input
             Launcher.Claimed[Input] = true
             Initial = Button.AbsolutePosition + Button.AbsoluteSize / 2 - Layer.AbsolutePosition
-            Animate(Scale, { Scale = 0.90 }, 0.075)
+            Animate(Scale, { Scale = RestScale * 0.90 }, 0.075)
         end
         local function Move(Point)
             local Delta = Point - Origin
@@ -6100,7 +6163,7 @@ local Library = { } do
                 if Delta:Dot(Delta) < 49 then return end
                 Moved = true
                 Library.ActiveMenuDrags[Button] = true
-                Animate(Scale, { Scale = 1 }, 0.09)
+                Animate(Scale, { Scale = RestScale }, 0.09)
             end
             Place(Initial + Delta)
         end
@@ -6295,8 +6358,13 @@ local Library = { } do
         -- Share the title's hue and frame connection with temporary search highlights.
         Library:Connect(RunService.RenderStepped, function(Delta)
             if not Items.Root.Instance.Visible then return end
-            if Window.RefreshHeaderHover then Window:RefreshHeaderHover() end
+            -- Title hue is decorative. The cursor and dragging still use every frame.
             Hue = (Hue + Delta / 5.5) % 1
+            Window.HueElapsed = (Window.HueElapsed or 0) + Delta
+            if Window.HueElapsed < 1 / 60 then return end
+            Delta, Window.HueElapsed = Window.HueElapsed, 0
+            if Window.RefreshHeaderHover then Window:RefreshHeaderHover() end
+            if next(Library.ActiveMenuDrags) and not Highlight then return end
             local Color = Color3.fromHSV(Hue, 0.63, 0.88)
             if Params.AnimateTitle ~= false then Items.Brand.Instance.TextColor3 = Color end
             if not Highlight then return end
@@ -6351,14 +6419,19 @@ local Library = { } do
             Size = UDim2.fromOffset(10, 10), Alpha = 1, OutlineFree = true, Z = 5
         })
         Items.SaveCheck.Instance.Visible = false
-        for _, Stroke in { { 1, 5, 4, 45 }, { 3, 4, 6, -45 } } do
-            local Part = MakeFrame({
-                Parent = Items.SaveCheck.Instance,
-                Pos = UDim2.fromOffset(Stroke[1], Stroke[2]),
-                Size = UDim2.fromOffset(Stroke[3], 2),
-                Raw = Color3.fromRGB(120, 220, 165), Round = 1, Z = 6
-            })
-            Part.Instance.Rotation = Stroke[4]
+        -- Draw the rim behind BOTH strokes so it never cuts through the joint.
+        for _, Rim in { true, false } do
+            local Pad = Rim and 1 or 0
+            for _, Stroke in { { 0, 5, 5, 45 }, { 2, 4, 8, -45 } } do
+                local Part = MakeFrame({
+                    Parent = Items.SaveCheck.Instance,
+                    Pos = UDim2.fromOffset(Stroke[1] - Pad, Stroke[2] - Pad),
+                    Size = UDim2.fromOffset(Stroke[3] + 2 * Pad, 2 + 2 * Pad),
+                    Raw = Rim and Color3.fromRGB(9, 23, 32) or Color3.fromRGB(118, 255, 186),
+                    Alpha = Rim and 0.16 or 0, Round = 1 + Pad, Z = Rim and 6 or 7
+                })
+                Part.Instance.Rotation = Stroke[4]
+            end
         end
         Items.SaveLoader = MakeFrame({
             Parent = Items.SaveIcon.Instance, Size = UDim2.fromOffset(20, 20), Z = 5
@@ -6978,8 +7051,10 @@ local Library = { } do
             local Field = MakeFrame({ Parent = Row.Instance, Pos = UDim2.fromOffset(13, 1),
                 Size = UDim2.new(1, -92, 0, 31), Raw = Menu.Black, Round = 7, Z = 49 })
             Field.Stroke = Menu.EdgeStroke(Field.Instance, "Outline", 1)
-            Settings.Url = MakeInput({ Parent = Field.Instance, Text = Url, Placeholder = "Pinterest or image / GIF URL",
-                Pos = UDim2.fromOffset(7, 1), Size = UDim2.new(1, -14, 1, -2), TextSize = 14, Truncate = true, Z = 50 })
+            local UrlClip = MakeFrame({ Parent = Field.Instance, Clip = true, Z = 50,
+                Pos = UDim2.fromOffset(7, 1), Size = UDim2.new(1, -14, 1, -2) })
+            Settings.Url = MakeInput({ Parent = UrlClip.Instance, Text = Url, Placeholder = "Pinterest or image / GIF URL",
+                Size = UDim2.fromScale(1, 1), TextSize = 14, Truncate = true, Z = 50 })
             Settings.Apply = MakeButton({ Parent = Row.Instance, Pos = UDim2.new(1, -76, 0, 0),
                 Size = UDim2.fromOffset(67, 33), Z = 51 })
             Menu.Text(Settings.Apply.Instance, "Apply", 17, Menu.NavInk, UDim2.fromOffset(0, 0),
@@ -7452,37 +7527,24 @@ local Library = { } do
             return Root and Root.CurrentPage
         end
 
-        -- Fade only the two visible pages. Temporarily block clicks on outgoing controls.
-        Items.TransitionHit = MakeButton({ Parent = Items.Content.Instance, Z = 30 })
-        Items.TransitionHit.Instance.Visible = false
+        -- The two navigation indicators animate independently. Move input ownership
+        -- synchronously: there is never a transparent button over the new page.
         function Window:SwitchPage(Select)
+            if self.SearchOpen then self:CloseSearch() end
             local Old = CurrentPage()
             Select()
             local New = CurrentPage()
-            if not self.IsOpen or not Old or not New or Old == New then return end
-            local Prior = self.Outgoing
-            if Prior and Prior ~= New then
-                Prior.Items.Page.Instance.Visible = false
-                Library.VirtualInput:Block(Prior.Items.Page.Instance, false)
-                if Prior.Tab ~= self.Current then Prior.Tab.Items.Page.Instance.Visible = false end
+            if Old == New then return end
+            if Old then
+                Old.Active = false
+                Old.Items.Page.Instance.Visible = false
+                local Outgoing = Old.Items.Page.Instance
+                Library.VirtualInput:Block(Outgoing, true)
+                -- Drain an activation already queued by native input in this frame.
+                Library:Delay(0, function() Library.VirtualInput:Block(Outgoing, false) end)
+                ClearHighlight()
             end
-            Library.VirtualInput:Block(Old.Items.Page.Instance, true)
-            Library.VirtualInput:Block(New.Items.Page.Instance, false)
-            self.Outgoing = Old
-            self.ChangeId = (self.ChangeId or 0) + 1
-            local ChangeId = self.ChangeId
-            Items.TransitionHit.Instance.Visible = true
-            Old.Tab.Items.Page.Instance.Visible = true
-            Old.Items.Page.Instance.Visible = true
-            local Info = TweenInfo.new(0.12, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
-            Old.Items.Page:FadeDescendants(false, function()
-                if self.ChangeId ~= ChangeId then return end
-                if Old.Tab ~= self.Current then Old.Tab.Items.Page.Instance.Visible = false end
-                Library.VirtualInput:Block(Old.Items.Page.Instance, false)
-                self.Outgoing = nil
-                Items.TransitionHit.Instance.Visible = false
-            end, Info)
-            New.Items.Page:FadeDescendants(true, nil, Info)
+            if New then Library.VirtualInput:Block(New.Items.Page.Instance, false) end
         end
 
         function Window:SetOpen(Bool)
@@ -7576,7 +7638,7 @@ local Library = { } do
             Highlight = { Labels = Labels, Strokes = Strokes, Elapsed = 0, Page = Page }
         end
 
-        local List = Menu.ResultList(Items, function(Result) Window:CloseSearch(Result) end)
+        local List = Menu.SearchGrid(Window, Items)
         Items.SearchResults = List
         function Window:CloseSearch(Result)
             if not self.SearchOpen then return end
@@ -7637,7 +7699,7 @@ local Library = { } do
                 and Kind ~= Enum.UserInputType.Touch then return end
             local Point = Library:GetPointerPosition(Input)
             if PointInside(Point, Items.Search.Instance) or PointInside(Point, Items.SearchButton.Instance) then return end
-            if List.Open and PointInside(Point, List.Panel.Instance) then
+            if List.Open and (PointInside(Point, List.Scroll.Instance) or next(Library.OpenFrames) ~= nil) then
                 -- Do not auto-navigate mid-gesture or treat a scroll as a selection.
                 Revision += 1
                 return
@@ -7703,6 +7765,11 @@ local Library = { } do
                         return
                     end
                     local Scale = Library:GetScreenScale()
+                    local Position = Anchor.AbsolutePosition
+                    if self.Layout and self.Layout.Text == CurrentText and self.LastX == Position.X
+                        and self.LastY == Position.Y and self.Layout.Scale == Scale and self.Panel.Instance.Visible
+                        and self.View == Camera.ViewportSize then return end
+                    self.LastX, self.LastY, self.View = Position.X, Position.Y, Camera.ViewportSize
                     local TextSize = self.Label.Instance.TextSize
                     local Bounds = Camera.ViewportSize / Scale
                     local MaxWidth = math.min(256, math.max(17, Bounds.X - 8))
@@ -7927,13 +7994,16 @@ local Library = { } do
                 local Height = Sub.CustomHeight or 0
                 for _, Column in Sub.Columns do
                     local ColumnHeight = Column.Scroll.Instance.CanvasSize.Y.Offset
-                Column.Scroll.Instance.Size = UDim2.fromOffset(Column.Width, ColumnHeight)
+                    if Column.Scroll.Instance.Size.Y.Offset ~= ColumnHeight then
+                        Column.Scroll.Instance.Size = UDim2.fromOffset(Column.Width, ColumnHeight)
+                    end
                     Height = math.max(Height, ColumnHeight)
                 end
                 local RootSub = Sub.ParentSub or Sub
                 local Selected = Tab.Current == RootSub and RootSub.CurrentPage == Sub
-                Sub.Items.Page.Instance.Position = UDim2.fromOffset(0, 0)
-                Sub.Items.Page.Instance.Size = UDim2.fromOffset(Window.ContentW, Height)
+                if Sub.Items.Page.Instance.Size.Y.Offset ~= Height then
+                    Sub.Items.Page.Instance.Size = UDim2.fromOffset(Window.ContentW, Height)
+                end
                 Sub.Items.Page.Instance.Visible = Window.Current == Tab and Selected and Height > 0
                 Sub.Active = Window.Current == Tab and Selected
                 if Sub.Active then Library.VirtualInput:Block(Sub.Items.Page.Instance, false) end
@@ -7998,7 +8068,6 @@ local Library = { } do
             end
 
             Sub:Show(true)
-            Tab:ReflowContent()
             Items.Page.Instance.Visible = true
         end
 
@@ -8098,6 +8167,9 @@ local Library = { } do
         })
 
         Items.Page.Instance.Visible = false
+        -- All controls registered under this page share one visibility gate.
+        local PageEntry = Library.VirtualInput.Objects[Items.Page.Instance]
+        PageEntry.Scope, PageEntry.Page = Items.Page.Instance, true
 
         local function MakeColumn(X)
             local Scroll = Library:Create("ScrollingFrame", {
@@ -8153,12 +8225,9 @@ local Library = { } do
 
         function SubTab:Show(Instant)
             local SelectedPage = RootSub.CurrentPage
-            SubTab.Active = Window.Current == Tab and Tab.Current == RootSub and SelectedPage == SubTab
-            Items.Page.Instance.Parent = Tab.Items.Page.Instance
-            Items.Page.Instance.Visible = SubTab.Active
+            -- Rows and sections already reflow when their content changes.
             for _, Page in RootSub.Pages do
                 Page:SetPageVisual(Page == SelectedPage)
-                for _, Section in Page.Sections do Section:Reflow() end
             end
             Tab:ReflowContent()
             if Window.Current == Tab then
@@ -8180,7 +8249,6 @@ local Library = { } do
         end
 
         function SubTab:SnapVisible()
-            Tab:ReflowContent()
             Tab.Items.Page.Instance.Visible = Window.Current == Tab
         end
 
@@ -8195,11 +8263,9 @@ local Library = { } do
                 Tab:Select(true)
             else
                 SubTab:Show(true)
+                Window:LayoutSubBar(true)
             end
-            Tab:ReflowContent()
-            Tab.Items.Page.Instance.CanvasPosition = Vector2.new(0, 0)
-            Window:LayoutSubBar(true)
-            Library.RefreshNavigationTitle(Window)
+            Tab.Items.Page.Instance.CanvasPosition = Vector2.zero
         end
 
         if ParentSub then
@@ -9396,32 +9462,23 @@ local Library = { } do
 
         if Flat then Items.Box.Stroke = Menu.EdgeStroke(Items.Box.Instance, "Outline", 2) end
         if RowData then RowData.SearchLabel = Items.Label.Instance end
-        local function RefreshFieldGeometry()
-            local Scale = Library:GetScreenScale()
-            local Bounds, Origin = Row.Instance.AbsoluteSize, Row.Instance.AbsolutePosition
-            local Gap = math.max(4, math.ceil(5 * Scale))
-            local Height = math.max(2, math.min(math.floor((Flat and 29 or 24) * Scale + 0.5), math.floor(Bounds.Y) - Gap * 2))
-            local Left = math.floor(Origin.X + FieldLeft * Scale + 0.5)
-            local Right = math.floor(Origin.X + Bounds.X - 15 * Scale + 0.5)
-            if Items.FieldWidth then Left = math.max(Left, Right - math.floor(Items.FieldWidth * Scale + 0.5)) end
-            local Top = math.floor(Origin.Y + (Bounds.Y - Height) / 2 + 0.5)
-            Items.Box.Instance.AnchorPoint = Vector2.new(0, 0)
-            Items.Box.Instance.Position = UDim2.fromOffset((Left - Origin.X) / Scale, (Top - Origin.Y) / Scale)
-            Items.Box.Instance.Size = UDim2.fromOffset(math.max(2, Right - Left) / Scale, Height / Scale)
-            Items.Label.Instance.Position = UDim2.fromOffset(15, (Top + Height / 2 - Origin.Y) / Scale)
-        end
+        -- Native layout keeps both margins and the center line during move, zoom
+        -- and scroll, without per-field AbsolutePosition / AbsoluteSize listeners.
+        Items.Label.Instance.Position = UDim2.new(0, 15, 0.5, 0)
+        Items.Box.Instance.AnchorPoint = Vector2.new(1, 0.5)
+        Items.Box.Instance.Position = UDim2.new(1, -15, 0.5, 0)
+        Items.Box.Instance.Size = UDim2.new(1, -FieldLeft - 15, 0, Flat and 29 or 24)
         function Items:SetFieldWidth(Width)
             self.FieldWidth = Width
             if RowData and Flat then
                 RowData.PreferredWidth = FieldLeft + Width + 15
                 if rawget(Section, "Reflow") then Section:Reflow() end
             end
-            RefreshFieldGeometry()
+            if not self.Constraint then
+                self.Constraint = Library:Create("UISizeConstraint", { Parent = self.Box.Instance })
+            end
+            self.Constraint.Instance.MaxSize = Vector2.new(math.max(2, Width), 32)
         end
-        Library:ConnectGeometryPosition(Row.Instance, RefreshFieldGeometry)
-        Library:Connect(Row.Instance:GetPropertyChangedSignal("AbsoluteSize"), RefreshFieldGeometry)
-        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), RefreshFieldGeometry)
-        RefreshFieldGeometry()
         return Items
     end
 
@@ -11889,6 +11946,55 @@ local Library = { } do
     end
 
 
+    -- Static mist and edge reflections follow the width of the status bar.
+    -- All layers are local to the HUD; no camera blur or per-frame lighting.
+    function Menu.StatusGlass(Bar)
+        local RGB, C, N = Color3.fromRGB, ColorSequenceKeypoint.new, NumberSequenceKeypoint.new
+        local White = RGB(255, 255, 255)
+        local Light = ColorSequence.new({
+            C(0, RGB(168, 148, 203)), C(0.16, RGB(120, 115, 156)), C(0.45, RGB(68, 72, 82)),
+            C(0.76, RGB(107, 134, 155)), C(1, RGB(164, 221, 233))
+        })
+        local function Gradient(Parent, Color, Alpha)
+            Library:Create("UIGradient", { Parent = Parent, Color = Color, Transparency = Alpha })
+        end
+        Gradient(Bar, ColorSequence.new({
+            C(0, RGB(14, 12, 20)), C(0.13, RGB(8, 8, 12)), C(0.32, RGB(4, 4, 7)),
+            C(0.60, RGB(3, 4, 6)), C(0.88, RGB(4, 6, 8)), C(1, RGB(10, 14, 19))
+        }), NumberSequence.new({ N(0, 0.29), N(0.36, 0.32), N(0.84, 0.36), N(1, 0.31) }))
+        local Mist = NumberSequence.new({
+            N(0, 0.02), N(0.17, 0.24), N(0.48, 0.9), N(0.72, 0.86), N(1, 0.26)
+        })
+        for Index, Glow in { {7, 0.98}, {5, 0.96}, {3, 0.93}, {1, 0.86} } do
+            local Pad = Glow[1]
+            local Layer = MakeFrame({ Parent = Bar, Raw = White, Alpha = Glow[2], Round = 6 + Pad,
+                Pos = UDim2.fromOffset(-Pad, -Pad), Size = UDim2.new(1, 2 * Pad, 1, 2 * Pad), Z = 60 + Index })
+            Gradient(Layer.Instance, Light, Mist)
+        end
+        local function Edge(Bottom, Height, Alpha, Stops)
+            local Layer = MakeFrame({ Parent = Bar, Raw = White, Alpha = Alpha, Round = 1,
+                Pos = UDim2.new(0, 3, Bottom and 1 or 0, Bottom and -Height or 0),
+                Size = UDim2.new(1, -6, 0, Height), Z = 66 })
+            Gradient(Layer.Instance, Light, Stops)
+        end
+        local Upper = NumberSequence.new({ N(0, 0.8), N(0.08, 0), N(0.25, 0.36), N(0.51, 1), N(1, 1) })
+        local Lower = NumberSequence.new({ N(0, 1), N(0.08, 0.5), N(0.32, 0.96), N(0.88, 0), N(1, 0.83) })
+        for _, Bottom in { false, true } do
+            Edge(Bottom, 4, 0.93, Bottom and Lower or Upper)
+            Edge(Bottom, 1, 0.68, Bottom and Lower or Upper)
+        end
+    end
+
+    function Menu.StatusEmblem(Bar)
+        -- Same hood, skull and curved blade as the launcher, in a light HUD palette.
+        local Mark = MakeFrame({ Parent = Bar, Anchor = Vector2.new(0.5, 0.5),
+            Pos = UDim2.new(0, 16, 0.5, 0), Size = UDim2.fromOffset(32, 32), Z = 68 })
+        Library:Create("UIScale", { Parent = Mark.Instance, Scale = 22 / 32 })
+        Menu.DrawLocalHood(Mark.Instance, Menu.Ink, 68, Color3.fromRGB(21, 47, 59))
+        Menu.DrawScythe(Mark.Instance, Menu.NavInk, 72)
+        return Mark
+    end
+
     Library.Watermark = function(Self, Params)
         Params = Params or { }
 
@@ -11896,43 +12002,47 @@ local Library = { } do
             return Library.StatusPanel or Library.WatermarkBar
         end
 
-        local Icon = Params.Icon or (Self and Self.Icon) or "layers"
+        local Icon = Params.Icon or (Self and Self.Icon ~= "layers" and Self.Icon) or nil
         local Items = {}
         local Height, StatsWidth = 30, 210
         Items.Bar = MakeFrame({ Parent = Library.HUDHolder.Instance, Pos = Params.Position,
-            Size = UDim2.fromOffset(312, Height), Raw = Menu.Black, Alpha = 0.09, Round = 8, OutlineFree = true, Z = 65 })
+            Size = UDim2.fromOffset(312, Height), Raw = Color3.new(1, 1, 1), Round = 6, OutlineFree = true, Z = 65 })
         Items.Bar.Instance.Active = false
         Items.Bar.Instance.Visible = false
+        Menu.StatusGlass(Items.Bar.Instance)
+        Items.Emblem = Menu.StatusEmblem(Items.Bar.Instance)
+        Items.Emblem.Instance.Visible = not Icon
         local Handle = MakeFrame({ Parent = Items.Bar.Instance, Size = UDim2.fromScale(1, 1), Z = 66 })
         Items.Icon = MakeImage({ Parent = Items.Bar.Instance, Icon = Icon, Fit = true, Raw = Menu.NavInk,
             Anchor = Vector2.new(0, 0.5), Pos = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(17, 17), Z = 68 })
 
-        -- A sharp foreground and two soft text-only halos. No blur on the game or the icon.
+        Items.Icon.Instance.Visible = Icon ~= nil
+        local Snow, Ice = Color3.fromRGB(245, 249, 255), Color3.fromRGB(209, 236, 247)
+        -- Keep the glyphs crisp. Both soft shadows are static and text-only.
         local function Stat(Pos, Size, Text, Face, Color, FontSize, Align)
             local Label = Menu.Text(Items.Bar.Instance, Text, FontSize, Color, Pos, Size, 68, Face, Align)
             local Object = Label.Instance
             Object.Active, Object.AutoLocalize = false, false
             SetRest(Object, "TextStrokeTransparency", 1)
-            if MakeShadow(Object, Color, nil, UDim.new(0, 4), 0.58, true) then
-                MakeShadow(Object, Color, nil, UDim.new(0, 9), 0.81, true)
+            if MakeShadow(Object, Color, nil, UDim.new(0, 2), 0.79, true) then
+                MakeShadow(Object, Color, nil, UDim.new(0, 6), 0.91, true)
             end
             return Label
         end
         -- Right-anchor stable metric slots so changing numbers never shift the bar.
         local GameStat = Stat(UDim2.fromOffset(30, 0), UDim2.new(1, -38 - StatsWidth, 1, 0),
-            "...", Menu.Round, Menu.Ink, 16, Enum.TextXAlignment.Left)
+            "...", Menu.Round, Snow, 16, Enum.TextXAlignment.Left)
         GameStat.Instance.AutoLocalize = true
         for _, X in { -StatsWidth, -149, -75 } do
-            local Line = MakeFrame({ Parent = Items.Bar.Instance, Raw = Menu.Outline, Alpha = 0.24,
-                Size = UDim2.fromOffset(1, 14), Pos = UDim2.new(1, X, 0, 8), Z = 67 })
-            Menu.Watch("Outline", Line.Instance, "BackgroundColor3")
+            local Line = MakeFrame({ Parent = Items.Bar.Instance, Raw = Ice, Alpha = 0.78,
+                Size = UDim2.fromOffset(1, 12), Pos = UDim2.new(1, X, 0, 9), Z = 67 })
         end
         local function Metric(X, Width, Text, Face, Color, FontSize)
             return Stat(UDim2.new(1, X, 0, 0), UDim2.fromOffset(Width, Height), Text, Face, Color, FontSize)
         end
-        local FpsStat = Metric(-208, 58, "– FPS", Menu.Plain, Menu.NavInk, 16)
-        local PingStat = Metric(-128, 51, "– ms", Menu.Plain, Menu.Paper, 16)
-        local TimeStat = Metric(-73, 70, os.date("%I:%M %p"), Menu.Round, Menu.Ink, 15)
+        local FpsStat = Metric(-208, 58, "– FPS", Menu.Plain, Ice, 16)
+        local PingStat = Metric(-128, 51, "– ms", Menu.Plain, Snow, 16)
+        local TimeStat = Metric(-73, 70, os.date("%I:%M %p"), Menu.Round, Ice, 15)
         local Signal = {}
         for Index = 1, 3 do
             local H = 2 + Index * 3
@@ -11980,7 +12090,10 @@ local Library = { } do
         Library.WatermarkBar = Items.Bar
         Library.StatusPanel = Watermark
         function Watermark:SetIcon(NewIcon)
-            ApplyIcon(Items.Icon.Instance, NewIcon)
+            local Custom = NewIcon ~= nil and NewIcon ~= ""
+            if Custom then ApplyIcon(Items.Icon.Instance, NewIcon) end
+            Items.Icon.Instance.Visible = Custom
+            Items.Emblem.Instance.Visible = not Custom
         end
         function Watermark:SetName(Name)
             if Name then GameStat.Instance.Text = tostring(Name) end
@@ -13431,7 +13544,7 @@ local Library = { } do
 
     Library.FullBootstrapVersion = 1
     Library.ReadyGateVersion = 1
-    Library.LauncherVersion = 2
+    Library.LauncherVersion = 3
     Library.BootstrapUI = function(Self, Params, Existing)
         Params = Params or {}
         local Session, Reason = Library:Bootstrap(Params)
