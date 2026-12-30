@@ -1423,7 +1423,7 @@ local Library = { } do
         return false
     end
 
-    Library.MakeDraggable = function(Self, Handle, Instant, Surfaces)
+    Library.MakeDraggable = function(Self, Handle, Instant, Surfaces, CanDrag)
         local Gui = Self.Instance
         Handle = Handle or Gui
         Handle.Active = true
@@ -1491,6 +1491,7 @@ local Library = { } do
         end
 
         local function Set(Position)
+            if CanDrag and not CanDrag(ActiveInput) then StopDrag() return end
             local Scale = DragScale
             local PixelDelta = Position - DragStart
             if not Moved then
@@ -1524,6 +1525,7 @@ local Library = { } do
             local IsTouch = Input.UserInputType == Enum.UserInputType.Touch
 
             if not IsClick and not IsTouch then return end
+            if CanDrag and not CanDrag(Input) then return end
             if ClaimedInput == Input or Library.Binding then return end
             -- UIS and GUI surfaces can deliver the same press; hit-test it only once.
             if LastBeginInput == Input then return end
@@ -1535,6 +1537,15 @@ local Library = { } do
                 local Pointer = IsClick and Library:GetGuiPointerLocation() or Library:GetPointerPosition(Input)
                 local Point = Vector2.new(Pointer.X, Pointer.Y)
                 if not IsVisibleAt(Gui, Point) then return end
+                if Handle ~= Gui then
+                    if not IsVisibleAt(Handle, Point) then return end
+                else
+                    -- A floating log can overlap the window. Only drag the front header.
+                    for _, Panel in Library.ActionPanels do
+                        local Header = Panel.DragHeader
+                        if Header and Header.Active and IsVisibleAt(Header, Point) then return end
+                    end
+                end
                 -- Buttons, text inputs and scrollbars retain their own gestures.
                 for Child in Controls do
                     if Child:IsA("GuiButton") or Child:IsA("TextBox") then
@@ -1591,7 +1602,7 @@ local Library = { } do
         Library:Connect(UserInputService.WindowFocusReleased, StopDrag)
 
         Library.Connect({ Instance = Handle }, "InputBegan", BeginDrag)
-        if PerFrame then
+        if PerFrame and Handle == Gui then
             Library:Connect(UserInputService.InputBegan, BeginDrag)
             for _, Surface in Surfaces or { } do
                 Surface.Active = true
@@ -1619,6 +1630,7 @@ local Library = { } do
                 Set(Vector2.new(Position.X, Position.Y))
             end)
         end
+        return StopDrag
     end
 
     Library.OnUnload = function(Self, Callback, Phase)
@@ -5441,14 +5453,38 @@ local Library = { } do
         Items.FooterLabel = Menu.Text(Items.Footer.Instance, Params.Footer or "free download in discord.gg/leontap",
             27, Menu.Green, UDim2.fromOffset(12, 0), UDim2.new(1, -24, 1, 0), 13)
         Items.Zoom = Library:Create("UIScale", { Parent = Items.Main.Instance, Scale = 1 })
-        if Params.AnimateTitle ~= false then
-            local Hue = 0.33
-            Library:Connect(RunService.RenderStepped, function(Delta)
-                if not Items.Root.Instance.Visible then return end
-                Hue = (Hue + Delta / 5.5) % 1
-                Items.Brand.Instance.TextColor3 = Color3.fromHSV(Hue, 0.63, 0.88)
-            end)
+        local Hue, Highlight = 0.33, nil
+        local function RestingColor(Label, Fallback)
+            local Entry = Library.ThemeMap[Label]
+            local Source = Entry and Entry.Properties.TextColor3
+            if type(Source) == "function" then return Source() end
+            return Library.Theme[Source] or Fallback
         end
+        local function ClearHighlight()
+            if not Highlight then return end
+            for Label, Color in Highlight.Labels do
+                if Label.Parent then Label.TextColor3 = RestingColor(Label, Color) end
+            end
+            Highlight = nil
+        end
+        -- Share the title's hue and frame connection with temporary search highlights.
+        Library:Connect(RunService.RenderStepped, function(Delta)
+            if not Items.Root.Instance.Visible then return end
+            Hue = (Hue + Delta / 5.5) % 1
+            local Color = Color3.fromHSV(Hue, 0.63, 0.88)
+            if Params.AnimateTitle ~= false then Items.Brand.Instance.TextColor3 = Color end
+            if not Highlight then return end
+            Highlight.Elapsed += Delta
+            local Time = Highlight.Elapsed
+            if Time >= 2 or not Highlight.Page.Active then
+                ClearHighlight()
+                return
+            end
+            local Strength = math.min(1, Time / 0.1, (2 - Time) / 0.3)
+            for Label, Original in Highlight.Labels do
+                if Label.Parent then Label.TextColor3 = Original:Lerp(Color, Strength) end
+            end
+        end)
         if Params.Author and Params.Author ~= "" then
             Items.Author = Menu.Text(Items.Main.Instance, Params.Author, 27, Menu.Green,
                 UDim2.fromOffset(Inset, H - Border - FootH - 44), UDim2.fromOffset(SubW, 36),
@@ -5590,44 +5626,31 @@ local Library = { } do
             Size = UDim2.fromOffset(32, 30), Z = 7 })
         MakeImage({ Parent = Items.SearchButton.Instance, Icon = "search", Size = UDim2.fromOffset(17, 17),
             Pos = UDim2.fromOffset(7, 6), Color = "DimIcon", Z = 8 })
-        Items.SearchButton:Connect("Activated", function()
-            local Open = not Items.Search.Instance.Visible
-            Items.Search.Instance.Visible, Items.Brand.Instance.Visible = Open, not Open
-            if Open then
-                Items.SearchBox.Instance:CaptureFocus()
-            else
-                Items.SearchBox.Instance:ReleaseFocus(false)
-                Items.SearchBox.Instance.Text = ""
-            end
-        end)
-
         local function MakeAvatar(Parent, Props)
-            local Avatar = Library:Create("ImageLabel", {
+            return Library:Create("ImageLabel", {
                 Parent = Parent,
                 AnchorPoint = Props.Anchor or Vector2.new(0, 0),
                 Position = Props.Pos,
                 Size = UDim2.fromOffset(Props.Size, Props.Size),
-                BackgroundColor3 = Library.Theme.Element,
+                BackgroundTransparency = 1,
                 ZIndex = Props.Z,
                 BorderSizePixel = 0,
                 Image = "rbxthumb://type=AvatarHeadShot&id="
                 .. LocalPlayer.UserId
                 .. "&w=" .. Props.Res .. "&h=" .. Props.Res
-            }):AddToTheme({ BackgroundColor3 = "Element" })
-
-            Corner(Avatar.Instance, Props.Round)
-            return Avatar
+            })
         end
 
         Items.Avatar = MakeAvatar(Items.TopBar.Instance, {
             Anchor = Vector2.new(0.5, 0.5), Pos = UDim2.fromOffset(20, 17),
-            Size = 24, Res = 60, Round = 12, Z = 3
+            Size = 24, Res = 60, Z = 3
         })
         Items.ProfileHit = MakeButton({ Parent = Items.TopBar.Instance,
             Pos = UDim2.fromOffset(2, 1), Size = UDim2.fromOffset(36, 34), Z = 5 })
 
         function Window:SetHeaderTools(Visible)
             self.ToolsVisible = Visible == true
+            if not self.ToolsVisible and self.SearchOpen then self:CloseSearch() end
             for _, Tool in { Items.ProfileHit, Items.Avatar, Items.SearchButton, Items.SaveHit, Items.SaveIcon } do
                 Tool.Instance.Visible = self.ToolsVisible
             end
@@ -5659,7 +5682,6 @@ local Library = { } do
             Pos = UDim2.fromOffset(14, 14),
             Size = 42,
             Res = 100,
-            Round = 21,
             Z = 46
         })
 
@@ -6446,11 +6468,16 @@ local Library = { } do
             if Library.Unloaded then return end
             if Bool and Session.UIBootRunning then return end
             Window.IsOpen = Bool
+            for _, Panel in Library.ActionPanels do
+                if Panel.OwnerWindow == self and Panel.UpdateDragging then Panel:UpdateDragging() end
+            end
             WallpaperRenderer:SetVisible(Bool and Window.WallpaperEnabled)
             if Bool then Library:CompleteBootstrap() end
             Library:UpdateInputCapture()
 
             if not Bool then
+                Window:CloseSearch()
+                ClearHighlight()
                 Library:CloseAllPopups()
             end
 
@@ -6472,6 +6499,14 @@ local Library = { } do
             end
         end)
 
+        local function ScrollToRow(Row)
+            local Section = Row.Section
+            local Page = Section.SubTab
+            local Scroll = Page.Tab.Items.Page.Instance
+            local Y = Page.Items.Page.Instance.Position.Y.Offset + Section.Y + Section.Items.Frame.Instance.Position.Y.Offset + Row.Y
+            local Limit = math.max(Scroll.CanvasSize.Y.Offset - Scroll.Size.Y.Offset, 0)
+            Scroll.CanvasPosition = Vector2.new(0, math.clamp(Y - 8, 0, Limit))
+        end
         local function RunSearch(Query)
             Query = string.lower(string.match(Query, "^%s*(.-)%s*$"))
             local RootSub = Window.Current and Window.Current.Current
@@ -6493,6 +6528,11 @@ local Library = { } do
                         Rank = 2
                     elseif Section and string.find(string.lower(Section.Name), Query, 1, true) then
                         Rank = 1
+                    end
+                    if Data.SearchButtons then
+                        for _, Button in Data.SearchButtons do
+                            if string.lower(Button.Name) == Query then Rank = 3 break end
+                        end
                     end
                 end
 
@@ -6541,18 +6581,136 @@ local Library = { } do
                 end
             end
 
-            if BestRow then
-                local Section = BestRow.Section
-                local Scroll = BestSub.Tab.Items.Page.Instance
-                local RowY = BestSub.Items.Page.Instance.Position.Y.Offset + Section.Y + Section.Items.Frame.Instance.Position.Y.Offset + BestRow.Y
-                local ViewHeight = Scroll.Size.Y.Offset
-                local CanvasHeight = Scroll.CanvasSize.Y.Offset
-                Scroll.CanvasPosition = Vector2.new(0, math.clamp(RowY - 8, 0, math.max(CanvasHeight - ViewHeight, 0)))
-            end
+            if BestRow then ScrollToRow(BestRow) end
+            return BestRow, BestRank, Query
         end
 
-        Library:Connect(Items.SearchBox.Instance:GetPropertyChangedSignal("Text"), function()
-            RunSearch(Items.SearchBox.Instance.Text)
+        local Box = Items.SearchBox.Instance
+        local Search = { Revision = 0 }
+        local FadeSearch = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        Window.SearchOpen = false
+
+        local function FinishSearch()
+            local Pending = Search.Pending
+            if not Pending then return end
+            Search.Pending = nil
+            RunSearch("")
+            local Match = Pending.Row
+            if not Match or not Window.IsOpen or Match.Section.SubTab ~= CurrentPage() then return end
+            -- Use the row's restored position, not the temporary position during filtering.
+            ScrollToRow(Match)
+            local Labels = {}
+            local function Mark(Label)
+                if Label and Label.Parent then Labels[Label] = RestingColor(Label, Label.TextColor3) end
+            end
+            for _, Row in Match.Section.Rows do
+                if Row == Match or string.lower(Row.Name) == string.lower(Match.Name) then
+                    Mark(Row.SearchLabel)
+                    if Row.SearchButtons then
+                        for _, Button in Row.SearchButtons do
+                            if Pending.Button == Button or (not Pending.Button and
+                                string.find(string.lower(Button.Name), Pending.Query, 1, true)) then
+                                Mark(Button.Items.Label.Instance)
+                            end
+                        end
+                    end
+                end
+            end
+            Highlight = { Labels = Labels, Elapsed = 0, Page = Match.Section.SubTab }
+        end
+
+        function Window:CloseSearch(Match, Press, Button)
+            if not self.SearchOpen then
+                if not self.IsOpen then FinishSearch() end
+                return
+            end
+            self.SearchOpen = false
+            Search.Revision += 1
+            if Box:IsFocused() then Box:ReleaseFocus(false) end
+            Box.Text = ""
+            Items.BrandHit.Instance.Visible = false
+            Items.Brand.Instance.Visible = true
+            Items.Brand.Instance.TextTransparency = 1
+            Items.Brand.Instance.TextStrokeTransparency = 1
+            Items.Brand:Tween({ TextTransparency = 0, TextStrokeTransparency = 0.48 }, FadeSearch)
+            Items.Search:FadeDescendants(false, function()
+                if not Window.SearchOpen then Items.BrandHit.Instance.Visible = true end
+            end, FadeSearch)
+            if Search.Query and Search.Query ~= "" then
+                Search.Pending = { Row = Match, Query = Search.Query, Press = Press, Button = Button }
+            end
+            Search.Best, Search.Query = nil, nil
+            -- Keep the pressed control under the pointer until Activated fires.
+            if not Press then FinishSearch() end
+        end
+
+        Items.SearchButton:Connect("Activated", function()
+            if Window.SearchOpen then Window:CloseSearch() return end
+            FinishSearch()
+            ClearHighlight()
+            Search.Revision += 1
+            Window.SearchOpen = true
+            Items.Brand.Instance.Visible = false
+            Items.Search:FadeDescendants(true, nil, FadeSearch)
+            Box:CaptureFocus()
+        end)
+
+        Library:Connect(Box:GetPropertyChangedSignal("Text"), function()
+            if not Window.SearchOpen then return end
+            Search.Revision += 1
+            local Revision = Search.Revision
+            local Best, Rank, Query = RunSearch(Box.Text)
+            Search.Best, Search.Query = Best, Query
+            if Rank == 3 then
+                -- Let the user continue typing a longer name without losing focus.
+                Library:Delay(0.20, function()
+                    if Window.SearchOpen and Search.Revision == Revision then
+                        Window:CloseSearch(Best)
+                    end
+                end)
+            end
+        end)
+        Items.SearchBox:Connect("FocusLost", function(Enter)
+            if Enter and Window.SearchOpen then Window:CloseSearch(Search.Best) end
+        end)
+        Library:Connect(UserInputService.InputBegan, function(Input)
+            if not Window.SearchOpen then return end
+            if Input.KeyCode == Enum.KeyCode.Escape then Window:CloseSearch() return end
+            local Kind = Input.UserInputType
+            if Kind ~= Enum.UserInputType.MouseButton1 and Kind ~= Enum.UserInputType.MouseButton2
+                and Kind ~= Enum.UserInputType.Touch then return end
+            local Point = Library:GetPointerPosition(Input)
+            if PointInside(Point, Items.Search.Instance) or PointInside(Point, Items.SearchButton.Instance) then return end
+            local Page = CurrentPage()
+            if Search.Best and Page and PointInside(Point, Items.Content.Instance) then
+                for _, Section in Page.Sections do
+                    for _, Row in Section.Rows do
+                        if Row.Visible and PointInside(Point, Row.Frame.Instance) then
+                            local Pressed
+                            if Row.SearchButtons then
+                                for _, Button in Row.SearchButtons do
+                                    if PointInside(Point, Button.Items.Frame.Instance) then Pressed = Button break end
+                                end
+                            end
+                            Window:CloseSearch(Row, Input, Pressed)
+                            return
+                        end
+                    end
+                end
+            end
+            Window:CloseSearch()
+        end)
+        Library:Connect(UserInputService.InputEnded, function(Input)
+            local Pending = Search.Pending
+            if Pending and Pending.Press == Input then
+                Library:Delay(0, function()
+                    if Search.Pending == Pending then FinishSearch() end
+                end)
+            end
+        end)
+        Library:Connect(UserInputService.WindowFocusReleased, function()
+            if Window.SearchOpen then Window:CloseSearch() end
+            FinishSearch()
         end)
 
         function Window:PlayIntro()
@@ -6702,19 +6860,34 @@ local Library = { } do
         end
         Refresh()
     end
-    local function BuildStatusIcon(Parent, X, Config, Owner, HasValue)
+    -- Both presets use the same slot. Scale against the rendered label so the
+    -- gap stays consistent for short names, centered actions and zoomed menus.
+    local BadgeSize, BadgeGap = 26, 6
+    local function BuildStatusIcon(Config, Owner, HasValue)
         Config = NormalizeStatus(Config, HasValue)
         local Badge = { Config = Config, Kind = false, Visible = true }
+        local Label = Owner.Items.Label.Instance
+        local Offset = #Owner.StatusIcons * (BadgeSize + BadgeGap) + BadgeGap
         local Glyph = MakeImage({
-            Parent = Parent,
+            Parent = Label,
             Icon = "triangle-alert",
             Raw = StatusPresets.Warning.Color,
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, X, 0.5, 0),
-            Size = UDim2.fromOffset(20, 20),
+            Anchor = Vector2.new(0, 0.5),
+            Size = UDim2.fromOffset(BadgeSize, BadgeSize),
+            Fit = true,
             Z = 9
         })
-        FitControlIcon(Glyph, Parent, X, 16, false, HasValue and Owner.Items.Box.Instance or nil)
+        local function AlignToText()
+            local Width = Label.AbsoluteSize.X
+            local Edge = Width > 0 and math.clamp(Label.TextBounds.X / Width, 0, 1) or 1
+            if Label.TextXAlignment == Enum.TextXAlignment.Center then
+                Edge = (1 + Edge) / 2
+            end
+            Glyph.Instance.Position = UDim2.new(Edge, Offset, 0.5, 1)
+        end
+        Library:Connect(Label:GetPropertyChangedSignal("TextBounds"), AlignToText)
+        Library:Connect(Label:GetPropertyChangedSignal("AbsoluteSize"), AlignToText)
+        AlignToText()
         Badge.Instance = Glyph.Instance
         Badge.Items = { Icon = Glyph }
 
@@ -7333,6 +7506,7 @@ local Library = { } do
             UDim2.new(1, -71, 1, 0), 6, Menu.Code, Enum.TextXAlignment.Left)
         Items.Label.Instance.TextScaled = true
         Library:Create("UITextSizeConstraint", { Parent = Items.Label.Instance, MinTextSize = 12, MaxTextSize = 23 })
+        if RowData then RowData.SearchLabel, RowData.Name = Items.Label.Instance, LabelText end
         Items.Hit = MakeButton({ Parent = Row.Instance, Z = 8 })
         Toggle.Items = Items
 
@@ -7389,8 +7563,9 @@ local Library = { } do
         Toggle.StatusIcons = {}
         Toggle.SlotX = -12
         local function UpdateCompactWidth()
-            -- Swatches, hotkeys and status icons claim space at the right edge.
-            Items.Label.Instance.Size = UDim2.new(1, Toggle.SlotX - 61, 1, 0)
+            -- Keep hotkeys and swatches at the right, badges next to the name.
+            local Reserved = #Toggle.StatusIcons * (BadgeSize + BadgeGap)
+            Items.Label.Instance.Size = UDim2.new(1, Toggle.SlotX - 61 - Reserved, 1, 0)
         end
 
         local function TakeSlot(Width)
@@ -7401,10 +7576,9 @@ local Library = { } do
         end
 
         function Toggle:StatusIcon(Config)
-            -- Validate before reserving space so bad input leaves the layout intact.
-            Config = NormalizeStatus(Config, true)
-            local Badge = BuildStatusIcon(Row.Instance, TakeSlot(16), Config, self, true)
+            local Badge = BuildStatusIcon(Config, self, true)
             table.insert(self.StatusIcons, Badge)
+            UpdateCompactWidth()
             return Badge
         end
 
@@ -7868,26 +8042,52 @@ local Library = { } do
             Anchor = Vector2.new(0.5, 0.5),
             Pos = UDim2.new(0, 0, 0.5, 0),
             Size = UDim2.fromOffset(12, 12),
-            Color = "Text",
+            Raw = Menu.Paper:Lerp(Color3.new(1, 1, 1), 0.75),
             Round = 20,
             Z = 7
         })
 
+        -- A single soft pulse per grab. Never restart it on each value update.
+        local function Halo()
+            return MakeFrame({ Parent = Knob.Instance, Anchor = Vector2.new(0.5, 0.5),
+                Pos = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(12, 12),
+                Round = 24, Raw = Color3.new(1, 1, 1), Alpha = 1, Z = 6 })
+        end
+        local Inner, Outer = Halo(), Halo()
+        local Pulse = TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        function Knob:Flash()
+            local function Expand(Layer, Alpha, Width)
+                if Layer.Motion then Layer.Motion:Cancel() end
+                Layer.Instance.Size = UDim2.fromOffset(12, 12)
+                Layer.Instance.BackgroundTransparency = Alpha
+                Layer.Motion = Layer:Tween({ Size = UDim2.fromOffset(Width, Width), BackgroundTransparency = 1 }, Pulse)
+            end
+            Expand(Inner, 0.60, 23)
+            Expand(Outer, 0.79, 33)
+        end
         return Knob
     end
 
-    local function BuildSliderRow(Section, Name, Params)
+    local function BuildSliderRow(Section, Name, Params, IsRange)
         local Compact = rawget(Section, "Rows") ~= nil
         local Row, RowData = ControlRow(Section, Compact and 37 or 44, Name, Params, "sliders-horizontal")
         local Width = Section.Width
-        local TrackW = Width - 30
+        local Inset = IsRange and 23 or 15
+        local TrackW = Width - Inset * 2
         local Items = { Row = Row }
+        if IsRange then
+            Items.RangePlate = MakeFrame({
+                Parent = Row.Instance, Pos = UDim2.fromOffset(14, 2),
+                Size = UDim2.new(1, -28, 1, -4), Raw = Menu.Black,
+                Alpha = 0.26, Round = 7, Z = 4
+            })
+        end
 
         Items.Label = MakeText({
             Parent = Row.Instance,
             Text = Name,
             TextSize = 14,
-            Pos = UDim2.fromOffset(15, 3),
+            Pos = UDim2.fromOffset(Inset, 3),
             Size = UDim2.new(1, -120, 0, 20),
             Color = "Text",
             Truncate = true,
@@ -7910,22 +8110,22 @@ local Library = { } do
         Items.Track = MakeFrame({
             Parent = Row.Instance,
             Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 15, 0, Compact and 27 or 30),
-            Size = UDim2.new(1, -30, 0, 4),
-            Color = "Element",
+            Pos = UDim2.new(0, Inset, 0, Compact and 27 or 30),
+            Size = UDim2.new(1, -Inset * 2, 0, IsRange and 3 or 4),
+            Color = not IsRange and "Element" or nil,
+            Raw = IsRange and Menu.Ink or nil,
+            Alpha = IsRange and 0.80 or 0,
             Round = 20,
             Z = 5
         })
 
         Items.Fill = MakeFrame({
             Parent = Items.Track.Instance,
-            Size = UDim2.fromOffset(0, 4),
-            Color = "Accent",
+            Size = UDim2.new(0, 0, 1, 0),
+            Raw = IsRange and Menu.NavInk or Menu.Paper,
             Round = 20,
             Z = 6
         })
-
-
 
         Items.Hit = MakeButton({
             Parent = Row.Instance,
@@ -7939,10 +8139,11 @@ local Library = { } do
                 math.max(220, math.ceil(MeasureText(Name, 14, 2000, UiFont).X) + 120))
             Section:Reflow()
         end
-        local ValueWidth = Params.ValueWidth or (type(Params.Default) == "table" and 108 or 78)
+        local ValueWidth = Params.ValueWidth or (IsRange and 108 or 78)
+        if RowData then RowData.SearchLabel = Items.Label.Instance end
         Items.Value.Instance.Position = UDim2.new(1, -41, 0, 3)
         Items.Value.Instance.Size = UDim2.fromOffset(ValueWidth, 20)
-        Items.Label.Instance.Size = UDim2.new(1, -60 - ValueWidth, 0, 20)
+        Items.Label.Instance.Size = UDim2.new(1, -45 - Inset - ValueWidth, 0, 20)
         Items.ResetIcon = MakeImage({ Parent = Row.Instance, Icon = "rotate-ccw",
             Pos = UDim2.new(1, -29, 0, 5), Size = UDim2.fromOffset(14, 14), Color = "DimText", Z = 7 })
         Items.ResetHit = MakeButton({ Parent = Row.Instance, Pos = UDim2.new(1, -34, 0, 0),
@@ -8030,6 +8231,7 @@ local Library = { } do
         AttachDrag(Items.Hit, {
             OnGrab = function(Input)
                 Slider.Sliding = true
+                Items.Knob:Flash()
                 Apply(Input)
             end,
             OnMove = Apply,
@@ -8039,6 +8241,7 @@ local Library = { } do
         })
 
         function Slider:Reset()
+            Items.Knob:Flash()
             self:Set(self.Default)
         end
         Items.Reset = function() Slider:Reset() end
@@ -8075,12 +8278,39 @@ local Library = { } do
         Slider.MinGap = Params.MinGap or Slider.Decimals
         Slider.Default = Slider.Default or { Slider.Min, Slider.Max }
 
-        local Items = BuildSliderRow(Section, Slider.Name, Params)
-        local TrackW = Items.TrackWidth
-
+        local Items = BuildSliderRow(Section, Slider.Name, Params, true)
         Slider.Items = Items
-        Items.MinKnob = MakeKnob(Items.Track.Instance)
-        Items.MaxKnob = MakeKnob(Items.Track.Instance)
+        -- The selected interval is a single stroke. End markers only appear
+        -- during hover or drag and follow the ends of the fill automatically.
+        local function MakeEnd(Side)
+            return MakeFrame({
+                Parent = Items.Fill.Instance, Anchor = Vector2.new(0.5, 0.5),
+                Pos = UDim2.fromScale(Side, 0.5), Size = UDim2.fromOffset(3, 9),
+                Raw = Menu.Ink, Alpha = 1, Round = 2, Z = 7
+            })
+        end
+        Items.MinKnob, Items.MaxKnob = MakeEnd(0), MakeEnd(1)
+        local Hovering = false
+        local function RefreshEnds()
+            local function Show(End, Side)
+                local Alpha = Slider.Grabbing == Side and 0 or (Hovering and 0.25 or 1)
+                Library:StampResting(End.Instance, "BackgroundTransparency", Alpha)
+                End:Tween({ BackgroundTransparency = Alpha }, SlideInfo)
+            end
+            Show(Items.MinKnob, "Min")
+            Show(Items.MaxKnob, "Max")
+        end
+        Items.Hit:OnHover(function()
+            Hovering = true
+            RefreshEnds()
+        end, function()
+            Hovering = false
+            RefreshEnds()
+        end)
+        local function Display()
+            return FormatSliderNumber(Slider.Value[1]) .. Slider.Suffix .. " – "
+                .. FormatSliderNumber(Slider.Value[2]) .. Slider.Suffix
+        end
 
         local function Normalize(Value)
             local Span = Slider.Max - Slider.Min
@@ -8115,13 +8345,7 @@ local Library = { } do
                 Size = UDim2.new(MaxF - MinF, 0, 1, 0)
             }, Info, Items.Fill.Instance)
 
-            Library:Tween({ Position = UDim2.new(MinF, 0, 0.5, 0) }, Info, Items.MinKnob.Instance)
-            Library:Tween({ Position = UDim2.new(MaxF, 0, 0.5, 0) }, Info, Items.MaxKnob.Instance)
-
-            local Text = FormatSliderNumber(MinValue) .. Slider.Suffix
-            Text = Text .. " - " .. FormatSliderNumber(MaxValue) .. Slider.Suffix
-
-            if Items.SetValueText then Items.SetValueText(Text) else Items.Value.Instance.Text = Text end
+            Items.SetValueText(Display())
             Library:SafeCall(Slider.Callback, Slider.Value)
         end
 
@@ -8142,9 +8366,7 @@ local Library = { } do
                     if Low ~= Slider.Value[1] or High ~= Slider.Value[2] then Slider:Set(Low, High) end
                 end
             end,
-            function()
-                return FormatSliderNumber(Slider.Value[1]) .. Slider.Suffix .. " - " .. FormatSliderNumber(Slider.Value[2]) .. Slider.Suffix
-            end)
+            Display)
 
         local function Apply(Input)
             local Point = AxisFraction(Input, Items.Track.Instance, "X")
@@ -8163,12 +8385,14 @@ local Library = { } do
                 local MinF = Normalize(Slider.Value[1])
                 local MaxF = Normalize(Slider.Value[2])
 
-                Slider.Grabbing = math.abs(Point - MinF) <= math.abs(Point - MaxF) and "Min" or "Max"
+                Slider.Grabbing = Point <= (MinF + MaxF) * 0.5 and "Min" or "Max"
+                RefreshEnds()
                 Apply(Input)
             end,
             OnMove = Apply,
             OnRelease = function()
                 Slider.Grabbing = nil
+                RefreshEnds()
             end
         })
 
@@ -8225,6 +8449,7 @@ local Library = { } do
             Z = 5
         })
 
+        if RowData then RowData.SearchLabel = Items.Label.Instance end
         local function RefreshFieldGeometry()
             local Scale = Library:GetScreenScale()
             local Bounds, Origin = Row.Instance.AbsoluteSize, Row.Instance.AbsolutePosition
@@ -8303,7 +8528,7 @@ local Library = { } do
     function Menu.Choice(Host, Params, Choice)
         local Heading = Params.ShowLabel ~= false and Params.Name ~= nil and Params.Name ~= ""
         local Top = Heading and 24 or 0
-        local Row = ControlRow(Host, Top + 38, Choice.Name, { Icon = false, Description = Params.Description })
+        local Row, RowData = ControlRow(Host, Top + 38, Choice.Name, { Icon = false, Description = Params.Description })
         local Items = { Row = Row }
         Choice.Items = Items
         if Heading then
@@ -8321,6 +8546,7 @@ local Library = { } do
         Items.Selected = Menu.Text(Clip.Instance, "", 26, Color3.new(1, 1, 1), UDim2.fromOffset(0, 0),
             UDim2.fromScale(1, 1), 7)
         Items.Selected.Instance.TextScaled = true
+        if RowData then RowData.SearchLabel = (Items.Label or Items.Selected).Instance end
         Library:Create("UITextSizeConstraint", { Parent = Items.Selected.Instance, MinTextSize = 13, MaxTextSize = 26 })
 
         local Index = 0
@@ -8548,6 +8774,7 @@ local Library = { } do
             Width = Self.Width
         }
 
+        if Data then Data.SearchButtons = Group.Buttons end
         Group.CaptionHeight = DescriptionHeight(Params.Description, Self.Width - 24)
         Group.Caption = DescriptionLabel(Row.Instance, Params.Description, 12, 32, Group.CaptionHeight, 6)
         if Group.CaptionHeight > 0 then
@@ -8662,9 +8889,8 @@ local Library = { } do
         Items.Label.Instance.Active = false
         Button.Items = Items
         function Button:StatusIcon(Config)
-            Config = NormalizeStatus(Config, false)
-            local Badge = BuildStatusIcon(Items.Frame.Instance, -10 - self.StatusWidth, Config, self, false)
-            self.StatusWidth += 28
+            local Badge = BuildStatusIcon(Config, self, false)
+            self.StatusWidth += BadgeSize + BadgeGap
             Items.Label.Instance.Size = UDim2.new(1, (self.TextOnly and 0 or -28) - self.StatusWidth, 1, 0)
             table.insert(self.StatusIcons, Badge)
             Group:Reflow()
@@ -8721,9 +8947,10 @@ local Library = { } do
             Items = { }
         }
 
-        local Items
+        local Items, InputRow
         if Params.ShowLabel == false then
-            local Row = ControlRow(Section, 38, Textbox.Name, { Icon = false, Description = Params.Description })
+            local Row, Data = ControlRow(Section, 38, Textbox.Name, { Icon = false, Description = Params.Description })
+            InputRow = Data
             local Box = MakeFrame({ Parent = Row.Instance, Pos = UDim2.fromOffset(15, 0),
                 Size = UDim2.new(1, -30, 1, -6), Z = 5 })
             Items = { Row = Row, Box = Box }
@@ -8748,6 +8975,7 @@ local Library = { } do
         })
 
         Textbox.Items = Items
+        if InputRow then InputRow.SearchLabel = Items.Input.Instance end
 
         function Textbox:Set(Value)
             Textbox.Value = tostring(Value)
@@ -8809,7 +9037,7 @@ local Library = { } do
             Items = { }
         }
 
-        local Row = ControlRow(Section, 32, Keybind.Name, Params, "keyboard")
+        local Row, RowData = ControlRow(Section, 32, Keybind.Name, Params, "keyboard")
         local Items = { Row = Row }
 
         Items.Label = MakeText({
@@ -8857,6 +9085,7 @@ local Library = { } do
         end)
 
         Keybind.Items = Items
+        if RowData then RowData.SearchLabel = Items.Label.Instance end
         Keybind.SourceInstance = Row.Instance
 
         local PanelW = 170
@@ -8999,7 +9228,7 @@ local Library = { } do
             Items = { }
         }
 
-        local Row = ControlRow(Section, 32, Colorpicker.Name, Params, "palette")
+        local Row, RowData = ControlRow(Section, 32, Colorpicker.Name, Params, "palette")
         local Items = { Row = Row }
 
         Items.Label = MakeText({
@@ -9014,13 +9243,28 @@ local Library = { } do
             Z = 5
         })
 
-        Items.Swatch = MakeSwatch(Row.Instance, -13, Colorpicker.Default, 5)
+        Items.Swatch = MakeSwatch(Row.Instance, 0, Colorpicker.Default, 5)
         Items.Hex = MakeText({
-            Parent = Row.Instance, Anchor = Vector2.new(1, 0.5), Pos = UDim2.new(1, -42, 0.5, 0),
-            Size = UDim2.fromOffset(66, 20), Align = Enum.TextXAlignment.Right, Color = "DimText",
+            Parent = Row.Instance, Anchor = Vector2.new(0, 0.5),
+            Size = UDim2.fromOffset(66, 20), Align = Enum.TextXAlignment.Left, Color = "DimText",
             Text = "", TextSize = 12, Z = 5
         })
+        -- Limit the caption first, then place the chip 8 units after its rendered text.
+        local Caption = Items.Label.Instance
+        local Chip = Items.Swatch.Halo.Instance
+        Chip.AnchorPoint = Vector2.new(0, 0.5)
+        local function LayoutColor()
+            local Width = Caption.AbsoluteSize.X
+            local End = Width > 0 and math.clamp(Caption.TextBounds.X / Width, 0, 1) or 0
+            local Offset = 14 + 8 - 122 * End
+            Chip.Position = UDim2.new(End, Offset, 0.5, 0)
+            Items.Hex.Instance.Position = UDim2.new(End, Offset + 26, 0.5, 0)
+        end
+        Library:Connect(Caption:GetPropertyChangedSignal("TextBounds"), LayoutColor)
+        Library:Connect(Caption:GetPropertyChangedSignal("AbsoluteSize"), LayoutColor)
+        LayoutColor()
         Colorpicker.Items = Items
+        if RowData then RowData.SearchLabel = Items.Label.Instance end
 
         local Picker = MakeColorPopup(function()
             return Items.Swatch.Halo.Instance
@@ -9073,7 +9317,7 @@ local Library = { } do
             Items = { }
         }
 
-        local Row = ControlRow(Section, 24, Label.Name, Params)
+        local Row, RowData = ControlRow(Section, 24, Label.Name, Params)
 
         Label.Items.Text = MakeText({
             Parent = Row.Instance,
@@ -9087,8 +9331,10 @@ local Library = { } do
             Z = 5
         })
 
+        if RowData then RowData.SearchLabel = Label.Items.Text.Instance end
         function Label:Set(Text)
             Label.Items.Text.Instance.Text = tostring(Text)
+            if RowData then RowData.Name = tostring(Text) end
         end
 
         return setmetatable(Label, Library)
@@ -9110,7 +9356,7 @@ local Library = { } do
         local BodyBounds = MeasureText(Paragraph.Content, 14, Width, UiFont)
         local Total = TitleBounds.Y + BodyBounds.Y + 16
 
-        local Row = ControlRow(Section, Total, Paragraph.Title .. " " .. Paragraph.Content, Params)
+        local Row, RowData = ControlRow(Section, Total, Paragraph.Title .. " " .. Paragraph.Content, Params)
 
         local function Block(Text, TextSize, Y, Height, Color)
             local Item = MakeText({
@@ -9129,6 +9375,7 @@ local Library = { } do
         end
 
         Paragraph.Items.Title = Block(Paragraph.Title, 15, 6, TitleBounds.Y, "Text")
+        if RowData then RowData.SearchLabel = Paragraph.Items.Title.Instance end
         Paragraph.Items.Body = Block(Paragraph.Content, 14, TitleBounds.Y + 8, BodyBounds.Y, "DimText")
 
         function Paragraph:SetTitle(Text)
@@ -10157,23 +10404,18 @@ local Library = { } do
             Z = 65
         })
         Root.Instance.Active = false
+        Root.Stroke = Menu.EdgeStroke(Root.Instance, Menu.Edge, 2)
 
         local Header = MakeFrame({
             Parent = Root.Instance,
             Size = UDim2.new(1, 0, 0, HeaderHeight),
-            Raw = HudHeaderColor(),
+            Raw = Menu.Black,
             Z = 66
-        }):AddToTheme({ BackgroundColor3 = HudHeaderColor })
-        local Title = MakeText({
-            Parent = Header.Instance,
-            Text = tostring(Params.Name or Params.Title or "Actions list"),
-            TextSize = 13,
-            Size = UDim2.new(1, -12, 1, 0),
-            Pos = UDim2.fromOffset(12, 0),
-            Align = Enum.TextXAlignment.Left,
-            Truncate = true,
-            Z = 67
         })
+        MakeFrame({ Parent = Header.Instance, Raw = Menu.Outline, Z = 67,
+            Pos = UDim2.new(0, 0, 1, -2), Size = UDim2.new(1, 0, 0, 2) })
+        local Title = Menu.Text(Header.Instance, tostring(Params.Name or Params.Title or "Actions list"),
+            17, Menu.NavInk, UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1), 67, Menu.Round)
         Title.Instance.Active = false
         CenterHudTitle(Title, Header)
 
@@ -10181,12 +10423,12 @@ local Library = { } do
             Parent = Root.Instance,
             Pos = UDim2.fromOffset(0, HeaderHeight),
             Size = UDim2.new(1, 0, 1, -HeaderHeight),
-            Color = "Background",
+            Raw = Menu.Bar,
             Clip = true,
             Z = 66
         })
         Body.Instance.Active = false
-        SetRest(Body.Instance, "BackgroundTransparency", 0.12)
+        SetRest(Body.Instance, "BackgroundTransparency", 0.25)
 
         local Padding = Library:Create("UIPadding", {
             Parent = Body.Instance,
@@ -10335,9 +10577,9 @@ local Library = { } do
             Order += 1
             local Prefix = Status == "warn" and "[!] "
                 or Status == "error" and "[-] " or "[+] "
-            local TextColor = Status == "warn" and Color3.fromRGB(244, 179, 106)
-                or Status == "error" and Color3.fromRGB(244, 140, 137)
-                or nil
+            local TextColor = Status == "warn" and StatusPresets.Warning.Color
+                or Status == "error" and Color3.fromRGB(255, 139, 162)
+                or Menu.Ink
 
             local Slot = MakeFrame({
                 Parent = Body.Instance,
@@ -10359,13 +10601,8 @@ local Library = { } do
             Label.Instance.Active = false
             Label.Instance.AutomaticSize = Enum.AutomaticSize.None
             Label.Instance.TextYAlignment = Enum.TextYAlignment.Top
-            Label:ChangeItemTheme({
-                TextColor3 = function()
-                    -- Keep the log palette independent of the menu accent/theme.
-                    return TextColor or Library.Theme.Text
-                end
-            })
-            Label.Instance.TextColor3 = Library.ThemeMap[Label.Instance].Properties.TextColor3()
+            Label:ChangeItemTheme({ TextColor3 = function() return TextColor end })
+            Label.Instance.TextColor3 = TextColor
             SetRest(Label.Instance, "TextTransparency", 0)
 
             local Lifetime = math.max(0, tonumber(Duration) or DefaultDuration)
@@ -10380,6 +10617,8 @@ local Library = { } do
                 Z = 68
             })
             Timer.Instance.Active = false
+            Timer:ChangeItemTheme({ TextColor3 = function() return Menu.NavInk end })
+            Timer.Instance.TextColor3 = Menu.NavInk
             Timer.Instance.TextYAlignment = Enum.TextYAlignment.Top
             SetRest(Timer.Instance, "TextTransparency", 0)
 
@@ -10389,6 +10628,8 @@ local Library = { } do
                 Align = Enum.TextXAlignment.Right, Z = 68
             })
             Repeat.Instance.Active = false
+            Repeat:ChangeItemTheme({ TextColor3 = function() return Menu.Paper end })
+            Repeat.Instance.TextColor3 = Menu.Paper
             Repeat.Instance.TextYAlignment = Enum.TextYAlignment.Top
             Repeat.Instance.Visible = false
             SetRest(Repeat.Instance, "TextTransparency", 0)
@@ -10516,6 +10757,7 @@ local Library = { } do
             local BootVisible = Session and not Session.Completed and Session.Actions == self
             Bool = BootVisible or (Bool == true and (not self.OwnerWindow or self.OwnerWindow.ShowArrayList ~= false))
             self.Visible = Bool
+            self:UpdateDragging()
             if Visible == Bool then return end
             Visible = Bool
             for _, Row in Rows do
@@ -10532,8 +10774,21 @@ local Library = { } do
 
         Actions.Instance = Root.Instance
         table.insert(Library.ActionPanels, Actions)
-        -- Only the header receives drag input; the body and rows pass clicks on.
-        Root:MakeDraggable(Header.Instance)
+        Actions.DragHeader = Header.Instance
+        local function CanDrag(Input)
+            local Window = Actions.OwnerWindow
+            if not Window or not Window.IsOpen or not Actions.Visible or not Root.Instance.Visible then return false end
+            if Input.UserInputType == Enum.UserInputType.Touch then return true end
+            local Cursor = Library.CursorSupport
+            return Cursor.Active and Cursor.Virtual
+        end
+        local StopDrag = Root:MakeDraggable(Header.Instance, "Render", nil, CanDrag)
+        function Actions:UpdateDragging()
+            local Enabled = self.Visible and self.OwnerWindow and self.OwnerWindow.IsOpen == true
+            Header.Instance.Active = Enabled == true
+            if not Enabled then StopDrag() end
+        end
+        Actions:UpdateDragging()
 
         if Visible then
             Root:FadeDescendants(true)
