@@ -3756,47 +3756,64 @@ local Library = { } do
         local Swatch = { }
         local Base = Z or 3
 
+        -- Keep the original layout and click target, with no tinted backing.
         Swatch.Halo = MakeFrame({
             Parent = Parent,
             Anchor = Vector2.new(1, 0.5),
             Pos = UDim2.new(1, RightOffset, 0.5, 0),
             Size = UDim2.fromOffset(20, 20),
-            Round = 4,
             Z = Base
         })
-
-        Swatch.Halo.Instance.BackgroundColor3 = Default
-        SetRest(Swatch.Halo.Instance, "BackgroundTransparency", 0.72)
 
         Swatch.Core = MakeFrame({
             Parent = Swatch.Halo.Instance,
             Anchor = Vector2.new(0.5, 0.5),
-            Pos = UDim2.new(0.5, 0, 0.5, 0),
-            Size = UDim2.fromOffset(14, 14),
+            Pos = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(16, 16),
             Raw = Default,
             Round = 3,
             Z = Base + 1
         })
-
-        Swatch.Hit = MakeButton({
-            Parent = Swatch.Halo.Instance,
+        Swatch.Rim = Menu.EdgeStroke(Swatch.Core.Instance, Menu.Black, 2)
+        -- Restrict the reflection to the top edge so the center shows the exact color.
+        Swatch.Glint = MakeFrame({
+            Parent = Swatch.Core.Instance,
+            Anchor = Vector2.new(0.5, 0),
+            Pos = UDim2.new(0.5, 0, 0, 1),
+            Size = UDim2.fromOffset(12, 1),
+            Raw = Color3.new(1, 1, 1), Alpha = 0.55,
             Z = Base + 2
         })
+        Library:Create("UIGradient", {
+            Parent = Swatch.Glint.Instance,
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.32, 0),
+                NumberSequenceKeypoint.new(1, 1)
+            })
+        })
+        Swatch.Hit = MakeButton({ Parent = Swatch.Halo.Instance, Z = Base + 3 })
 
         function Swatch:SetColor(Color, Alpha)
             Alpha = Alpha or 0
-
-            Library:StampResting(Swatch.Core.Instance, "BackgroundTransparency", Alpha)
-            Library:StampResting(Swatch.Halo.Instance, "BackgroundTransparency", 0.72)
-
-            Swatch.Halo:Tween({ BackgroundColor3 = Color })
-            Swatch.Core:Tween({
-                BackgroundColor3 = Color,
-                BackgroundTransparency = Alpha
-            })
-
+            self.Core.Instance.BackgroundColor3 = Color
+            SetRest(self.Core.Instance, "BackgroundTransparency", Alpha)
+            SetRest(self.Glint.Instance, "BackgroundTransparency", 0.55 + 0.45 * Alpha)
         end
 
+        function Swatch:BindPicker(Picker)
+            local Hovered = false
+            local Info = TweenInfo.new(0.13, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out)
+            local function Refresh()
+                local Color = Picker.IsOpen and Menu.Ink or (Hovered and Menu.NavInk or Menu.Black)
+                self.Rim:Tween({ Color = Color }, Info)
+            end
+            Picker.OnState = Refresh
+            self.Hit:OnHover(function() Hovered = true Refresh() end,
+                function() Hovered = false Refresh() end)
+            self.Hit:Connect("MouseButton1Down", function()
+                Picker:SetOpen(not Picker.IsOpen)
+            end)
+        end
         return Swatch
     end
 
@@ -3811,218 +3828,285 @@ local Library = { } do
             Debounce = false
         }
 
-        local Items = { }
-        local Level = 120
-        local Field = 150
-        local PanelW = Field + 32
-        local CursorSize = 14
-        local CursorThickness = 2
-
+        local Items = { Inputs = {}, Tabs = {}, Captions = {} }
+        Picker.Items, Picker.Format = Items, "HEX"
+        local Level, Pad, Width = 120, 12, 186
+        local PanelW = Width + 2 * Pad
+        local Face = Font.fromEnum(Enum.Font.SourceSansSemibold)
+        local White = Color3.new(1, 1, 1)
         Items.Window = MakeFrame({
-            Parent = Library.UnusedHolder.Instance,
-            Size = UDim2.fromOffset(PanelW, Field + 126),
-            Raw = Menu.Bar,
-            Z = Level
+            Parent = Library.UnusedHolder.Instance, Size = UDim2.fromOffset(PanelW, 312),
+            Raw = Menu.Bar, Round = 5, Z = Level
         })
-        Items.Window.Stroke = Menu.EdgeStroke(Items.Window.Instance, "Edge", 2)
+        local Panel = Items.Window.Instance
+        Items.Window.Stroke = Menu.EdgeStroke(Panel, "Edge", 2)
+        Panel.Visible = false
 
-        Items.Window.Instance.Visible = false
+        local Header = MakeFrame({ Parent = Panel, Raw = Menu.Black, Size = UDim2.new(1, 0, 0, 28),
+            Round = 4, Z = Level + 1 })
+        local Rule = MakeFrame({ Parent = Panel, Raw = Menu.Edge, Pos = UDim2.fromOffset(0, 27),
+            Size = UDim2.new(1, 0, 0, 1), Z = Level + 2 })
+        Menu.Watch("Edge", Rule.Instance, "BackgroundColor3")
+        Items.Preview = MakeFrame({ Parent = Header.Instance, Pos = UDim2.fromOffset(Pad, 7),
+            Size = UDim2.fromOffset(14, 14), Raw = White, Round = 3, Z = Level + 2 })
+        Items.Title = Menu.Text(Header.Instance, Title or "Color", 16, Menu.Ink, UDim2.fromOffset(34, 0),
+            UDim2.new(1, -65, 1, 0), Level + 2, Menu.Round, Enum.TextXAlignment.Left)
+        Items.Close = MakeButton({ Parent = Header.Instance, Pos = UDim2.new(1, -30, 0, 0),
+            Size = UDim2.fromOffset(30, 27), Z = Level + 3 })
+        Menu.Text(Items.Close.Instance, "×", 22, Menu.Paper, UDim2.fromOffset(0, -1),
+            UDim2.fromScale(1, 1), Level + 4, Face)
+        Items.Close:Connect("Activated", function() Picker:SetOpen(false) end)
 
         Items.Field = Library:Create("ImageButton", {
-            Parent = Items.Window.Instance,
-            AutoButtonColor = false,
-            BackgroundColor3 = Color3.fromRGB(255, 0, 0),
-            Position = UDim2.fromOffset(16, 16),
-            Size = UDim2.fromOffset(Field, Field),
-            ZIndex = Level + 1,
-            BorderSizePixel = 0
+            Parent = Panel, AutoButtonColor = false, BackgroundColor3 = White,
+            Position = UDim2.fromOffset(Pad, 39), Size = UDim2.fromOffset(Width, 128),
+            ZIndex = Level + 1, BorderSizePixel = 0
         })
-
-        Corner(Items.Field.Instance, 8)
-
-        Items.Tint = MakeFrame({
-            Parent = Items.Field.Instance,
-            Size = UDim2.new(1, 0, 1, 0),
-            Raw = Color3.new(1, 1, 1),
-            Round = 8,
-            Z = Level + 2
-        })
-
-        Library:Create("UIGradient", {
-            Parent = Items.Tint.Instance,
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0),
-                NumberSequenceKeypoint.new(1, 1)
-            })
-        })
-
-        Items.Shade = MakeFrame({
-            Parent = Items.Field.Instance,
-            Size = UDim2.new(1, 0, 1, 0),
-            Raw = Color3.new(0, 0, 0),
-            Round = 8,
-            Z = Level + 3
-        })
-
-        Library:Create("UIGradient", {
-            Parent = Items.Shade.Instance,
-            Rotation = 90,
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 1),
-                NumberSequenceKeypoint.new(1, 0)
-            })
-        })
-
-        local function MakeCursor(Parent, Pos, Z)
-            local Cursor = MakeFrame({
-                Parent = Parent,
-                Anchor = Vector2.new(0.5, 0.5),
-                Pos = Pos,
-                Size = UDim2.fromOffset(CursorSize, CursorSize),
-                Raw = Color3.new(1, 1, 1),
-                Alpha = 1,
-                Round = 20,
-                Z = Z
-            })
-
-            Library:Create("UIStroke", {
-                Parent = Cursor.Instance,
-                Color = Color3.new(1, 1, 1),
-                Thickness = CursorThickness
-            })
-
-            return Cursor
+        Corner(Items.Field.Instance, 4)
+        Menu.EdgeStroke(Items.Field.Instance, Menu.Black, 1)
+        local function Overlay(Color, Rotation, From, To, Z)
+            local Layer = MakeFrame({ Parent = Items.Field.Instance, Raw = Color,
+                Size = UDim2.fromScale(1, 1), Round = 4, Z = Z })
+            Library:Create("UIGradient", { Parent = Layer.Instance, Rotation = Rotation,
+                Transparency = NumberSequence.new(From, To) })
+            return Layer
         end
+        Items.Tint = Overlay(White, 0, 0, 1, Level + 2)
+        Items.Shade = Overlay(Color3.new(0, 0, 0), 90, 1, 0, Level + 3)
 
-        Items.FieldCursor = MakeCursor(
-            Items.Field.Instance,
-            UDim2.new(0.5, 0, 0.5, 0),
-            Level + 4
-        )
+        -- The selected pixel stays visible through the double-outline sight.
+        local Center = Vector2.new(0.5, 0.5)
+        Items.FieldCursor = MakeFrame({ Parent = Items.Field.Instance, Anchor = Center,
+            Size = UDim2.fromOffset(13, 13), Round = 3, Z = Level + 4 })
+        Menu.EdgeStroke(Items.FieldCursor.Instance, Menu.Black, 2)
+        local Inner = MakeFrame({ Parent = Items.FieldCursor.Instance, Anchor = Center,
+            Pos = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(9, 9), Round = 2, Z = Level + 5 })
+        Menu.EdgeStroke(Inner.Instance, Menu.Ink, 2)
 
+        -- Narrow handles and a full-height hit target for touch and virtual input.
         local function MakeBar(Y)
-            local Bar = Library:Create("ImageButton", {
-                Parent = Items.Window.Instance,
-                AutoButtonColor = false,
-                Position = UDim2.fromOffset(16, Y),
-                Size = UDim2.fromOffset(Field, 10),
-                ZIndex = Level + 1,
-                BorderSizePixel = 0,
-                BackgroundColor3 = Color3.new(1, 1, 1)
-            })
+            local Hit = MakeButton({ Parent = Panel, Pos = UDim2.fromOffset(Pad, Y - 12),
+                Size = UDim2.fromOffset(Width, 24), Z = Level + 1 })
+            local Track = MakeFrame({ Parent = Hit.Instance, Pos = UDim2.fromOffset(0, 8),
+                Size = UDim2.fromOffset(Width, 8), Raw = Menu.Black, Round = 3, Z = Level + 2 })
+            local Strip = MakeFrame({ Parent = Track.Instance, Size = UDim2.fromScale(1, 1),
+                Raw = White, Round = 3, Z = Level + 4 })
+            local Thumb = MakeFrame({ Parent = Hit.Instance, Anchor = Center, Size = UDim2.fromOffset(6, 15),
+                Raw = Menu.Paper, Round = 2, Z = Level + 5 })
+            Menu.EdgeStroke(Thumb.Instance, Menu.Black, 2)
+            return Hit, Thumb, Strip.Instance, Track.Instance
+        end
+        local HueStrip, AlphaStrip, AlphaTrack
+        Items.HueBar, Items.HueCursor, HueStrip = MakeBar(181)
+        local Spectrum = {}
+        for Index = 0, 6 do
+            Spectrum[Index + 1] = ColorSequenceKeypoint.new(Index / 6, Color3.fromHSV(Index / 6, 1, 1))
+        end
+        Library:Create("UIGradient", { Parent = HueStrip, Color = ColorSequence.new(Spectrum) })
+        Menu.Text(Panel, "Transparency", 15, Menu.NavInk, UDim2.fromOffset(Pad, 192),
+            UDim2.fromOffset(126, 18), Level + 1, Face, Enum.TextXAlignment.Left)
+        Items.AlphaValue = Menu.Text(Panel, "0%", 15, Menu.Ink, UDim2.fromOffset(Pad + 126, 192),
+            UDim2.fromOffset(60, 18), Level + 1, Face, Enum.TextXAlignment.Right)
+        Items.AlphaBar, Items.AlphaCursor, AlphaStrip, AlphaTrack = MakeBar(222)
 
-            Corner(Bar.Instance, 5)
+        -- A small checker behind the transparency ramp, using only native gradients.
+        local Light, Dark = Color3.fromRGB(166, 166, 172), Color3.fromRGB(84, 84, 92)
+        local Stops = { ColorSequenceKeypoint.new(0, Light) }
+        for Index = 1, 9 do
+            table.insert(Stops, ColorSequenceKeypoint.new(Index / 10 - 0.001, Light))
+            table.insert(Stops, ColorSequenceKeypoint.new(Index / 10 + 0.001, Dark))
+            Light, Dark = Dark, Light
+        end
+        table.insert(Stops, ColorSequenceKeypoint.new(1, Light))
+        local Checks = ColorSequence.new(Stops)
+        for Row = 0, 1 do
+            for Col = 0, 3 do
+                local Tile = MakeFrame({ Parent = AlphaTrack, Pos = UDim2.fromScale(Col / 4, Row / 2),
+                    Size = UDim2.fromScale(0.25, 0.5), Raw = White, Z = Level + 3 })
+                Library:Create("UIGradient", { Parent = Tile.Instance, Color = Checks, Rotation = Row * 180 })
+            end
+        end
+        Library:Create("UIGradient", { Parent = AlphaStrip, Transparency = NumberSequence.new(0, 1) })
 
-            local Cursor = MakeCursor(
-                Bar.Instance,
-                UDim2.new(1, 0, 0.5, 0),
-                Level + 3
-            )
-
-            return Bar, Cursor
+        local Formats = { "HEX", "RGB", "HSV" }
+        local Switch = MakeFrame({ Parent = Panel, Raw = Menu.Black, Pos = UDim2.fromOffset(Pad, 239),
+            Size = UDim2.fromOffset(Width, 28), Round = 7, Z = Level + 1 })
+        Items.Indicator = MakeFrame({ Parent = Switch.Instance, Pos = UDim2.fromOffset(2, 2),
+            Size = UDim2.new(1 / 3, -4, 1, -4), Raw = Menu.Selected, Round = 5, Z = Level + 2 })
+        Menu.Watch("Selected", Items.Indicator.Instance, "BackgroundColor3")
+        for Index, Name in Formats do
+            local Tab = MakeButton({ Parent = Switch.Instance, Pos = UDim2.fromScale((Index - 1) / 3, 0),
+                Size = UDim2.fromScale(1 / 3, 1), Z = Level + 3 })
+            Menu.Text(Tab.Instance, Name, 15, Menu.Ink, UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1),
+                Level + 4, Face)
+            Items.Tabs[Name] = Tab
+            Tab:Connect("Activated", function() Picker:SetFormat(Name) end)
+        end
+        local function MakeEntry(Parent, X, W, Inset)
+            local Box = MakeFrame({ Parent = Parent, Pos = UDim2.fromOffset(X, 0), Raw = Menu.Black,
+                Size = UDim2.fromOffset(W, 28), Round = 5, Clip = true, Z = Level + 2 })
+            local Input = MakeInput({ Parent = Box.Instance, Pos = UDim2.fromOffset(Inset, 0),
+                Size = UDim2.new(1, -Inset - 2, 1, 0), TextSize = 15, Truncate = true,
+                Align = Enum.TextXAlignment.Center, Z = Level + 3 })
+            Input.Instance.FontFace = Face
+            Input:ChangeItemTheme({ TextColor3 = function() return Menu.Ink end })
+            Input.Instance.TextColor3 = Menu.Ink
+            return Input, Box
+        end
+        Items.Hex = MakeFrame({ Parent = Panel, Pos = UDim2.fromOffset(Pad, 273),
+            Size = UDim2.fromOffset(Width, 28), Z = Level + 1 })
+        Items.HexInput = MakeEntry(Items.Hex.Instance, 0, Width, 2)
+        Items.HexInput.Instance.FontFace = Menu.Code
+        Items.Channels = MakeFrame({ Parent = Panel, Pos = UDim2.fromOffset(Pad, 273),
+            Size = UDim2.fromOffset(Width, 28), Z = Level + 1 })
+        Items.Channels.Instance.Visible = false
+        for Index = 1, 3 do
+            local Input, Box = MakeEntry(Items.Channels.Instance, (Index - 1) * 64, 58, 15)
+            Items.Inputs[Index] = Input
+            Items.Captions[Index] = Menu.Text(Box.Instance, "", 13, Menu.NavInk, UDim2.fromOffset(2, 0),
+                UDim2.fromOffset(14, 28), Level + 3, Face)
         end
 
-        Items.HueBar, Items.HueCursor = MakeBar(Field + 30)
-
-        Library:Create("UIGradient", {
-            Parent = Items.HueBar.Instance,
-            Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
-                ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
-                ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
-                ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255)),
-                ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
-                ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0))
-            })
-        })
-
-        Items.AlphaValue = MakeText({
-            Parent = Items.Window.Instance, Text = "Transparency: 0%", TextSize = 11,
-            Color = "DimText", Pos = UDim2.fromOffset(16, Field + 46),
-            Size = UDim2.fromOffset(Field, 14), Z = Level + 1
-        })
-        Items.AlphaBar, Items.AlphaCursor = MakeBar(Field + 66)
-
-        local AlphaGradient = Library:Create("UIGradient", {
-            Parent = Items.AlphaBar.Instance,
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0),
-                NumberSequenceKeypoint.new(1, 1)
-            })
-        })
-
-        Items.Hex = MakeFrame({
-            Parent = Items.Window.Instance,
-            Pos = UDim2.fromOffset(16, Field + 88),
-            Size = UDim2.fromOffset(Field, 26),
-            Color = "Element",
-            Round = 5,
-            Clip = true,
-            Z = Level + 1
-        })
-
-        Items.HexInput = MakeInput({
-            Parent = Items.Hex.Instance,
-            Text = "#FFFFFF",
-            Placeholder = "#FFFFFF",
-            Pos = UDim2.fromOffset(9, 0),
-            Size = UDim2.new(1, -18, 1, 0),
-            TextSize = 14,
-            Z = Level + 2
-        })
-
-        local Grabbing = nil
-        local SlideInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-
-        local function Refresh(Instant)
-            Picker.Color = Color3.fromHSV(Picker.Hue, Picker.Saturation, Picker.Value)
-
-            local Pure = Color3.fromHSV(Picker.Hue, 1, 1)
-            local Info = Instant and TweenInfo.new(0) or SlideInfo
-
-            Items.AlphaValue.Instance.Text = "Transparency: " .. tostring(math.floor(Picker.Transparency * 100 + 0.5)) .. "%"
-            AlphaGradient.Instance.Color = ColorSequence.new(Picker.Color)
-            Library:Tween({ BackgroundColor3 = Pure }, Info, Items.Field.Instance)
-
-            Library:Tween({
-                Position = UDim2.new(Picker.Saturation, 0, 1 - Picker.Value, 0)
-            }, Info, Items.FieldCursor.Instance)
-
-            Library:Tween({ Position = UDim2.new(Picker.Hue, 0, 0.5, 0) }, Info, Items.HueCursor.Instance)
-            Library:Tween({ Position = UDim2.new(Picker.Transparency, 0, 0.5, 0) }, Info, Items.AlphaCursor.Instance)
-
-            if not Items.HexInput.Instance:IsFocused() then
-                Items.HexInput.Instance.Text = "#" .. string.upper(Picker.Color:ToHex())
+        local Editing, Grabbing
+        local function Channel(Index)
+            if Picker.Format == "RGB" then
+                local C = Picker.Color
+                return math.round((Index == 1 and C.R or Index == 2 and C.G or C.B) * 255)
             end
+            if Index == 1 then return math.round(Picker.Hue * 360) end
+            return math.round((Index == 2 and Picker.Saturation or Picker.Value) * 100)
+        end
 
-            Library:SafeCall(OnChanged, Picker.Color, Picker.Transparency)
+        local function DrawInputs()
+            if Picker.Format == "HEX" then
+                if not Editing then Items.HexInput.Instance.Text = "#" .. string.upper(Picker.Color:ToHex()) end
+                return
+            end
+            for Index, Input in Items.Inputs do
+                if not Editing or Editing.Input ~= Input then
+                    local Unit = Picker.Format == "HSV" and (Index == 1 and "°" or "%") or ""
+                    Input.Instance.Text = tostring(Channel(Index)) .. Unit
+                end
+            end
+        end
+
+        local function Draw()
+            Items.Preview.Instance.BackgroundColor3 = Picker.Color
+            Items.AlphaValue.Instance.Text = tostring(math.round(Picker.Transparency * 100)) .. "%"
+            AlphaStrip.BackgroundColor3 = Picker.Color
+            Items.Field.Instance.BackgroundColor3 = Color3.fromHSV(Picker.Hue, 1, 1)
+            Items.FieldCursor.Instance.Position = UDim2.fromScale(Picker.Saturation, 1 - Picker.Value)
+            Items.HueCursor.Instance.Position = UDim2.fromScale(Picker.Hue, 0.5)
+            Items.AlphaCursor.Instance.Position = UDim2.fromScale(Picker.Transparency, 0.5)
+            DrawInputs()
+        end
+
+        local function Refresh(Silent)
+            Picker.Color = Color3.fromHSV(Picker.Hue, Picker.Saturation, Picker.Value)
+            Draw()
+            if not Silent then Library:SafeCall(OnChanged, Picker.Color, Picker.Transparency) end
         end
 
         function Picker:Set(Color, Alpha, Silent)
             if type(Color) == "table" then
                 Color = Color3.fromRGB(Color[1], Color[2], Color[3])
-            end
-
-            if type(Color) == "string" then
+            elseif type(Color) == "string" then
                 Color = Color3.fromHex(Color)
             end
-
-            Picker.Hue, Picker.Saturation, Picker.Value = Color:ToHSV()
+            self.Hue, self.Saturation, self.Value = Color:ToHSV()
             if Alpha ~= nil then
                 assert(type(Alpha) == "number" and Alpha == Alpha, "colorpicker.invalid_transparency")
-                Picker.Transparency = math.clamp(Alpha, 0, 1)
+                self.Transparency = math.clamp(Alpha, 0, 1)
             end
+            Refresh(Silent)
+        end
 
-            if Silent then
-                Picker.Color = Color3.fromHSV(Picker.Hue, Picker.Saturation, Picker.Value)
+        -- The numeric display is rounded. Never round-trip untouched channels
+        -- through that display, especially when switching formats or editing gray.
+        local function Commit(Cancelled)
+            local Edit = Editing
+            if not Edit then return end
+            Editing = nil
+            local Text = Edit.Input.Instance.Text:match("^%s*(.-)%s*$")
+            if Cancelled or Text == Edit.Original then DrawInputs() return end
+            if Edit.Index == 0 then
+                local Digits = Text:match("^#?(%x+)$")
+                if Digits and #Digits == 3 then Digits = Digits:gsub(".", "%0%0") end
+                if Digits and #Digits == 6 then
+                    Picker:Set(Color3.fromHex(Digits))
+                else
+                    DrawInputs()
+                end
                 return
             end
+            local Index = Edit.Index
+            if Picker.Format == "HSV" then
+                Text = Text:gsub(Index == 1 and "°$" or "%%$", "")
+            end
+            local Number = tonumber((Text:gsub(",", ".")))
+            if not Number or Number ~= Number or math.abs(Number) == math.huge then DrawInputs() return end
+            if Picker.Format == "RGB" then
+                local C = Picker.Color
+                local V = math.clamp(math.round(Number), 0, 255) / 255
+                Picker:Set(Color3.new(Index == 1 and V or C.R, Index == 2 and V or C.G, Index == 3 and V or C.B))
+            else
+                if Index == 1 then Picker.Hue = math.clamp(Number / 360, 0, 1)
+                elseif Index == 2 then Picker.Saturation = math.clamp(Number / 100, 0, 1)
+                else Picker.Value = math.clamp(Number / 100, 0, 1) end
+                Refresh()
+            end
+        end
+        local function EndEdit()
+            if not Editing then return end
+            local Object = Editing.Input.Instance
+            Commit(false)
+            if Object:IsFocused() then Object:ReleaseFocus(false) end
+        end
+        local function BindInput(Input, Index)
+            local Object = Input.Instance
+            Input:Connect("Focused", function()
+                if Editing then Commit(false) end
+                local Raw = Index == 0 and Object.Text or tostring(Channel(Index))
+                Editing = { Input = Input, Index = Index, Original = Raw }
+                Object.Text = Raw
+                Object.CursorPosition, Object.SelectionStart = #Raw + 1, 1
+            end)
+            Input:Connect("InputBegan", function(Event)
+                if Event.KeyCode == Enum.KeyCode.Escape and Editing and Editing.Input == Input then
+                    Commit(true)
+                    Object:ReleaseFocus(false)
+                end
+            end)
+            Input:Connect("FocusLost", function(_, Event)
+                if Editing and Editing.Input == Input then Commit(Event and Event.KeyCode == Enum.KeyCode.Escape) end
+            end)
+        end
+        BindInput(Items.HexInput, 0)
+        for Index, Input in Items.Inputs do BindInput(Input, Index) end
 
-            Refresh(true)
+        function Picker:SetFormat(Name)
+            local Index = table.find(Formats, Name)
+            if not Index or Name == self.Format then return end
+            EndEdit()
+            self.Format = Name
+            Items.Hex.Instance.Visible = Name == "HEX"
+            Items.Channels.Instance.Visible = Name ~= "HEX"
+            if Name ~= "HEX" then
+                for I, Label in Items.Captions do Label.Instance.Text = Name:sub(I, I) end
+            end
+            DrawInputs()
+            local Target = UDim2.new((Index - 1) / 3, 2, 0, 2)
+            if self.FormatMotion then self.FormatMotion:Cancel() end
+            if self.IsOpen then
+                self.FormatMotion = Items.Indicator:Tween({ Position = Target },
+                    TweenInfo.new(0.16, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out))
+            else
+                Items.Indicator.Instance.Position = Target
+            end
         end
 
         local function Slide(Input)
+            if not Picker.IsOpen then return end
             if Grabbing == "Field" then
                 Picker.Saturation = AxisFraction(Input, Items.Field.Instance, "X")
                 Picker.Value = 1 - AxisFraction(Input, Items.Field.Instance, "Y")
@@ -4030,17 +4114,13 @@ local Library = { } do
                 Picker.Hue = AxisFraction(Input, Items.HueBar.Instance, "X")
             elseif Grabbing == "Alpha" then
                 Picker.Transparency = AxisFraction(Input, Items.AlphaBar.Instance, "X")
-            else
-                return
-            end
-
+            else return end
             Refresh()
         end
-
         local function Grabber(Item, Mode)
             AttachDrag(Item, {
-                OnGrab = function(Input) Grabbing = Mode Slide(Input) end,
-                OnMove = Slide,
+                OnGrab = function(Input) EndEdit() Grabbing = Mode Slide(Input) end,
+                OnMove = function(Input) if Grabbing == Mode then Slide(Input) end end,
                 OnRelease = function() if Grabbing == Mode then Grabbing = nil end end
             })
         end
@@ -4048,26 +4128,10 @@ local Library = { } do
         Grabber(Items.HueBar, "Hue")
         Grabber(Items.AlphaBar, "Alpha")
 
-        Items.HexInput:Connect("FocusLost", function()
-            local Text = string.gsub(Items.HexInput.Instance.Text, "#", "")
-
-            local Ok, Color = pcall(function()
-                return Color3.fromHex(Text)
-            end)
-
-            if Ok and Color then
-                Picker:Set(Color, Picker.Transparency)
-            else
-                Refresh(true)
-            end
-        end)
-
         AttachPopup({
-            Popup = Picker,
-            Frame = Items.Window,
-            Level = Level,
-            GetAnchor = GetAnchor,
-            Place = PlaceBeside(GetAnchor)
+            Popup = Picker, Frame = Items.Window, Level = Level,
+            GetAnchor = GetAnchor, Place = PlaceBeside(GetAnchor),
+            OnClose = function() Grabbing = nil EndEdit() end
         })
 
         Picker:Set(Default or Library.Theme.Accent, Picker.Transparency)
@@ -9034,9 +9098,7 @@ local Library = { } do
                 Library:SafeCall(CParams.Callback, Color, Alpha)
             end)
 
-            Swatch.Hit:Connect("MouseButton1Down", function()
-                Inner:SetOpen(not Inner.IsOpen)
-            end)
+            Swatch:BindPicker(Inner)
 
             if CParams.Flag then
                 Library.SetFlags[CParams.Flag] = function(Color, Alpha)
@@ -9620,10 +9682,10 @@ local Library = { } do
         -- Reserve only the label's measured width plus a small gap, instead of
         -- pushing every field halfway across the card (even for short names).
         local ContentWidth = Section.Width - (RowData and RowData.LeadingInset or 0)
-        local LabelGap = Flat and 8 or 12
+        local LabelGap = Flat and 10 or 12
         local MinField = math.min(120, math.floor((ContentWidth - 30) / 2))
         local Measured = math.ceil(MeasureText(Name, Flat and 17 or 14, Section.Width, Flat and Menu.FunctionFace or UiFont).X)
-        local LabelWidth = math.min(Flat and math.max(84, Measured + 2) or Measured,
+        local LabelWidth = math.min(Flat and Measured + 3 or Measured,
             math.max(0, ContentWidth - 30 - LabelGap - MinField))
         local FieldLeft = 15 + LabelWidth + LabelGap
 
@@ -9666,6 +9728,21 @@ local Library = { } do
         Items.Box.Instance.AnchorPoint = Vector2.new(Flat and 0 or 1, 0.5)
         Items.Box.Instance.Position = Flat and UDim2.new(0, FieldLeft, 0.5, 0) or UDim2.new(1, -15, 0.5, 0)
         Items.Box.Instance.Size = UDim2.new(1, -FieldLeft - 15, 0, Flat and 32 or 24)
+        if Flat then
+            -- TextBounds is in screen pixels. Use the ratio to the rendered
+            -- label so the gap stays constant through zoom and UI scaling.
+            local Label = Items.Label.Instance
+            local function AlignField()
+                local Span = Label.AbsoluteSize.X
+                local Fill = Span > 0 and math.clamp(Label.TextBounds.X / Span, 0, 1) or 1
+                local Left = 15 + math.ceil(LabelWidth * Fill) + LabelGap
+                Items.Box.Instance.Position = UDim2.new(0, Left, 0.5, 0)
+                Items.Box.Instance.Size = UDim2.new(1, -Left - 15, 0, 32)
+            end
+            Library:Connect(Label:GetPropertyChangedSignal("TextBounds"), AlignField)
+            Library:Connect(Label:GetPropertyChangedSignal("AbsoluteSize"), AlignField)
+            AlignField()
+        end
         function Items:SetFieldWidth(Width)
             if self.FieldWidth == Width then return end
             self.FieldWidth = Width
@@ -9845,13 +9922,30 @@ local Library = { } do
         end
         RefreshWidth()
         Items.Selected = Menu.Text(Items.Box.Instance, "None", 19, Color3.new(1, 1, 1),
-            UDim2.fromOffset(1, 0), UDim2.new(1, -26, 1, 0), 6, Menu.Plain)
+            UDim2.fromOffset(1, 0), UDim2.new(1, -26, 1, 0), 6, Menu.Plain, Enum.TextXAlignment.Left)
         Items.More = Menu.Text(Items.Box.Instance, "", 16, Menu.NavInk,
-            UDim2.new(1, -52, 0, 0), UDim2.new(0, 27, 1, 0), 6, Menu.Round)
+            UDim2.new(1, -52, 0, 0), UDim2.new(0, 27, 1, 0), 6, Menu.Round, Enum.TextXAlignment.Left)
         Items.Arrow = MakeFrame({ Parent = Items.Box.Instance, Anchor = Vector2.new(0.5, 0.5),
             Pos = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(14, 14), Z = 6 })
         local Triangle, Parts = Menu.Triangle(Items.Arrow.Instance, 1, 6, 14, Menu.Black)
         Triangle.Instance.Rotation = 90
+        local Selected, More = Items.Selected.Instance, Items.More.Instance
+        local function AlignSummary()
+            local Span = Selected.AbsoluteSize.X
+            local Fill = Span > 0 and math.clamp(Selected.TextBounds.X / Span, 0, 1) or 0
+            local End = Selected.Position.X.Offset + Fill * Selected.Size.X.Offset
+            More.Position = UDim2.new(Fill, End + 7, 0, 0)
+            if More.Text ~= "" then
+                local W = More.AbsoluteSize.X
+                End += 7 + More.Size.X.Offset * (W > 0 and math.clamp(More.TextBounds.X / W, 0, 1) or 1)
+            end
+            Items.Arrow.Instance.Position = UDim2.new(Fill, End + 14, 0.5, 0)
+        end
+        for _, Label in { Selected, More } do
+            Library:Connect(Label:GetPropertyChangedSignal("TextBounds"), AlignSummary)
+            Library:Connect(Label:GetPropertyChangedSignal("AbsoluteSize"), AlignSummary)
+        end
+        AlignSummary()
 
         Items.Hit = MakeButton({
             Parent = Items.Box.Instance,
@@ -9884,9 +9978,10 @@ local Library = { } do
             end
 
             local Count = #Dropdown.Value
-            Items.Selected.Instance.Text = Count > 0 and tostring(Dropdown.Value[1]) or "None"
-            Items.Selected.Instance.Size = UDim2.new(1, Count > 1 and -54 or -26, 1, 0)
-            Items.More.Instance.Text = Count > 1 and ("+" .. (Count - 1)) or ""
+            Selected.Text = Count > 0 and tostring(Dropdown.Value[1]) or "None"
+            Selected.Size = UDim2.new(1, Count > 1 and -58 or -26, 1, 0)
+            More.Text = Count > 1 and ("+" .. (Count - 1)) or ""
+            AlignSummary()
 
             Library:SafeCall(Dropdown.Callback, Dropdown.Value)
         end
@@ -10522,9 +10617,7 @@ local Library = { } do
             return Colorpicker.Color, Colorpicker.Transparency
         end
 
-        Items.Swatch.Hit:Connect("MouseButton1Down", function()
-            Picker:SetOpen(not Picker.IsOpen)
-        end)
+        Items.Swatch:BindPicker(Picker)
 
         if Colorpicker.Flag then
             Library.SetFlags[Colorpicker.Flag] = function(Color, Alpha)
@@ -10965,9 +11058,7 @@ local Library = { } do
                 Library:SetThemeColor(Key, Color)
             end)
 
-            Swatch.Hit:Connect("MouseButton1Down", function()
-                CellPicker:SetOpen(not CellPicker.IsOpen)
-            end)
+            Swatch:BindPicker(CellPicker)
 
             table.insert(ThemeCellList, {
                 Key = Key,
@@ -10998,9 +11089,7 @@ local Library = { } do
             Library:SetAccent(Color)
         end)
 
-        Items.Swatch.Hit:Connect("MouseButton1Down", function()
-            Picker:SetOpen(not Picker.IsOpen)
-        end)
+        Items.Swatch:BindPicker(Picker)
 
         RefreshThemeUI = function()
             SyncPreset()
