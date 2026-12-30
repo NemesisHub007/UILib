@@ -1613,14 +1613,14 @@ local Library = { } do
         local PerFrame = Instant == "Render"
         local WindowDrag = PerFrame and Handle == Gui
         local GoalX, GoalY, CurrentX, CurrentY
-        local Remaining = 0
+        local Moving, VelocityX, VelocityY = false, 0, 0
         local Moved = false
         local function StopDrag()
             if not Dragging then return end
             local Changed = Moved
             Library.VirtualInput.HoverX = nil
             Dragging, Moved = false, false
-            Remaining = 0
+            Moving, VelocityX, VelocityY = false, 0, 0
             ActiveInput = nil
             Library.ActiveMenuDrags[Gui] = nil
             Library:FlushDragGeometry()
@@ -1647,23 +1647,39 @@ local Library = { } do
             return true
         end
 
-        -- Same Cubic Out curve as Zoom. Keep fractional coordinates between
-        -- frames, and retarget the current motion without allocating tweens.
+        -- Exact critically damped motion for a stationary target. Carry speed
+        -- across pointer samples, clipping it only to prevent overshoot.
+        local FollowRate = 42
+        local function FollowAxis(Current, Goal, Velocity, Seconds, Decay)
+            local Offset = Current - Goal
+            local Limit = -FollowRate * Offset
+            if Velocity * Offset >= 0 then
+                Velocity = 0
+            elseif math.abs(Velocity) > math.abs(Limit) then
+                Velocity = Limit
+            end
+            local Step = (Velocity - Limit) * Seconds
+            return Goal + (Offset + Step) * Decay, (Velocity - FollowRate * Step) * Decay
+        end
+
         local function AdvanceWindow(Seconds)
-            local Left = math.max(0, Remaining - Seconds)
-            local Weight = (Left / Remaining) ^ 3
-            CurrentX = GoalX + (CurrentX - GoalX) * Weight
-            CurrentY = GoalY + (CurrentY - GoalY) * Weight
-            Remaining = Left
+            local Decay = math.exp(-FollowRate * Seconds)
+            CurrentX, VelocityX = FollowAxis(CurrentX, GoalX, VelocityX, Seconds, Decay)
+            CurrentY, VelocityY = FollowAxis(CurrentY, GoalY, VelocityY, Seconds, Decay)
+            -- Retain subpixel targets and momentum during slow movement.
+            -- After release, stop as soon as the displayed pixels match.
+            if (math.abs(CurrentX - GoalX) < 0.02 and math.abs(CurrentY - GoalY) < 0.02)
+                or (not ActiveInput and math.round(CurrentX) == math.round(GoalX)
+                    and math.round(CurrentY) == math.round(GoalY)) then
+                CurrentX, CurrentY = GoalX, GoalY
+                Moving, VelocityX, VelocityY = false, 0, 0
+            end
             local X, Y = math.round(CurrentX), math.round(CurrentY)
             local Pos = Gui.Position
             if X ~= Pos.X.Offset or Y ~= Pos.Y.Offset then
                 Gui.Position = UDim2.fromOffset(X, Y)
             end
-            if X == GoalX and Y == GoalY then
-                CurrentX, CurrentY, Remaining = GoalX, GoalY, 0
-            end
-            if Remaining == 0 and not ActiveInput then StopDrag() end
+            if not Moving and not ActiveInput then StopDrag() end
         end
 
         local function Set(Position)
@@ -1678,11 +1694,10 @@ local Library = { } do
             local NewY = StartPosition.Y + DY / Scale
 
             if WindowDrag then
-                NewX = math.clamp(math.round(NewX), MinX, MaxX)
-                NewY = math.clamp(math.round(NewY), MinY, MaxY)
+                NewX = math.clamp(NewX, MinX, MaxX)
+                NewY = math.clamp(NewY, MinY, MaxY)
                 if NewX ~= GoalX or NewY ~= GoalY then
-                    GoalX, GoalY = NewX, NewY
-                    Remaining = 0.17
+                    GoalX, GoalY, Moving = NewX, NewY, true
                 end
                 return
             end
@@ -1801,7 +1816,8 @@ local Library = { } do
                     local Pointer = ActiveInput.UserInputType == Enum.UserInputType.Touch
                         and Library:GetPointerPosition(ActiveInput) or Library:GetGuiPointerLocation()
                     Set(Vector2.new(Pointer.X, Pointer.Y))
-                    if WindowDrag and Remaining > 0 then
+                    if WindowDrag and Moving and (math.round(GoalX) ~= Gui.Position.X.Offset
+                        or math.round(GoalY) ~= Gui.Position.Y.Offset) then
                         ActiveInput = nil
                         return
                     end
@@ -1842,7 +1858,7 @@ local Library = { } do
                         and Library:GetPointerPosition(ActiveInput) or Library:GetGuiPointerLocation()
                     Set(Position)
                 end
-                if Remaining > 0 then AdvanceWindow(Seconds) end
+                if Moving then AdvanceWindow(Seconds) end
             end)
         end
         return StopDrag
@@ -12511,7 +12527,9 @@ local Library = { } do
 
         local Icon = Params.Icon or (Self and Self.Icon ~= "layers" and Self.Icon) or nil
         local Items = {}
-        local Height, IconX, TitleX, TitleGap = 42, 22, 44, 14
+        local Height, EmblemSize, TitleGap = 42, 28, 11
+        local IconX = TitleGap + EmblemSize / 2
+        local TitleX = TitleGap + EmblemSize + 8
         local TitleMin, TitleMax = 80, 148
         local FpsWidth, PingWidth, ClockWidth = 86, 104, 96
         local StatsWidth = FpsWidth + PingWidth + ClockWidth
@@ -12523,7 +12541,7 @@ local Library = { } do
         Items.Bar.Instance.Active = false
         Items.Bar.Instance.Visible = false
         Menu.StatusGlass(Items.Bar.Instance)
-        Items.Emblem = Menu.StatusEmblem(Items.Bar.Instance, IconX, 28)
+        Items.Emblem = Menu.StatusEmblem(Items.Bar.Instance, IconX, EmblemSize)
         Items.Emblem.Instance.Visible = not Icon
         local Handle = MakeFrame({ Parent = Items.Bar.Instance, Size = UDim2.fromScale(1, 1), Z = 66 })
         Items.Icon = MakeImage({ Parent = Items.Bar.Instance, Icon = Icon, Fit = true, Raw = Menu.NavInk,
@@ -12532,9 +12550,14 @@ local Library = { } do
         Items.Icon.Instance.Visible = Icon ~= nil
         local Snow, Ice = Color3.fromRGB(250, 251, 255), Color3.fromRGB(220, 241, 249)
         -- Keep the glyphs crisp. Both soft shadows are static and text-only.
-        local function Stat(Pos, Size, Text, Face, Color, FontSize, Align)
-            local Label = Menu.Text(Items.Bar.Instance, Text, FontSize, Color, Pos, Size, 68, Face, Align)
+        local function Stat(X, Width, Text, Color, FontSize)
+            -- Source Sans capitals sit just below the center of their line box.
+            local Pos = UDim2.new(X.Scale, X.Offset, 0.5, -1)
+            local Label = Menu.Text(Items.Bar.Instance, Text, FontSize, Color, Pos,
+                UDim2.new(Width.Scale, Width.Offset, 1, 0), 68, Face, Enum.TextXAlignment.Center)
             local Object = Label.Instance
+            Object.AnchorPoint = Vector2.new(0, 0.5)
+            Object.TextYAlignment = Enum.TextYAlignment.Center
             Object.Active, Object.AutoLocalize = false, false
             SetRest(Object, "TextStrokeTransparency", 1)
             if MakeShadow(Object, Color, nil, UDim.new(0, 2), 0.79, true) then
@@ -12542,27 +12565,54 @@ local Library = { } do
             end
             return Label
         end
-        -- Reserve fixed slots from the right. Only the title can resize the strip.
-        local GameStat = Stat(UDim2.fromOffset(TitleX, 0), UDim2.new(1, -FixedWidth, 1, 0),
-            "...", Face, Snow, TitleSize, Enum.TextXAlignment.Left)
+        local GameStat = Stat(UDim.new(0, TitleX), UDim.new(1, -FixedWidth), "...", Snow, TitleSize)
         GameStat.Instance.AutoLocalize = true
         local FpsX, PingX, ClockX = -StatsWidth, -PingWidth - ClockWidth, -ClockWidth
         for _, X in { FpsX, PingX, ClockX } do
-            MakeFrame({ Parent = Items.Bar.Instance, Raw = Ice, Alpha = 0.78,
-                Size = UDim2.fromOffset(1, 16), Pos = UDim2.new(1, X, 0.5, -8), Z = 67 })
+            MakeFrame({ Parent = Items.Bar.Instance, Raw = Ice, Alpha = 0.78, Anchor = Vector2.new(0, 0.5),
+                Size = UDim2.fromOffset(1, 16), Pos = UDim2.new(1, X, 0.5, 0), Z = 67 })
         end
         local function Metric(X, Width, Text, Color)
-            return Stat(UDim2.new(1, X, 0, 0), UDim2.fromOffset(Width, Height), Text, Face, Color, MetricSize)
+            return Stat(UDim.new(1, X), UDim.new(0, Width), Text, Color, MetricSize)
         end
         local FpsStat = Metric(FpsX, FpsWidth, "– FPS", Ice)
-        local PingStat = Metric(PingX + 26, PingWidth - 32, "– ms", Snow)
+        local SignalW, SignalGap, PingTextW = 13, 9, 72
+        local PingTextX = PingX + (PingWidth + SignalW + SignalGap - PingTextW) / 2
+        local PingStat = Metric(PingTextX, PingTextW, "– ms", Snow)
         local TimeStat = Metric(ClockX, ClockWidth, os.date("%I:%M %p"), Ice)
+        local SignalGroup = MakeFrame({ Parent = Items.Bar.Instance, Anchor = Vector2.new(0, 0.5),
+            Size = UDim2.fromOffset(SignalW, 12), Z = 68 })
         local Signal = {}
         for Index = 1, 3 do
-            local H = 1 + Index * 4
-            Signal[Index] = MakeFrame({ Parent = Items.Bar.Instance, Raw = Menu.NavInk, Round = 1,
-                Pos = UDim2.new(1, PingX + 10 + 5 * (Index - 1), 0.5, 7 - H), Size = UDim2.fromOffset(3, H), Z = 68 })
+            Signal[Index] = MakeFrame({ Parent = SignalGroup.Instance, Raw = Menu.NavInk, Round = 1,
+                Anchor = Vector2.new(0, 1), Pos = UDim2.new(0, 5 * (Index - 1), 1, 0),
+                Size = UDim2.fromOffset(3, 4 * Index), Z = 68 })
         end
+        -- The text slots are fixed. Only their icons move when the amount of
+        -- empty space around the rendered text changes, including under UIScale.
+        local function CenterPair(Label, Align)
+            local Object = Label.Instance
+            local Previous
+            local function Refresh()
+                local Span = Object.AbsoluteSize
+                if Span.Y <= 0 then return end
+                local Padding = math.round(math.max(0, Span.X - Object.TextBounds.X) * Height / (2 * Span.Y))
+                if Previous == Padding then return end
+                Previous = Padding
+                Align(Padding)
+            end
+            Library:Connect(Object:GetPropertyChangedSignal("TextBounds"), Refresh)
+            Library:Connect(Object:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
+            Refresh()
+        end
+        CenterPair(GameStat, function(Padding)
+            local Pos = UDim2.new(0, IconX + Padding, 0.5, 0)
+            Items.Emblem.Instance.Position = Pos
+            Items.Icon.Instance.Position = Pos
+        end)
+        CenterPair(PingStat, function(Padding)
+            SignalGroup.Instance.Position = UDim2.new(1, PingTextX + Padding - SignalW - SignalGap, 0.5, 0)
+        end)
         local function FitTitle()
             local Text = GameStat.Instance.Text
             local Width = math.clamp(math.ceil(MeasureText(Text, TitleSize, 2048, Face).X) + 6, TitleMin, TitleMax)
