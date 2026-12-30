@@ -4177,6 +4177,12 @@ local Library = { } do
         return Text
     end
 
+    Menu.ShortKeys = {
+        LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift",
+        RightShift = "RShift", LeftAlt = "LAlt", RightAlt = "RAlt",
+        MouseButton1 = "M1", MouseButton2 = "M2", MouseButton3 = "M3", None = "-"
+    }
+
     local function ParseKey(Value)
         if type(Value) ~= "string" or Value == "None" then
             return nil
@@ -6708,7 +6714,7 @@ local Library = { } do
             table.insert(Items.SaveCloudParts, Part)
         end
         Items.SaveCheck = MakeFrame({
-            Parent = Items.SaveIcon.Instance, Pos = UDim2.fromOffset(11, 11),
+            Parent = Items.SaveIcon.Instance, Pos = UDim2.fromOffset(10, 9),
             Size = UDim2.fromOffset(10, 10), Alpha = 1, OutlineFree = true, Z = 5
         })
         Items.SaveCheck.Instance.Visible = false
@@ -10497,105 +10503,59 @@ local Library = { } do
             Items = { }
         }
 
-        local Row, RowData = ControlRow(Section, 32, Keybind.Name, Params, "keyboard")
+        -- Keep the label, key and gear together even with a one-letter binding.
+        -- The width never changes during capture or when a saved key is restored.
+        local LeadingIcon
+        if not Keybind.MenuBinding then LeadingIcon = "keyboard" end
+        local Row, RowData = ControlRow(Section, 36, Keybind.Name, Params, LeadingIcon)
         local Items = { Row = Row }
-
-        Items.Label = MakeText({
-            Parent = Row.Instance,
-            Text = Keybind.Name,
-            TextSize = 14,
-            Anchor = Vector2.new(0, 0.5),
-            Pos = UDim2.new(0, 14, 0.5, 0),
-            Size = UDim2.new(1, -116, 0, 20),
-            Color = "Text",
-            Truncate = true,
-            Z = 5
+        local Width = Section.Width - (RowData and RowData.LeadingInset or 0)
+        local CapW, Gap, GearW = 62, 10, 26
+        local Letters = utf8.len(Keybind.Name) or #Keybind.Name
+        local NameW = math.ceil(Letters * 19 * (Menu.FunctionAdvance or 0.6)) + 4
+        local GroupW = math.min(Width - 12, NameW + Gap + CapW + GearW + 10)
+        Items.Group = MakeFrame({ Parent = Row.Instance, Anchor = Vector2.new(0.5, 0.5),
+            Pos = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(GroupW, 34), Z = 5 })
+        local Group = Items.Group.Instance
+        Items.Label = Menu.Text(Group, Keybind.Name, 19, Menu.Ink, UDim2.fromOffset(5, 0),
+            UDim2.new(1, -CapW - Gap - GearW - 10, 1, 0), 6, Menu.FunctionFace, Enum.TextXAlignment.Right)
+        Items.Keycap = MakeFrame({ Parent = Group, Anchor = Vector2.new(1, 0.5),
+            Pos = UDim2.new(1, -GearW - 5, 0.5, 0), Size = UDim2.fromOffset(CapW, 25),
+            Raw = Menu.Bar, Round = 7, Z = 5 })
+        Items.Keycap.Stroke = Menu.EdgeStroke(Items.Keycap.Instance, "Outline", 1.5)
+        Items.KeyName = Menu.Text(Items.Keycap.Instance, "None", 17, Menu.Ink,
+            UDim2.fromOffset(4, 0), UDim2.new(1, -8, 1, 0), 6, Menu.Round)
+        Items.KeyName.Instance.TextScaled = true
+        Library:Create("UITextSizeConstraint", {
+            Parent = Items.KeyName.Instance, MinTextSize = 10, MaxTextSize = 17
         })
-
-        Items.Icon = MakeImage({
-            Parent = Row.Instance,
-            Icon = "command",
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -16, 0.5, 0),
-            Size = UDim2.fromOffset(16, 16),
-            Color = "DimText",
-            Z = 6
-        })
-
-        Items.Keycap = MakeFrame({
-            Parent = Row.Instance, Anchor = Vector2.new(1, 0.5), Pos = UDim2.new(1, -38, 0.5, 0),
-            Size = UDim2.fromOffset(66, 20), Color = "Element", Round = 4, Z = 5
-        })
-        Items.KeyName = MakeText({
-            Parent = Items.Keycap.Instance, Text = KeyName(Keybind.Key), TextSize = 12,
-            Size = UDim2.fromScale(1, 1), Align = Enum.TextXAlignment.Center, Truncate = true, Z = 6
-        })
-        Items.Hit = MakeButton({
-            Parent = Row.Instance,
-            Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -8, 0.5, 0),
-            Size = UDim2.fromOffset(100, 28),
-            Z = 8
-        })
-
-        Items.Hit:OnHover(function()
-            Items.Icon:Tween({ ImageColor3 = Library.Theme.Text })
-        end, function()
-            Items.Icon:Tween({ ImageColor3 = Library.Theme.DimText })
-        end)
+        Items.Hit = MakeButton({ Parent = Group, Z = 8 })
+        Items.Icon, Items.BindHit = Menu.RowIcon(Group, -5, "settings")
+        Items.BindIcon = Items.Icon
 
         Keybind.Items = Items
         if RowData then RowData.SearchLabel = Items.Label.Instance end
         Keybind.SourceInstance = Row.Instance
 
-        local PanelW = 170
-
-        local Panel = MakeFrame({
-            Parent = Library.UnusedHolder.Instance,
-            Size = UDim2.fromOffset(PanelW, 72),
-            Color = "Light",
-            Round = 6,
-            Z = 40
-        })
-
-        Panel.Instance.Visible = false
-
-        MakeText({
-            Parent = Panel.Instance,
-            Text = Keybind.Name,
-            TextSize = 12,
-            Pos = UDim2.fromOffset(11, 8),
-            Size = UDim2.fromOffset(PanelW - 22, 14),
-            Color = "DimText",
-            Truncate = true,
-            Z = 41
-        })
-
-        local KeyBox = MakeFrame({
-            Parent = Panel.Instance,
-            Pos = UDim2.fromOffset(9, 32),
-            Size = UDim2.fromOffset(PanelW - 18, 30),
-            Color = "Light",
-            Round = 5,
-            Clip = true,
-            Z = 41
-        })
-
-        local PanelKey = MakeText({
-            Parent = KeyBox.Instance,
-            Text = "None",
-            TextSize = 13,
-            Size = UDim2.new(1, 0, 1, 0),
-            Color = "Text",
-            Align = Enum.TextXAlignment.Center,
-            Truncate = true,
-            Z = 42
-        })
-
-        local KeyHit = MakeButton({
-            Parent = KeyBox.Instance,
-            Z = 43
-        })
+        local Panel = Menu.EditorPanel(Keybind.Name, 166, 74, 40)
+        Keybind.Panel = Panel
+        local KeyBox = MakeFrame({ Parent = Panel.Instance, Raw = Menu.Bar, Round = 6,
+            Pos = UDim2.fromOffset(8, 37), Size = UDim2.new(1, -16, 0, 29), Z = 41 })
+        local PanelKey = Menu.Text(KeyBox.Instance, "None", 17, Menu.Ink,
+            UDim2.fromOffset(4, 0), UDim2.new(1, -8, 1, 0), 42, Menu.Plain)
+        local KeyHit = MakeButton({ Parent = KeyBox.Instance, Z = 43 })
+        local Motion = TweenInfo.new(0.14, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+        local Hovering = false
+        local function RefreshCap()
+            Items.Keycap:Tween({ BackgroundColor3 = (Hovering or Keybind.IsOpen) and Menu.Selected or Menu.Bar }, Motion)
+        end
+        Items.Hit:OnHover(function() Hovering = true RefreshCap() end, function() Hovering = false RefreshCap() end)
+        Keybind.OnState = RefreshCap
+        KeyHit:OnHover(function()
+            KeyBox:Tween({ BackgroundColor3 = Menu.Selected }, Motion)
+        end, function()
+            KeyBox:Tween({ BackgroundColor3 = Menu.Bar }, Motion)
+        end)
 
         Items.KeyHit, Items.PanelKey = KeyHit, PanelKey
         function Keybind:Set(Key, Picked)
@@ -10605,8 +10565,9 @@ local Library = { } do
         end
         function Keybind:ApplyKey(Key)
             Keybind.Key = Key
-            PanelKey.Instance.Text = KeyName(Key)
-            Items.KeyName.Instance.Text = PanelKey.Instance.Text
+            local Text = KeyName(Key)
+            PanelKey.Instance.Text = Text
+            Items.KeyName.Instance.Text = Menu.ShortKeys[Text] or Text
             Keybind.Picking = false
 
             if Keybind.Flag then
@@ -10643,14 +10604,18 @@ local Library = { } do
             end,
             From = -6,
             To = 2,
-            Retreat = RetreatLeft
+            Retreat = RetreatLeft,
+            OnClose = function()
+                if Keybind.Picking then Library:CancelKeyCapture() end
+            end
         })
 
-        Items.Hit:Connect("MouseButton1Down", function()
+        local function ToggleEditor()
             Keybind:SetOpen(not Keybind.IsOpen)
-        end)
-
-        KeyHit:Connect("MouseButton1Click", function()
+        end
+        Items.Hit:Connect("Activated", ToggleEditor)
+        Items.BindHit:Connect("Activated", ToggleEditor)
+        KeyHit:Connect("Activated", function()
             CaptureKey(Keybind, PanelKey.Instance, function(Key)
                 Keybind:Set(Key, true)
             end, Keybind.MenuBinding)
@@ -11875,10 +11840,7 @@ local Library = { } do
                         Row.Status:Render(On, true, Shown and not Enter and EnterInfo or nil)
                     end
                     local KeyText = KeyName(Source.Key)
-                    local Short = { LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift",
-                        RightShift = "RShift", LeftAlt = "LAlt", RightAlt = "RAlt",
-                        MouseButton1 = "M1", MouseButton2 = "M2", MouseButton3 = "M3", None = "-" }
-                    Row.Key.Instance.Text = Short[KeyText] or KeyText
+                    Row.Key.Instance.Text = Menu.ShortKeys[KeyText] or KeyText
                     if Enter then
                         Row.Slot:CancelFade()
                         Rest(Row, 0)
