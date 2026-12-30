@@ -1410,6 +1410,11 @@ local Library = { } do
     end
 
     function Library.VirtualInput:Hover()
+        -- Controls sweeping under a stationary pointer are not real hover events.
+        -- Clicks, taps, drags and keyboard input still resolve synchronously.
+        for _, Window in Library.Windows do
+            if Window.ZoomMotion then self.HoverX = nil return end
+        end
         local Dragging = next(Library.ActiveMenuDrags) ~= nil
         if Dragging and next(self.Hovered) == nil then return end
         local Point = Library:GetGuiPointerLocation()
@@ -1554,7 +1559,12 @@ local Library = { } do
             Data.Base = Object.TextSize
             self:RefreshPixelText(Object)
         end)
-        self:Connect(Object.AncestryChanged, function() self:RefreshPixelText(Object) end)
+        self:Connect(Object.AncestryChanged, function(Moved)
+            -- Both page hosts share the same screen scale and text palette.
+            local Entry = Library.VirtualInput.Objects[Moved]
+            if Entry and Entry.Page then return end
+            self:RefreshPixelText(Object)
+        end)
         self:RefreshPixelText(Object)
     end
 
@@ -5974,7 +5984,7 @@ local Library = { } do
             "hui.launcher_unmounted: gethui() is required")
         local Center, Middle = Vector2.new(0.5, 0.5), UDim2.fromScale(0.5, 0.5)
         local Offset, Red = UDim2.fromOffset, Color3.fromRGB(226, 20, 32)
-        local RestScale, TargetSize = 48 / 32, 64
+        local RestScale, TargetSize = 42 / 32, 64
         local Hit = Library:Create("TextButton", {
             Parent = Layer, AnchorPoint = Center, Position = Middle, Size = Offset(TargetSize, TargetSize),
             BackgroundTransparency = 1, Text = "", AutoButtonColor = false, BorderSizePixel = 0,
@@ -6372,7 +6382,7 @@ local Library = { } do
             Window.HueElapsed = (Window.HueElapsed or 0) + Delta
             if Window.HueElapsed < 1 / 60 then return end
             Delta, Window.HueElapsed = Window.HueElapsed, 0
-            if Window.RefreshHeaderHover then Window:RefreshHeaderHover() end
+            if not Window.ZoomMotion and Window.RefreshHeaderHover then Window:RefreshHeaderHover() end
             if next(Library.ActiveMenuDrags) and not Highlight then return end
             local Color = Color3.fromHSV(Hue, 0.63, 0.88)
             if Params.AnimateTitle ~= false then Items.Brand.Instance.TextColor3 = Color end
@@ -7422,6 +7432,12 @@ local Library = { } do
             Profile:SetOpen(not Profile.IsOpen)
         end)
 
+        -- Keep all controls mounted and preloaded. Inactive pages live outside
+        -- the animated UIScale, and only change parents when navigation changes.
+        Items.InactivePages = MakeFrame({
+            Parent = Library.Holder.Instance, Size = UDim2.fromOffset(SubW, ContentH)
+        })
+        Items.InactivePages.Instance.Visible = false
         Items.Content = MakeFrame({
             Parent = Items.Main.Instance,
             Pos = UDim2.fromOffset(SubX, ContentY),
@@ -7478,7 +7494,6 @@ local Library = { } do
         function Window:LayoutSubBar()
             local Tab = self.Current
             local Cells, Selected = {}, nil
-            for _, Cell in Items.SubStrip.Cells or {} do Cell.Holder.Instance.Visible = false end
             if Tab then
                 for _, Root in Tab.Subs do
                     local Cell = Root.Items.Cell
@@ -7500,6 +7515,19 @@ local Library = { } do
                 end
             end
             local Strip = Items.SubStrip
+            local Showing = {}
+            for _, Cell in Cells do
+                Showing[Cell] = true
+                if Cell.Holder.Instance.Parent ~= Strip.Scroll.Instance then
+                    Cell.Holder.Instance.Parent = Strip.Scroll.Instance
+                end
+            end
+            for _, Cell in Strip.Cells or {} do
+                if not Showing[Cell] then
+                    Cell.Holder.Instance.Visible = false
+                    Cell.Holder.Instance.Parent = Items.InactivePages.Instance
+                end
+            end
             local SameTab = Strip.ParentTab == Tab
             if not SameTab then
                 -- Different top-level tabs reuse this indicator. Never carry a slide across them.
@@ -7571,7 +7599,7 @@ local Library = { } do
             end
             for _, Panel in Library.KeybindPanels do
                 if Panel.OwnerWindow == self then
-                    Panel:Refresh()
+                    Panel:RefreshMenuState()
                     Panel:UpdateDragging()
                 end
             end
@@ -8013,9 +8041,12 @@ local Library = { } do
                 if Sub.Items.Page.Instance.Size.Y.Offset ~= Height then
                     Sub.Items.Page.Instance.Size = UDim2.fromOffset(Window.ContentW, Height)
                 end
-                Sub.Items.Page.Instance.Visible = Window.Current == Tab and Selected and Height > 0
+                local Page = Sub.Items.Page.Instance
                 Sub.Active = Window.Current == Tab and Selected
-                if Sub.Active then Library.VirtualInput:Block(Sub.Items.Page.Instance, false) end
+                local Host = Sub.Active and Items.Page.Instance or Window.Items.InactivePages.Instance
+                if Page.Parent ~= Host then Page.Parent = Host end
+                Page.Visible = Sub.Active and Height > 0
+                if Sub.Active then Library.VirtualInput:Block(Page, false) end
                 if Selected then Y = Height end
             end
             local Scroll = Items.Page.Instance
@@ -8090,7 +8121,7 @@ local Library = { } do
                 Window.Current.Items.Page.Instance.Visible = false
 
                 if Window.Current.Current then
-                    Window.Current.Current:Hide()
+                    Window.Current.Current.CurrentPage:Hide()
                 end
             end
 
@@ -8158,6 +8189,7 @@ local Library = { } do
         end
         local Cell = Menu.Cell(Strip, SubTab.Name, SelectPage, StatusPreset)
         Cell.Holder.Instance.Visible = false
+        Cell.Holder.Instance.Parent = Window.Items.InactivePages.Instance
         Items.Cell, Items.NavRow, Items.Label, Items.Hit = Cell, Cell.Holder, Cell.Label, Cell.Hit
         Items.Pill, Items.Icon = Cell.Fill, Cell.Icon
         SubTab.PageName = ParentSub and SubTab.Name or (Params.PageName or SubTab.Name)
@@ -8165,12 +8197,13 @@ local Library = { } do
         if not ParentSub and SubTab.PageName ~= SubTab.Name then
             PageCell = Menu.Cell(Strip, SubTab.PageName, SelectPage)
             PageCell.Holder.Instance.Visible = false
+            PageCell.Holder.Instance.Parent = Window.Items.InactivePages.Instance
         end
         Items.PageCell = PageCell
         Items.PageButton, Items.PageHit, Items.PageLabel = PageCell.Holder, PageCell.Hit, PageCell.Label
 
         Items.Page = MakeFrame({
-            Parent = Tab.Items.Page.Instance,
+            Parent = Window.Items.InactivePages.Instance,
             Size = UDim2.fromOffset(ContentW, ContentH),
             Z = 3
         })
@@ -8251,6 +8284,7 @@ local Library = { } do
         function SubTab:Hide(OnDone)
             SubTab.Active = false
             Items.Page.Instance.Visible = false
+            Items.Page.Instance.Parent = Window.Items.InactivePages.Instance
             if Window.Current ~= Tab then
                 Tab.Items.Page.Instance.Visible = false
             end
@@ -11431,6 +11465,20 @@ local Library = { } do
             Fit()
         end
 
+        -- Opening or closing the menu only changes the existing menu-key
+        -- indicator. Key assignment still owns the full list layout.
+        function Panel:RefreshMenuState()
+            if not Alive() then return end
+            local Open = self.OwnerWindow.IsOpen
+            for Source, Row in Rows do
+                if rawget(Source, "MenuBinding") and Row.Present and not Row.CollapseAt and Row.Enabled ~= Open then
+                    Row.Enabled = Open
+                    self.ActiveCount += Open and 1 or -1
+                    Row.Status:Render(Open, true, Shown and EnterInfo or nil)
+                end
+            end
+        end
+
         function Panel:SetVisible(Bool)
             RequestedVisible = Bool == true
             self:Refresh()
@@ -12468,6 +12516,13 @@ local Library = { } do
         self:InitAutoSave()
         Auto.Elapsed += Delta or 0
         if Auto.Elapsed < 0.5 and not Immediate then return end
+        -- Let an already-due background save run just after the transition.
+        -- Initial restore, explicit saves and unload must never wait for a tween.
+        if not Immediate and Auto.Ready then
+            for _, Window in self.Windows do
+                if Window.ZoomMotion then return end
+            end
+        end
         Auto.Elapsed = 0
         -- Wait for control registration to settle before restoring callbacks.
         local Changed = false
