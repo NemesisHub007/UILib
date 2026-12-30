@@ -5974,7 +5974,7 @@ local Library = { } do
             "hui.launcher_unmounted: gethui() is required")
         local Center, Middle = Vector2.new(0.5, 0.5), UDim2.fromScale(0.5, 0.5)
         local Offset, Red = UDim2.fromOffset, Color3.fromRGB(226, 20, 32)
-        local RestScale, TargetSize = 54 / 32, 64
+        local RestScale, TargetSize = 48 / 32, 64
         local Hit = Library:Create("TextButton", {
             Parent = Layer, AnchorPoint = Center, Position = Middle, Size = Offset(TargetSize, TargetSize),
             BackgroundTransparency = 1, Text = "", AutoButtonColor = false, BorderSizePixel = 0,
@@ -6274,15 +6274,8 @@ local Library = { } do
 
         Items.Root.Instance.Visible = Window.IsOpen
 
-        -- Keep the contents at their final pixel size. Only the centered
-        -- clipping rectangle and its four edges change size during a transition.
-        Items.Reveal = MakeFrame({
-            Parent = Items.Root.Instance, Anchor = Vector2.new(0.5, 0.5),
-            Pos = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(0.015, 0.015),
-            Clip = true, OutlineFree = true, Z = 1
-        })
         Items.Main = MakeFrame({
-            Parent = Items.Reveal.Instance,
+            Parent = Items.Root.Instance,
             Size = UDim2.fromOffset(W, H),
             Anchor = Vector2.new(0.5, 0.5), Pos = UDim2.fromScale(0.5, 0.5),
             OutlineFree = true,
@@ -6328,13 +6321,8 @@ local Library = { } do
         end
 
         local function Line(X, Y, Width, Height, Key)
-            local Outer = Key == nil
-            local BorderLine = MakeFrame({
-                Parent = Outer and Items.Reveal.Instance or Items.Main.Instance,
-                Pos = Outer and UDim2.fromScale(X / W, Y / H) or UDim2.fromOffset(X, Y),
-                Size = Outer and UDim2.fromScale(Width / W, Height / H) or UDim2.fromOffset(Width, Height),
-                Raw = Menu.Edge, Z = 28
-            })
+            local BorderLine = MakeFrame({ Parent = Items.Main.Instance, Pos = UDim2.fromOffset(X, Y),
+                Size = UDim2.fromOffset(Width, Height), Raw = Menu.Edge, Z = 28 })
             Menu.Watch(Key or "Outer", BorderLine.Instance, "BackgroundColor3")
             return BorderLine
         end
@@ -6358,6 +6346,7 @@ local Library = { } do
             27, Menu.Green, UDim2.fromOffset(12, 0), UDim2.new(1, -24, 1, 0), 13)
         Menu.Watch("Green", Items.FooterLabel.Instance, "TextColor3")
         Items.FooterLabel:ChangeItemTheme({ TextColor3 = function() return Menu.Green end })
+        Items.Zoom = Library:Create("UIScale", { Parent = Items.Main.Instance, Scale = 1 })
         local Hue, Highlight = 0.33, nil
         local function RestingColor(Label, Fallback)
             local Entry = Library.ThemeMap[Label]
@@ -6377,7 +6366,7 @@ local Library = { } do
         end
         -- Share the title's hue and frame connection with temporary search highlights.
         Library:Connect(RunService.RenderStepped, function(Delta)
-            if not Items.Root.Instance.Visible or Window.ZoomMotion then return end
+            if not Items.Root.Instance.Visible then return end
             -- Title hue is decorative. The cursor and dragging still use every frame.
             Hue = (Hue + Delta / 5.5) % 1
             Window.HueElapsed = (Window.HueElapsed or 0) + Delta
@@ -7524,27 +7513,21 @@ local Library = { } do
         end
         Window.FitSubBar = Window.LayoutSubBar
 
-        -- Same cubic timing in both directions. Reversing an in-flight transition
-        -- starts from its current size, without rescaling any text or controls.
-        local function Reveal(Open)
-            local Previous = Window.ZoomMotion
-            if Previous then
-                Window.ZoomMotion = nil
-                Previous:Cancel()
-            end
-            local Surface = Items.Reveal.Instance
-            if not Items.Root.Instance.Visible then Surface.Size = UDim2.fromScale(0.015, 0.015) end
+        -- Scale the whole menu about its own center without changing the saved UI scale.
+        local function Zoom(Open)
+            if Window.ZoomMotion then Window.ZoomMotion:Cancel() end
+            local Surface = Items.Zoom.Instance
+            if not Items.Root.Instance.Visible then Surface.Scale = 0.015 end
             Items.Root.Instance.Visible = true
             local Target = Open and 1 or 0.015
-            local Duration = (Open and 0.4 or 0.21) * math.abs(Target - Surface.Size.X.Scale)
-            local Motion = Items.Reveal:Tween({ Size = UDim2.fromScale(Target, Target) },
-                TweenInfo.new(math.max(0.03, Duration), Enum.EasingStyle.Cubic, Enum.EasingDirection.Out))
+            local Duration = (Open and 0.4 or 0.21) * math.abs(Target - Surface.Scale)
+            local Motion = Items.Zoom:Tween({ Scale = Target }, TweenInfo.new(math.max(0.03, Duration),
+                Enum.EasingStyle.Cubic, Enum.EasingDirection.Out))
             Window.ZoomMotion = Motion
             Motion.Completed:Once(function(State)
                 if State ~= Enum.PlaybackState.Completed or Window.ZoomMotion ~= Motion then return end
                 Window.ZoomMotion = nil
                 if not Window.IsOpen then Items.Root.Instance.Visible = false end
-                Library.VirtualInput.HoverX = nil
             end)
         end
 
@@ -7610,7 +7593,7 @@ local Library = { } do
                 Sub:SnapVisible()
             end
 
-            Reveal(Bool)
+            Zoom(Bool)
         end
 
         Library:Connect(UserInputService.InputBegan, function(Input, Processed)
@@ -7736,8 +7719,8 @@ local Library = { } do
 
         function Window:PlayIntro()
             if not Session.Completed or not Window.IsOpen then return end
-            Items.Reveal.Instance.Size = UDim2.fromScale(0.015, 0.015)
-            Reveal(true)
+            Items.Zoom.Instance.Scale = 0.015
+            Zoom(true)
         end
 
         if not Session.UIBootRunning and not Session.Completed then
