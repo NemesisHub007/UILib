@@ -8961,7 +8961,7 @@ local Library = { } do
         function Bind:Release()
             if self.Held then
                 self.Held = nil
-                self.LinkedToggle:Set(false)
+                self.LinkedToggle:Set(false, "Hold")
             end
         end
         function Bind:Set(Key, Picked)
@@ -9022,9 +9022,9 @@ local Library = { } do
                 Bind.Action:Press()
             elseif Bind.Mode == "Hold" then
                 Bind.Held = Bind.Key
-                Bind.LinkedToggle:Set(true)
+                Bind.LinkedToggle:Set(true, "Hold")
             else
-                Bind.LinkedToggle:Set(not Bind.LinkedToggle.Value)
+                Bind.LinkedToggle:Set(not Bind.LinkedToggle.Value, "Toggle")
             end
         end
     end)
@@ -9114,13 +9114,17 @@ local Library = { } do
             end
         end
 
-        function Toggle:Set(Bool)
+        function Toggle:Set(Bool, BindMode)
             local WasEnabled = Toggle.Value
-            Toggle.Value = Bool and true or false
+            local Enabled = Bool and true or false
+            Toggle.Value = Enabled
             Toggle.SoundRevision = (Toggle.SoundRevision or 0) + 1
             local SoundRevision = Toggle.SoundRevision
             local Session = Library.BootSession
-            local PlayEnable = not WasEnabled and Toggle.Value and not Library.Silent
+            -- Hold is silent on both edges. A Toggle shortcut sounds on each
+            -- change, while clicks and direct Set calls keep their enable cue.
+            local PlayCue = BindMode ~= "Hold" and WasEnabled ~= Enabled
+                and (Enabled or BindMode == "Toggle") and not Library.Silent
                 and Session and Session.UIBootCompleted
                 and not (Library.AutoSave and Library.AutoSave.Restoring)
 
@@ -9132,7 +9136,7 @@ local Library = { } do
             for _, Badge in ipairs(Toggle.StatusIcons) do Badge:Refresh() end
             Library:RefreshKeybinds()
             local Success, Result = Library:SafeCall(Toggle.Callback, Toggle.Value)
-            if PlayEnable and Success and Result ~= false and Toggle.Value
+            if PlayCue and Success and Result ~= false and Toggle.Value == Enabled
                 and Toggle.SoundRevision == SoundRevision then
                 Library:PlayUISound("Toggle")
             end
