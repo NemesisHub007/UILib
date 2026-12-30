@@ -2264,20 +2264,37 @@ local Library = { } do
             RefreshCameraSensitivity()
             Library:Connect(Settings:GetPropertyChangedSignal("MouseSensitivity"), RefreshCameraSensitivity)
         end
-        local function RefreshEngineScale()
-            Cursor.EngineSensitivity = UserInputService.MouseDeltaSensitivity
+        -- The menu uses a free, hidden pointer. Camera delta stays zero even for
+        -- controllers that ignore processed events and poll GetMouseDelta().
+        local function AdvanceAxis(Value, Previous, Current, Limit, Gain)
+            local Move = Current - Previous
+            local Next = Value + Move * Gain
+            -- At low speed or after restoring a saved menu position, let the
+            -- virtual pointer reach the edge before the system pointer runs out.
+            local Edge = math.max(1, Limit * 0.1)
+            if Move < 0 and Current < Edge then
+                Next = math.min(Next, Value * Current / math.max(1, math.min(Previous, Edge)))
+            elseif Move > 0 and Limit - Current < Edge then
+                Next = math.max(Next, Limit - (Limit - Value) * (Limit - Current)
+                    / math.max(1, math.min(Limit - Previous, Edge)))
+            end
+            return math.clamp(Next, 0, Limit)
         end
-        RefreshEngineScale()
-        Library:Connect(UserInputService:GetPropertyChangedSignal("MouseDeltaSensitivity"), RefreshEngineScale)
+
+        function Cursor:MoveMenuPointer(View)
+            local Current = UserInputService:GetMouseLocation()
+            local Previous = self.ScreenPointer or Current
+            self.ScreenPointer = Current
+            local Point = self.LatestPointer or self.MenuPointer or Current
+            local Gain = math.max(0.05, self.CameraSensitivity * self.UIMovementMultiplier)
+            self.LatestPointer = Vector2.new(
+                AdvanceAxis(Point.X, Previous.X, Current.X, math.max(0, View.X - 1), Gain),
+                AdvanceAxis(Point.Y, Previous.Y, Current.Y, math.max(0, View.Y - 1), Gain))
+            self.MenuPointer = self.LatestPointer
+            self:UpdatePosition()
+        end
     end
 
-    function Library.CursorSupport:GetVirtualMouseDelta(Input)
-        local Engine = self.EngineSensitivity or 1
-        -- Camera sensitivity remains the source; convert it to a usable UI speed.
-        local Gain = (self.CameraSensitivity or 1) * (self.UIMovementMultiplier or 5)
-            / (Engine > 0 and Engine or 1)
-        return Vector2.new(Input.Delta.X * Gain, Input.Delta.Y * Gain)
-    end
     function Library:SetCursorSpeed(Value)
         Value = tonumber(Value)
         if not Value or Value ~= Value or math.abs(Value) == math.huge then return false end
@@ -2342,7 +2359,7 @@ local Library = { } do
         self.ResumeVirtual = nil
         table.clear(Library.VirtualInput.Pressed)
         table.clear(Library.VirtualInput.Hovered)
-        self.LatestPointer, self.CameraGesture, self.PendingMenuRestore = nil, nil, nil
+        self.LatestPointer, self.CameraGesture, self.ScreenPointer = nil, nil, nil
         local Saved = self.SavedMouse
         if Saved and RestoreNative ~= false then
             local Ok, Failure = self:RestoreNativeMouse(Saved)
@@ -2402,15 +2419,10 @@ local Library = { } do
             self.LatestPointer = UserInputService:GetMouseLocation()
         end
         self.CameraGesture = CameraGesture
-        local Behavior = self.Virtual and Enum.MouseBehavior.LockCurrentPosition or Enum.MouseBehavior.Default
-        if Mouse and not CameraGesture and UserInputService.MouseBehavior ~= Behavior then
-            UserInputService.MouseBehavior = Behavior
+        if Mouse and not CameraGesture and UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+            UserInputService.MouseBehavior = Enum.MouseBehavior.Default
         end
         if self.Virtual then Library.VirtualInput:Hover() end
-        if self.PendingMenuRestore and Guard and Guard.Active then
-            self.PendingMenuRestore = nil
-            self:RestoreMenuPointer()
-        end
         -- Own the visible pointer only while the menu/authentication is active.
         if Mouse and UserInputService.MouseIconEnabled then UserInputService.MouseIconEnabled = false end
         if self.Gui.Enabled ~= Mouse then self.Gui.Enabled = Mouse end
@@ -2426,15 +2438,8 @@ local Library = { } do
                     and (Library.InputGuard.Active
                         or not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) then
                     if Cursor.Virtual then
-                        local View = Workspace.CurrentCamera.ViewportSize
-                        local Point = Cursor.LatestPointer or Cursor.MenuPointer or UserInputService:GetMouseLocation()
-                        local Delta = Cursor:GetVirtualMouseDelta(Input)
-                        Cursor.LatestPointer = Vector2.new(
-                            math.clamp(Point.X + Delta.X, 0, View.X - 1),
-                            math.clamp(Point.Y + Delta.Y, 0, View.Y - 1))
-                        Cursor.MenuPointer = Cursor.LatestPointer
-                        -- Update the visual before other UI movement listeners.
-                        Cursor:UpdatePosition()
+                        local Camera = Workspace.CurrentCamera
+                        if Camera then Cursor:MoveMenuPointer(Camera.ViewportSize) end
                     else
                         Cursor.LatestPointer = UserInputService:GetMouseLocation()
                     end
@@ -2462,6 +2467,7 @@ local Library = { } do
             Cursor.DispatchReady = true
             Library:Connect(UserInputService.WindowFocusReleased, function()
                 Cursor.WindowFocused = false
+                Cursor.ScreenPointer = nil
                 Cursor.ResumeVirtual = Cursor.Virtual
                 Cursor.Virtual = false
                 if Cursor.Active then
@@ -2476,6 +2482,7 @@ local Library = { } do
                 Cursor.WindowFocused = true
                 Cursor.Virtual = Cursor.ResumeVirtual == true and Library.InputGuard.Active
                 Cursor.ResumeVirtual = nil
+                if Cursor.Virtual then Cursor.ScreenPointer = UserInputService:GetMouseLocation() end
                 Cursor:Update()
             end)
             Library:Connect(UserInputService.InputBegan, function(Input)
@@ -2562,7 +2569,7 @@ local Library = { } do
         AutoButtonColor = false,
         Active = true,
         Selectable = false,
-        Modal = false,
+        Modal = true,
         Visible = false,
         ZIndex = 1
     })
@@ -2573,7 +2580,10 @@ local Library = { } do
         local Saved = Guard.Camera
         if not Saved then return true end
         local Ok, Failure = pcall(function()
-            Saved.Instance.CameraType = Saved.Type
+            local Camera = Saved.Instance
+            if Camera.CFrame ~= Saved.CFrame then Camera.CFrame = Saved.CFrame end
+            if Camera.Focus ~= Saved.Focus then Camera.Focus = Saved.Focus end
+            Camera.CameraType = Saved.Type
         end)
         if Ok then Guard.Camera = nil end
         return Ok, Failure
@@ -2582,6 +2592,15 @@ local Library = { } do
     function Library:UpdateMenuCamera()
         local Guard = self.InputGuard
         if not Guard or not Guard.Active then return end
+        -- Stop rotation at the input source. Holding CFrame alone lets a camera
+        -- controller accumulate yaw and pitch while the menu is visible.
+        if UserInputService.MouseEnabled then
+            local Sensitivity = UserInputService.MouseDeltaSensitivity
+            if Sensitivity ~= 0 then
+                Guard.MouseSensitivity = Sensitivity
+                UserInputService.MouseDeltaSensitivity = 0
+            end
+        end
         local Camera = Workspace.CurrentCamera
         local Saved = Guard.Camera
         if Saved and Saved.Instance ~= Camera then
@@ -2598,20 +2617,34 @@ local Library = { } do
             }
             Guard.Camera = Saved
         end
-        -- Input actions cannot block cameras that read raw mouse delta.
-        -- Stop the default controller and hold the view after game render updates.
+        -- Hold the view after game render updates, including touch cameras.
         if Camera.CameraType ~= Enum.CameraType.Scriptable then Camera.CameraType = Enum.CameraType.Scriptable end
         if Camera.CFrame ~= Saved.CFrame then Camera.CFrame = Saved.CFrame end
         if Camera.Focus ~= Saved.Focus then Camera.Focus = Saved.Focus end
     end
 
+    function Library:RestoreMenuSensitivity()
+        local Guard = self.InputGuard
+        if Guard.MouseSensitivity == nil then return end
+        if UserInputService.MouseDeltaSensitivity == 0 then
+            UserInputService.MouseDeltaSensitivity = Guard.MouseSensitivity
+        end
+        Guard.MouseSensitivity = nil
+    end
+
     function Library:QueueNativeMouseRestore(Saved, Generation)
-        if not Saved or Library.Stopping or Library.Unloaded then return end
+        if not Saved or Library.Stopping or Library.Unloaded then
+            self:RestoreMenuSensitivity()
+            return
+        end
         local Guard = self.InputGuard
         local Expected = self.CursorSupport:GetNativeMouseBehavior(Saved)
-        self:BindRenderStep(Guard.RestoreBinding, Enum.RenderPriority.Last.Value + 1102, function()
-            Library:UnbindRenderStep(Guard.RestoreBinding)
+        local Bound = self:BindRenderStep(Guard.RestoreBinding, Enum.RenderPriority.Last.Value + 1102, function()
             if Library.Unloaded or Guard.Active or Guard.Generation ~= Generation then return end
+            Library:UnbindRenderStep(Guard.RestoreBinding)
+            -- Let the camera pass consume the last menu frame and the native
+            -- lock recenter at zero delta. A rapid reopen retains the snapshot.
+            Library:RestoreMenuSensitivity()
             local Cursor = Library.CursorSupport
             if Cursor.Active or Cursor.Virtual or Cursor.SavedMouse then return end
             if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
@@ -2621,6 +2654,7 @@ local Library = { } do
                 UserInputService.MouseBehavior = Expected
             end
         end)
+        if not Bound then self:RestoreMenuSensitivity() end
     end
 
     -- One lifetime listener follows the original press across menu opening/closing.
@@ -2643,7 +2677,12 @@ local Library = { } do
 
     function Library:ReleaseInputCapture()
         local Guard = self.InputGuard
-        if not Guard or (not Guard.Active and not Guard.Mouse and not Guard.ActionBound and not Guard.Camera and not self.CursorSupport.Virtual) then return true end
+        if not Guard then return true end
+        if not Guard.Active and not Guard.Mouse and not Guard.ActionBound and not Guard.Camera and not self.CursorSupport.Virtual then
+            -- Unload can run between closing the menu and the handoff frame.
+            if self.Stopping or self.Unloaded then self:RestoreMenuSensitivity() end
+            return true
+        end
         if Guard.Active and UserInputService.MouseEnabled then
             -- Save before restoring LockCenter, which may immediately recenter.
             self.CursorSupport.MenuPointer = self.CursorSupport.LatestPointer
@@ -2669,8 +2708,12 @@ local Library = { } do
             and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
             Guard.PendingRightMouse = SavedMouse
         end
-        if MouseRestored then self:QueueNativeMouseRestore(SavedMouse, Generation) end
-        if MouseRestored then Guard.Mouse = nil end
+        if MouseRestored then
+            self:QueueNativeMouseRestore(SavedMouse, Generation)
+            Guard.Mouse = nil
+        else
+            self:RestoreMenuSensitivity()
+        end
         -- Mouse state is restored exactly once, before focus/animation callbacks.
         local Focused = UserInputService:GetFocusedTextBox()
         local Holder, PopupHolder = rawget(self, "Holder"), rawget(self, "PopupHolder")
@@ -2721,8 +2764,8 @@ local Library = { } do
         Cursor.MenuPointer = Cursor.MenuPointer or Guard.Mouse.Position
         Cursor.LatestPointer = Cursor.MenuPointer
         Cursor.Virtual = UserInputService.MouseEnabled and not IsMobile
-        Cursor.PendingMenuRestore = nil
-        UserInputService.MouseBehavior = Cursor.Virtual and Enum.MouseBehavior.LockCurrentPosition or Enum.MouseBehavior.Default
+        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        Cursor.ScreenPointer = Cursor.Virtual and UserInputService:GetMouseLocation() or nil
         UserInputService.MouseIconEnabled = false
         local WalkingKeys = {
             [Enum.KeyCode.W] = true, [Enum.KeyCode.A] = true,
@@ -6015,7 +6058,7 @@ local Library = { } do
         local Blade = Menu.DrawScythe(Mark.Instance, Red, 4, 32 * RestScale)
 
         local Launcher = { Instance = Button, Group = Group, Hood = Hood, Face = Face, Blade = Blade,
-            Anchor = Center, Ready = false, Claimed = setmetatable({}, { __mode = "k" }) }
+            Anchor = Vector2.new(0.58, 0.56), Ready = false, Claimed = setmetatable({}, { __mode = "k" }) }
         Library.Launcher, Session.Launcher = Launcher, Launcher
         local Halos = {}
         for Index = 1, 2 do
@@ -11213,9 +11256,10 @@ local Library = { } do
             else
                 local Width = Kind == "binds" and Obj.Size.X.Offset or 234
                 local Left = math.min(28, math.floor(View.X / 2 - 234 - Width - 14))
+                if Kind == "status" then Left = math.min(Left, math.floor(View.X / 2 - Obj.Size.X.Offset - 8)) end
                 local Top = math.max(-170, math.ceil(64 - View.Y / 2))
                 Obj.Position = UDim2.new(0.5, Left + (Kind == "binds" and 234 or 0), 0.5,
-                    Top - (Kind == "status" and 44 or 0))
+                    Top - (Kind == "status" and Obj.Size.Y.Offset + 14 or 0))
             end
         end
         Menu.HUDFitters[Id] = Fit
@@ -12022,7 +12066,7 @@ local Library = { } do
         local Mist = NumberSequence.new({
             N(0, 0.02), N(0.17, 0.24), N(0.48, 0.9), N(0.72, 0.86), N(1, 0.26)
         })
-        for Index, Glow in { {7, 0.98}, {5, 0.96}, {3, 0.93}, {1, 0.86} } do
+        for Index, Glow in { {9, 0.985}, {6, 0.96}, {4, 0.93}, {2, 0.89} } do
             local Pad = Glow[1]
             local Layer = MakeFrame({ Parent = Bar, Raw = White, Alpha = Glow[2], Round = 6 + Pad,
                 Pos = UDim2.fromOffset(-Pad, -Pad), Size = UDim2.new(1, 2 * Pad, 1, 2 * Pad), Z = 60 + Index })
@@ -12037,18 +12081,18 @@ local Library = { } do
         local Upper = NumberSequence.new({ N(0, 0.8), N(0.08, 0), N(0.25, 0.36), N(0.51, 1), N(1, 1) })
         local Lower = NumberSequence.new({ N(0, 1), N(0.08, 0.5), N(0.32, 0.96), N(0.88, 0), N(1, 0.83) })
         for _, Bottom in { false, true } do
-            Edge(Bottom, 4, 0.93, Bottom and Lower or Upper)
-            Edge(Bottom, 1, 0.68, Bottom and Lower or Upper)
+            Edge(Bottom, 6, 0.94, Bottom and Lower or Upper)
+            Edge(Bottom, 1, 0.78, Bottom and Lower or Upper)
         end
     end
 
-    function Menu.StatusEmblem(Bar)
+    function Menu.StatusEmblem(Bar, CenterX, Size)
         -- Same hood, skull and curved blade as the launcher, in a light HUD palette.
         local Mark = MakeFrame({ Parent = Bar, Anchor = Vector2.new(0.5, 0.5),
-            Pos = UDim2.new(0, 16, 0.5, 0), Size = UDim2.fromOffset(32, 32), Z = 68 })
-        Library:Create("UIScale", { Parent = Mark.Instance, Scale = 22 / 32 })
+            Pos = UDim2.new(0, CenterX, 0.5, 0), Size = UDim2.fromOffset(32, 32), Z = 68 })
+        Library:Create("UIScale", { Parent = Mark.Instance, Scale = Size / 32 })
         Menu.DrawLocalHood(Mark.Instance, Menu.Ink, 68, Color3.fromRGB(21, 47, 59))
-        Menu.DrawScythe(Mark.Instance, Menu.NavInk, 72, 22)
+        Menu.DrawScythe(Mark.Instance, Menu.NavInk, 72, Size)
         return Mark
     end
 
@@ -12061,20 +12105,26 @@ local Library = { } do
 
         local Icon = Params.Icon or (Self and Self.Icon ~= "layers" and Self.Icon) or nil
         local Items = {}
-        local Height, StatsWidth = 30, 210
+        local Height, IconX, TitleX, TitleGap = 42, 22, 44, 14
+        local TitleMin, TitleMax = 80, 148
+        local FpsWidth, PingWidth, ClockWidth = 86, 104, 96
+        local StatsWidth = FpsWidth + PingWidth + ClockWidth
+        local FixedWidth = TitleX + TitleGap + StatsWidth
+        local Face = Font.fromEnum(Enum.Font.SourceSansSemibold)
+        local TitleSize, MetricSize = 22, 21
         Items.Bar = MakeFrame({ Parent = Library.HUDHolder.Instance, Pos = Params.Position,
-            Size = UDim2.fromOffset(312, Height), Raw = Color3.new(1, 1, 1), Round = 6, OutlineFree = true, Z = 65 })
+            Size = UDim2.fromOffset(FixedWidth + TitleMin, Height), Raw = Color3.new(1, 1, 1), Round = 6, OutlineFree = true, Z = 65 })
         Items.Bar.Instance.Active = false
         Items.Bar.Instance.Visible = false
         Menu.StatusGlass(Items.Bar.Instance)
-        Items.Emblem = Menu.StatusEmblem(Items.Bar.Instance)
+        Items.Emblem = Menu.StatusEmblem(Items.Bar.Instance, IconX, 28)
         Items.Emblem.Instance.Visible = not Icon
         local Handle = MakeFrame({ Parent = Items.Bar.Instance, Size = UDim2.fromScale(1, 1), Z = 66 })
         Items.Icon = MakeImage({ Parent = Items.Bar.Instance, Icon = Icon, Fit = true, Raw = Menu.NavInk,
-            Anchor = Vector2.new(0, 0.5), Pos = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(17, 17), Z = 68 })
+            Anchor = Vector2.new(0.5, 0.5), Pos = UDim2.new(0, IconX, 0.5, 0), Size = UDim2.fromOffset(24, 24), Z = 68 })
 
         Items.Icon.Instance.Visible = Icon ~= nil
-        local Snow, Ice = Color3.fromRGB(245, 249, 255), Color3.fromRGB(209, 236, 247)
+        local Snow, Ice = Color3.fromRGB(250, 251, 255), Color3.fromRGB(220, 241, 249)
         -- Keep the glyphs crisp. Both soft shadows are static and text-only.
         local function Stat(Pos, Size, Text, Face, Color, FontSize, Align)
             local Label = Menu.Text(Items.Bar.Instance, Text, FontSize, Color, Pos, Size, 68, Face, Align)
@@ -12086,31 +12136,32 @@ local Library = { } do
             end
             return Label
         end
-        -- Right-anchor stable metric slots so changing numbers never shift the bar.
-        local GameStat = Stat(UDim2.fromOffset(30, 0), UDim2.new(1, -38 - StatsWidth, 1, 0),
-            "...", Menu.Round, Snow, 16, Enum.TextXAlignment.Left)
+        -- Reserve fixed slots from the right. Only the title can resize the strip.
+        local GameStat = Stat(UDim2.fromOffset(TitleX, 0), UDim2.new(1, -FixedWidth, 1, 0),
+            "...", Face, Snow, TitleSize, Enum.TextXAlignment.Left)
         GameStat.Instance.AutoLocalize = true
-        for _, X in { -StatsWidth, -149, -75 } do
-            local Line = MakeFrame({ Parent = Items.Bar.Instance, Raw = Ice, Alpha = 0.78,
-                Size = UDim2.fromOffset(1, 12), Pos = UDim2.new(1, X, 0, 9), Z = 67 })
+        local FpsX, PingX, ClockX = -StatsWidth, -PingWidth - ClockWidth, -ClockWidth
+        for _, X in { FpsX, PingX, ClockX } do
+            MakeFrame({ Parent = Items.Bar.Instance, Raw = Ice, Alpha = 0.78,
+                Size = UDim2.fromOffset(1, 16), Pos = UDim2.new(1, X, 0.5, -8), Z = 67 })
         end
-        local function Metric(X, Width, Text, Face, Color, FontSize)
-            return Stat(UDim2.new(1, X, 0, 0), UDim2.fromOffset(Width, Height), Text, Face, Color, FontSize)
+        local function Metric(X, Width, Text, Color)
+            return Stat(UDim2.new(1, X, 0, 0), UDim2.fromOffset(Width, Height), Text, Face, Color, MetricSize)
         end
-        local FpsStat = Metric(-208, 58, "– FPS", Menu.Plain, Ice, 16)
-        local PingStat = Metric(-128, 51, "– ms", Menu.Plain, Snow, 16)
-        local TimeStat = Metric(-73, 70, os.date("%I:%M %p"), Menu.Round, Ice, 15)
+        local FpsStat = Metric(FpsX, FpsWidth, "– FPS", Ice)
+        local PingStat = Metric(PingX + 26, PingWidth - 32, "– ms", Snow)
+        local TimeStat = Metric(ClockX, ClockWidth, os.date("%I:%M %p"), Ice)
         local Signal = {}
         for Index = 1, 3 do
-            local H = 2 + Index * 3
+            local H = 1 + Index * 4
             Signal[Index] = MakeFrame({ Parent = Items.Bar.Instance, Raw = Menu.NavInk, Round = 1,
-                Pos = UDim2.new(1, -146 + 4 * Index, 0, 20 - H), Size = UDim2.fromOffset(3, H), Z = 68 })
+                Pos = UDim2.new(1, PingX + 10 + 5 * (Index - 1), 0.5, 7 - H), Size = UDim2.fromOffset(3, H), Z = 68 })
         end
         local function FitTitle()
             local Text = GameStat.Instance.Text
-            local Width = math.clamp(math.ceil(MeasureText(Text, 16, 2048, Menu.Round).X) + 4, 52, 108)
+            local Width = math.clamp(math.ceil(MeasureText(Text, TitleSize, 2048, Face).X) + 6, TitleMin, TitleMax)
             if Items.Bar.Instance.Parent and GameStat.Instance.Text == Text then
-                Items.Bar.Instance.Size = UDim2.fromOffset(38 + Width + StatsWidth, Height)
+                Items.Bar.Instance.Size = UDim2.fromOffset(FixedWidth + Width, Height)
             end
         end
         Library:Connect(GameStat.Instance:GetPropertyChangedSignal("Text"), FitTitle)
