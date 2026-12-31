@@ -12045,14 +12045,15 @@ local Library = { } do
         return Label
     end
 
-    function Menu.ListHeader(Root, Text)
+    function Menu.ListHeader(Root, Text, ShowEmblem)
         local Style = Menu.NoticeStyle
         Menu.NoticeSurface(Root.Instance, 65, 1)
         local Header = MakeFrame({ Parent = Root.Instance, Size = UDim2.new(1, 0, 0, Menu.ListHeaderHeight),
             OutlineFree = true, Z = 66 })
-        Menu.StatusEmblem(Header.Instance, 22, 24)
+        local Left = ShowEmblem and 42 or 10
+        if ShowEmblem then Menu.StatusEmblem(Header.Instance, 22, 24) end
         local Title = Menu.ListText(Header.Instance, tostring(Text), Style.Size, Style.Title,
-            UDim2.new(0, 42, 0.5, 0), UDim2.new(1, -52, 0, 22), 68, Enum.TextXAlignment.Left)
+            UDim2.new(0, Left, 0.5, 0), UDim2.new(1, -Left - 10, 0, 22), 68, Enum.TextXAlignment.Left)
         -- Boot progress strings share this slot with the normal panel title.
         Title.Instance.AnchorPoint = Vector2.new(0, 0.5)
         Title.Instance.TextScaled = true
@@ -12084,7 +12085,7 @@ local Library = { } do
         })
         Root.Instance.Active = false
         Root.Instance.Visible = false
-        local Header, Title = Menu.ListHeader(Root, Params.Name or Params.Title or "Active Binds")
+        local Header, Title = Menu.ListHeader(Root, Params.Name or Params.Title or "Active Binds", false)
         local Body = Library:Create("ScrollingFrame", {
             Parent = Root.Instance, Position = UDim2.fromOffset(10, HeaderHeight + 4),
             Size = UDim2.new(1, -16, 1, -HeaderHeight - 8), ZIndex = 66,
@@ -12381,7 +12382,7 @@ local Library = { } do
             Z = 65
         })
         Root.Instance.Active = false
-        local Header, Title, Rule = Menu.ListHeader(Root, Params.Name or Params.Title or "Actions list")
+        local Header, Title, Rule = Menu.ListHeader(Root, Params.Name or Params.Title or "Actions list", true)
         Rule.Instance.Visible = false
 
         local Body = MakeFrame({
