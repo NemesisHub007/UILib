@@ -1905,7 +1905,6 @@ local Library = { } do
     Library:OnUnload(function()
         table.clear(Menu.Bindings)
         table.clear(Menu.HUDFitters)
-        table.clear(Menu.BoostAccents)
         Library.IndicatorPanel = nil
     end, "ui")
 
@@ -9888,14 +9887,10 @@ local Library = { } do
         Items.Selection = MakeFrame({ Parent = Items.Switch.Instance, Raw = Menu.Paper, Alpha = 0.82,
             Size = UDim2.new(0.5, -4, 1, -4), Round = 4, Z = 6, OutlineFree = true })
         local White = Color3.new(1, 1, 1)
-        Items.Accent = MakeFrame({ Parent = Items.Selection.Instance, Raw = White, Round = 1, Z = 7,
-            Pos = UDim2.new(0.5, -15, 1, -3), Size = UDim2.fromOffset(30, 2), OutlineFree = true })
-        Items.Gradient = Menu.BoostGradient(Items.Accent.Instance)
-        Menu.BoostAccents[Items.Gradient] = Data
         local function SelectButton(Text, State, X)
             local Hit = MakeButton({ Parent = Items.Switch.Instance, Pos = UDim2.fromScale(X, 0),
                 Size = UDim2.fromScale(0.5, 1), Z = 9 })
-            local Label = Menu.Text(Hit.Instance, Text, 14, White, UDim2.fromOffset(2, -1),
+            local Label = Menu.Text(Hit.Instance, Text, 14, White, UDim2.fromOffset(2, 0),
                 UDim2.new(1, -4, 1, 0), 10, Menu.Round)
             Label.Instance.TextWrapped = false
             Label.Instance.TextScaled = true
@@ -12137,6 +12132,7 @@ local Library = { } do
     -- Only deliberate moves override the initial layout. Keep the preferred coordinates
     -- separate from temporary clamping when the viewport, UI scale or list height changes.
     Menu.HUDPositions, Menu.HUDFitters = {}, {}
+    Menu.DefaultListWidth = 220
     function Menu.RestoreHUD(Saved)
         table.clear(Menu.HUDPositions)
         if type(Saved) == "table" then
@@ -12172,6 +12168,7 @@ local Library = { } do
             return math.clamp(X, PadX, RoomX - PadX), math.clamp(Y, PadY, RoomY - PadY)
         end
         Root.ClampDrag = ClampPosition
+        local Stacked = false
         local function Fit()
             if not Obj.Parent or Library.ActiveMenuDrags[Obj] then return end
             local View = Obj.Parent.AbsoluteSize / Library:GetScreenScale()
@@ -12193,6 +12190,18 @@ local Library = { } do
                 if Kind == "status" then
                     Right = math.max(12, Menu.StatusMistRadius + math.ceil(2 / Library:GetScreenScale()))
                     Top = Right
+                elseif Kind == "indicators" then
+                    -- Pair with Actions under the watermark. Stack on narrow screens.
+                    local Actions = Library.NativeActions and Library.NativeActions.Instance
+                    local Size = Actions and Actions.Size
+                    local ActionWidth = Size and (Size.X.Offset + Size.X.Scale * View.X) or Menu.DefaultListWidth
+                    Stacked = View.X < Right * 2 + ActionWidth + Obj.Size.X.Offset + 12
+                    if not Stacked then
+                        Right += ActionWidth + 12
+                    else
+                        local ActionHeight = Size and (Size.Y.Offset + Size.Y.Scale * View.Y) or Menu.ListHeaderHeight
+                        Top += ActionHeight + 12
+                    end
                 elseif Kind == "binds" then
                     -- Align with the bottom of the standard 220 x 268 action list.
                     Right = math.min(413, math.max(15, math.floor(View.X - Obj.Size.X.Offset - 12)))
@@ -12211,6 +12220,11 @@ local Library = { } do
         Library:Connect(Library.HUDHolder.Instance:GetPropertyChangedSignal("AbsoluteSize"), Fit)
         Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Fit)
         Library:Connect(Obj:GetPropertyChangedSignal("Size"), Fit)
+        if Kind == "indicators" and Library.NativeActions then
+            Library:Connect(Library.NativeActions.Instance:GetPropertyChangedSignal("Size"), function()
+                if Stacked and not Menu.HUDPositions[Id] then Fit() end
+            end)
+        end
         Library:Connect(Obj.Destroying, function() Menu.HUDFitters[Id] = nil end)
     end
 
@@ -12255,11 +12269,13 @@ local Library = { } do
         local Light, Shade = Color3.fromRGB(242, 142, 201), Color3.fromRGB(165, 72, 133)
         local Track = Color3.fromRGB(32, 31, 32)
         local HeaderColor, BodyColor = Color3.fromRGB(16, 18, 19), Color3.fromRGB(46, 48, 49)
-        local Width, Top, Line = 152, 19, 20
+        local Width, Top, Line = Menu.DefaultListWidth, 24, 24
+        local Inset, Gap, MeterWidth, MeterHeight = 9, 8, 100, 6
+        local MeterX = Width - Inset - MeterWidth
+        local NameWidth = MeterX - Inset - Gap
         local Clock, Frame, Palette = 0, 0, {}
         local Resize = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
         local Reduced = false
-        Menu.BoostAccents = {}
         local function Blush(Phase)
             if Palette[Phase] then return Palette[Phase] end
             local Keys = table.create(7)
@@ -12277,7 +12293,7 @@ local Library = { } do
         local function Caption(Parent, Text, Position, Size, Alignment)
             local Label = Library:Create("TextLabel", {
                 Parent = Parent, Position = Position, Size = Size, BackgroundTransparency = 1,
-                Text = Text, Font = Enum.Font.BuilderSansBold, TextSize = 12, TextColor3 = White,
+                Text = Text, Font = Enum.Font.BuilderSansBold, TextSize = 14, TextColor3 = White,
                 TextXAlignment = Alignment, TextYAlignment = Enum.TextYAlignment.Center,
                 TextTruncate = Enum.TextTruncate.AtEnd, AutoLocalize = false, Active = false, ZIndex = 69
             }).Instance
@@ -12287,10 +12303,10 @@ local Library = { } do
         local function NewSlot(Parent, Index)
             local Row = MakeFrame({ Parent = Parent, Pos = UDim2.fromOffset(0, (Index - 1) * Line),
                 Size = UDim2.new(1, 0, 0, Line), Z = 67 })
-            local Title = Caption(Row.Instance, "", UDim2.fromOffset(6, 0), UDim2.fromOffset(64, Line), Enum.TextXAlignment.Left)
-            local Detail = Caption(Row.Instance, "", UDim2.fromOffset(74, 0), UDim2.fromOffset(72, Line), Enum.TextXAlignment.Right)
-            local Meter = MakeFrame({ Parent = Row.Instance, Pos = UDim2.fromOffset(74, 8),
-                Size = UDim2.fromOffset(72, 5), Raw = Track, Clip = true, OutlineFree = true, Z = 68 })
+            local Title = Caption(Row.Instance, "", UDim2.fromOffset(Inset, 0), UDim2.fromOffset(NameWidth, Line), Enum.TextXAlignment.Left)
+            local Detail = Caption(Row.Instance, "", UDim2.fromOffset(MeterX, 0), UDim2.fromOffset(MeterWidth, Line), Enum.TextXAlignment.Right)
+            local Meter = MakeFrame({ Parent = Row.Instance, Pos = UDim2.fromOffset(MeterX, (Line - MeterHeight) / 2),
+                Size = UDim2.fromOffset(MeterWidth, MeterHeight), Raw = Track, Clip = true, OutlineFree = true, Z = 68 })
             local Fill = MakeFrame({ Parent = Meter.Instance, Raw = White, Size = UDim2.fromScale(1, 1),
                 OutlineFree = true, Z = 69 })
             local Mask = MakeFrame({ Parent = Meter.Instance, Raw = Track, Size = UDim2.fromScale(1, 1),
@@ -12315,7 +12331,7 @@ local Library = { } do
             if not Slot then return end
             local Meter = Row.Value ~= nil
             Slot.Title.Text = Row.Name
-            Slot.Title.Size = UDim2.fromOffset((Meter or Row.Text) and 64 or 140, Line)
+            Slot.Title.Size = UDim2.fromOffset((Meter or Row.Text) and NameWidth or Width - 2 * Inset, Line)
             Slot.Meter.Visible, Slot.Detail.Visible = Meter, Row.Text ~= nil
             Slot.Detail.Text = Row.Text or ""
             if Meter and (Snap or Reduced) then
@@ -12401,7 +12417,7 @@ local Library = { } do
             local Panel = { Instance = Root.Instance, OwnerWindow = Window, Body = Body.Instance,
                 Gradient = Menu.BoostGradient(Accent.Instance), Rows = {}, Slots = {}, Visible = false }
             Library.IndicatorPanel, Window.IndicatorPanel = Panel, Panel
-            Menu.PlaceHUD(Root, "indicators", UDim2.fromOffset(12, 48))
+            Menu.PlaceHUD(Root, "indicators")
             Menu.HUDDrag(Panel, Root, Header, Body)
             local Target, Motion = Top, nil
             function Panel:Refresh()
@@ -12501,14 +12517,7 @@ local Library = { } do
             local Paint = Tick ~= Frame and not Reduced
             if Paint then
                 Frame = Tick
-                local Edge = Blush((Tick * 3) % 180)
-                Panel.Gradient.Color = Edge
-                for Gradient, Data in Menu.BoostAccents do
-                    if Data.Window.IsOpen and Data.Visible and
-                        (Data.Section.SubTab.Active or Data.Window.Items.SearchResults.Mounted[Data.Frame.Instance]) then
-                        Gradient.Color = Edge
-                    end
-                end
+                Panel.Gradient.Color = Blush((Tick * 3) % 180)
             end
             if Panel.Count == 0 then return end
             local Now = os.clock()
@@ -12849,7 +12858,7 @@ local Library = { } do
         Menu.PrepareHUDArt()
         local Style = Menu.NoticeStyle
         local HeaderHeight = Menu.ListHeaderHeight
-        local Width = math.max(40, tonumber(Params.Width) or 220)
+        local Width = math.max(40, tonumber(Params.Width) or Menu.DefaultListWidth)
         local Height = math.max(0, tonumber(Params.Height) or 240)
         local Size = Params.Size
         if typeof(Size) == "Vector2" then
@@ -14772,7 +14781,7 @@ local Library = { } do
         if Library.Unloaded then AuthContext:Destroy() return nil, "library.unloaded" end
         ReportSuccessfulLogin(AuthContext)
         local ActionOptions = {
-            Name = "Actions list", Width = 220, Height = 240,
+            Name = "Actions list", Width = Menu.DefaultListWidth, Height = 240,
             Duration = 8, FadeDuration = 0.75, MaxItems = 10,
             Visible = false
         }
