@@ -554,6 +554,7 @@ local Library = { } do
     Library.DefaultInterfaceScale = 0.9
     Library.UserScale = Library.DefaultInterfaceScale
     Library.Silent = false
+    Library.IsRestoring = false
     Library.ThemeDirty = false
     Library.PreloadDirty = false
     Library.PreloadClock = 0
@@ -7458,7 +7459,7 @@ local Library = { } do
         CursorSpeedSlider = Library.Slider(CursorSpeedSection, {
             Name = "Cursor speed", Min = 0.25, Max = 12, Decimals = 0.25,
             Default = Library.CursorSupport.UIMovementMultiplier, Suffix = "×",
-            Callback = function(Value)
+            ApplyUI = function(Value)
                 if not SyncingCursorSpeed then Library:SetCursorSpeed(Value) end
             end
         })
@@ -7505,7 +7506,7 @@ local Library = { } do
             end
             Settings.Scale = Library.Slider(ScaleHost, { Name = "Interface scale", Min = 50, Max = 150,
                 Default = Library.DefaultInterfaceScale * 100, Decimals = 0.1, Suffix = "%",
-                Callback = SetScale, OnRelease = SetScale })
+                ApplyUI = SetScale, OnRelease = SetScale })
             LiftControl(Settings.Scale)
             table.insert(SettingsSwitches, function()
                 Settings.Syncing = true
@@ -7622,14 +7623,14 @@ local Library = { } do
         end
         local Visibility = Library.Slider(BackgroundHost, {
             Name = "Image visibility", Min = 0, Max = 100, Decimals = 0.1, Default = 100,
-            Suffix = "%", Flag = "UIImageVisibility", Callback = function(Value)
+            Suffix = "%", Flag = "UIImageVisibility", ApplyUI = function(Value)
                 WallpaperRenderer:Set("Opacity", Value)
             end
         })
         LiftControl(Visibility)
         Settings.CornerRadius = Library.Slider(BackgroundHost, {
             Name = "Corner radius", Min = 0, Max = 32, Decimals = 1, Default = 0,
-            Suffix = " px", Flag = "UIWallpaperRadius", Callback = function(Value)
+            Suffix = " px", Flag = "UIWallpaperRadius", ApplyUI = function(Value)
                 WallpaperRenderer:SetRadius(Value)
             end
         })
@@ -7642,7 +7643,7 @@ local Library = { } do
         end
         local Darkness = Library.Slider(BackgroundHost, {
             Name = "Darkening", Min = 0, Max = 100, Decimals = 0.1, Default = 36,
-            Suffix = "%", Flag = "UIBackgroundDarkness", Callback = function(Value)
+            Suffix = "%", Flag = "UIBackgroundDarkness", ApplyUI = function(Value)
                 BackgroundTone.Darkness = math.clamp(Value / 100, 0, 1)
                 RefreshBackgroundTone()
             end
@@ -7650,7 +7651,7 @@ local Library = { } do
         LiftControl(Darkness)
         local Tint = Library.Colorpicker(BackgroundHost, {
             Name = "Background tint", Default = Color3.new(0, 0, 0), Flag = "UIBackgroundTint",
-            Callback = function(Color, Alpha)
+            ApplyUI = function(Color, Alpha)
                 BackgroundTone.Color = Color
                 BackgroundTone.Transparency = math.clamp(Alpha or 0, 0, 1)
                 RefreshBackgroundTone()
@@ -7671,7 +7672,7 @@ local Library = { } do
             local Control = Library.Slider(BackgroundHost, {
                 Name = Setting[1], Min = Setting[3], Max = Setting[4], Default = Setting[5],
                 Decimals = 0.1, Suffix = Setting[6], Flag = "UIWallpaper" .. Key,
-                Callback = function(Value) WallpaperRenderer:Set(Key, Value) end
+                ApplyUI = function(Value) WallpaperRenderer:Set(Key, Value) end
             })
             LiftControl(Control)
         end
@@ -7685,7 +7686,7 @@ local Library = { } do
             local Control = Library.Slider(BackgroundHost, {
                 Name = Setting[1], Min = Setting[3], Max = Setting[4], Default = Setting[5],
                 Suffix = Setting[6], Decimals = Setting[7], Flag = "UIWallpaper" .. Key,
-                Callback = function(Value) WallpaperRenderer:Set(Key, Value) end
+                ApplyUI = function(Value) WallpaperRenderer:Set(Key, Value) end
             })
             LiftControl(Control)
         end
@@ -7699,7 +7700,7 @@ local Library = { } do
             local Key = Pair[1]
             local Control = Library.Colorpicker(BackgroundHost, {
                 Name = Pair[2], Default = Menu[Key], Flag = "UIMenu" .. Key,
-                Callback = function(Color) Menu.ApplyColor(Key, Color) end
+                ApplyUI = function(Color) Menu.ApplyColor(Key, Color) end
             })
             Settings.Colors[Key] = Control
             Library.AutoSaveVisualFlags["UIMenu" .. Key] = true
@@ -9253,7 +9254,27 @@ local Library = { } do
         return Box, Fill
     end
 
+    -- A value mirror is state, not an action. Keep it current even during restore.
+    function Menu.SyncValue(Control, Value)
+        if Control.ValueTable and Control.ValueKey ~= nil then
+            Control.ValueTable[Control.ValueKey] = Value
+        end
+    end
+
+    function Menu.FinishControl(Control, Params)
+        -- Attach application callbacks only after the default has been painted.
+        Control.Callback = Params.Callback or function() end
+        Control.ValueTable, Control.ValueKey = Params.ValueTable, Params.ValueKey
+        Menu.SyncValue(Control, Control:Get())
+        return setmetatable(Control, Library)
+    end
+
     function Menu.CallControl(Control, ...)
+        Menu.SyncValue(Control, ...)
+        if Control.ApplyUI then Library:SafeCall(Control.ApplyUI, ...) end
+        if not Control.Callback or Library.IsRestoring or Library.Silent or Library.AutoSave.Restoring then
+            return true
+        end
         local Success, Result = Library:SafeCall(Control.Callback, ...)
         if Success == false and not Library.Unloaded and not Library.Stopping then
             warn(("[Leontap] Callback %s: %s"):format(tostring(Control.Flag or Control.Name), tostring(Result)))
@@ -9271,7 +9292,6 @@ local Library = { } do
             Name = Params.Name or "Toggle",
             Default = Params.Default or false,
             Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
             Value = false,
             Visual = nil,
             Token = 0,
@@ -9481,7 +9501,7 @@ local Library = { } do
                     }
                 end
 
-                Library:SafeCall(CParams.Callback, Color, Alpha)
+                Menu.CallControl(Picker, Color, Alpha)
             end)
 
             Swatch:BindPicker(Inner)
@@ -9497,6 +9517,7 @@ local Library = { } do
             end
 
             Picker.Picker = Inner
+            Picker.Callback, Picker.Flag = CParams.Callback, CParams.Flag
             return Picker
         end
 
@@ -9677,9 +9698,7 @@ local Library = { } do
         if Params.StatusIcon ~= nil then Toggle:StatusIcon(Params.StatusIcon) end
         UpdateCompactWidth()
         Toggle.SetVisual(Toggle.Value, true)
-        Menu.CallControl(Toggle, Toggle.Value)
-
-        return setmetatable(Toggle, Library)
+        return Menu.FinishControl(Toggle, Params)
     end
 
     local SlideInfo = TweenInfo.new(0.10, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
@@ -9820,7 +9839,7 @@ local Library = { } do
             Decimals = Params.Decimals or 0.1,
             Suffix = Params.Suffix or "",
             Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
+            ApplyUI = Params.ApplyUI,
             Value = 0,
             Sliding = false
         }
@@ -9849,7 +9868,7 @@ local Library = { } do
 
             local Text = FormatSliderNumber(Slider.Value) .. Slider.Suffix
             if Items.SetValueText then Items.SetValueText(Text) else Items.Value.Instance.Text = Text end
-            Library:SafeCall(Slider.Callback, Slider.Value)
+            Menu.CallControl(Slider, Slider.Value)
         end
 
         function Slider:Get()
@@ -9901,7 +9920,7 @@ local Library = { } do
             end
         end
 
-        return setmetatable(Slider, Library)
+        return Menu.FinishControl(Slider, Params)
     end
 
     Library.RangeSlider = function(Self, Params)
@@ -9918,7 +9937,6 @@ local Library = { } do
             Decimals = Params.Decimals or 0.1,
             Suffix = Params.Suffix or "",
             Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
             Value = { 0, 0 },
             Grabbing = nil
         }
@@ -9994,7 +10012,7 @@ local Library = { } do
             }, Info, Items.Fill.Instance)
 
             Items.SetValueText(Display())
-            Library:SafeCall(Slider.Callback, Slider.Value)
+            Menu.CallControl(Slider, Slider.Value)
         end
 
         function Slider:Get()
@@ -10055,7 +10073,7 @@ local Library = { } do
             end
         end
 
-        return setmetatable(Slider, Library)
+        return Menu.FinishControl(Slider, Params)
     end
 
     local function MakeFieldRow(Section, Name, Params, Flat)
@@ -10249,7 +10267,7 @@ local Library = { } do
             Choice.Value = Choice.Options[Position]
             Draw(Direction)
             if Choice.Flag then Library:SetControlFlag(Choice.Flag, Choice.Value) end
-            Library:SafeCall(Choice.Callback, Choice.Value)
+            Menu.CallControl(Choice, Choice.Value)
             return true
         end
         function Choice:Set(Value)
@@ -10273,13 +10291,14 @@ local Library = { } do
             if Index == 0 then
                 self.Value = nil
                 if self.Flag then Library:SetControlFlag(self.Flag, nil) end
+                Menu.SyncValue(self, nil)
             end
             Draw()
         end
         Choice:Refresh(Choice.Options)
         if Choice.Default ~= nil then Choice:Set(Choice.Default) end
         if Choice.Flag then Library.SetFlags[Choice.Flag] = function(Value) Choice:Set(Value) end end
-        return setmetatable(Choice, Library)
+        return Menu.FinishControl(Choice, Params)
     end
 
     Library.Dropdown = function(Self, Params)
@@ -10294,7 +10313,6 @@ local Library = { } do
             Default = Params.Default,
             Multi = Params.Multi or false,
             Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
             Value = nil,
             Items = { }
         }
@@ -10379,7 +10397,7 @@ local Library = { } do
             More.Text = Count > 1 and ("+" .. (Count - 1)) or ""
             AlignSummary()
 
-            Library:SafeCall(Dropdown.Callback, Dropdown.Value)
+            Menu.CallControl(Dropdown, Dropdown.Value)
         end
 
         Popup.OnPick = function(Data)
@@ -10439,7 +10457,7 @@ local Library = { } do
             end
         end
 
-        return setmetatable(Dropdown, Library)
+        return Menu.FinishControl(Dropdown, Params)
     end
 
     -- Compact actions. ButtonRow groups buttons horizontally and wraps when needed.
@@ -10618,7 +10636,7 @@ local Library = { } do
         end
         function Button:Press()
             -- Restoring another control can call Press indirectly. Actions are never replayed.
-            if Library.Silent or (Library.AutoSave and Library.AutoSave.Restoring) then
+            if Library.Silent or Library.IsRestoring or (Library.AutoSave and Library.AutoSave.Restoring) then
                 return false, "button.restoring"
             end
             self.PulseToken = (self.PulseToken or 0) + 1
@@ -10669,7 +10687,6 @@ local Library = { } do
             Placeholder = Params.Placeholder or "...",
             Finished = Params.Finished or false,
             Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
             Value = "",
             Items = { }
         }
@@ -10710,32 +10727,46 @@ local Library = { } do
             SetRest(Field, "TextStrokeTransparency", 0.50)
         end
 
+        local Input = Items.Input.Instance
+        local Committed
+        local function Store(Text)
+            Textbox.Value = Text
+            if Textbox.Flag then Library:SetControlFlag(Textbox.Flag, Text) end
+        end
+
         function Textbox:Set(Value)
-            Textbox.Value = tostring(Value)
-            if Items.Input.Instance.Text ~= Textbox.Value then Items.Input.Instance.Text = Textbox.Value end
-
-            if Textbox.Flag then
-                Library:SetControlFlag(Textbox.Flag, Textbox.Value)
-            end
-
-            Menu.CallControl(Textbox, Textbox.Value)
+            local Text = tostring(Value)
+            -- Record the baseline before either immediate or deferred Text signals.
+            Committed = Text
+            Store(Text)
+            if Input.Text ~= Text then Input.Text = Text end
+            Menu.CallControl(Textbox, Text)
         end
 
         function Textbox:Get()
-            return Textbox.Value
+            return Input.Text
         end
 
+        Library:Connect(Input:GetPropertyChangedSignal("Text"), function()
+            local Text = Input.Text
+            if Text == Textbox.Value then return end
+            Store(Text)
+            if Textbox.Finished then
+                Menu.SyncValue(Textbox, Text)
+            else
+                Menu.CallControl(Textbox, Text)
+            end
+        end)
         if Textbox.Finished then
-            Items.Input:Connect("FocusLost", function(Enter)
-                if Enter then
-                    Textbox:Set(Items.Input.Instance.Text)
+            Items.Input:Connect("FocusLost", function()
+                local Text = Input.Text
+                if Text ~= Textbox.Value then
+                    Store(Text)
+                    Menu.SyncValue(Textbox, Text)
                 end
-            end)
-        else
-            Library:Connect(Items.Input.Instance:GetPropertyChangedSignal("Text"), function()
-                -- A programmatic Set can also emit Text, immediately or on the next frame.
-                local Text = Items.Input.Instance.Text
-                if Text ~= Textbox.Value then Textbox:Set(Text) end
+                if Text == Committed then return end
+                Committed = Text
+                Menu.CallControl(Textbox, Text)
             end)
         end
 
@@ -10745,13 +10776,8 @@ local Library = { } do
             end
             Library.TextboxSetters[Textbox.Flag] = Library.SetFlags[Textbox.Flag]
         end
-        if Textbox.Default ~= "" then
-            Textbox:Set(Textbox.Default)
-        elseif Textbox.Flag then
-            Library:SetControlFlag(Textbox.Flag, "")
-        end
-
-        return setmetatable(Textbox, Library)
+        Textbox:Set(Textbox.Default)
+        return Menu.FinishControl(Textbox, Params)
     end
 
     Library.Keybind = function(Self, Params)
@@ -10767,7 +10793,6 @@ local Library = { } do
             MenuBinding = Params.MenuBinding == true or Params.Flag == "uiTest.menuShortcut",
             RespectProcessed = Params.RespectProcessed == true,
             Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
             Picking = false,
             IsOpen = false,
             Debounce = false,
@@ -10844,6 +10869,7 @@ local Library = { } do
         end
         function Keybind:ApplyKey(Key)
             Keybind.Key = Key
+            Menu.SyncValue(Keybind, Key)
             local Text = KeyName(Key)
             PanelKey.Instance.Text = Text
             if Items.KeyName then Items.KeyName.Instance.Text = Menu.ShortKeys[Text] or Text end
@@ -10910,7 +10936,7 @@ local Library = { } do
                 if Processed and not MenuKeyboard and not Menu.Hotkeys.Overrides[Keybind]
                     and (Keybind.RespectProcessed or Input.UserInputType ~= Enum.UserInputType.Keyboard) then return end
                 if UserInputService:GetFocusedTextBox() or not KeyMatches(Input, Keybind.Key) then return end
-                Library:SafeCall(Keybind.Callback, Keybind.Key)
+                Menu.CallControl(Keybind, Keybind.Key)
             end)
         end
 
@@ -10928,7 +10954,7 @@ local Library = { } do
             end
         end
 
-        return setmetatable(Keybind, Library)
+        return Menu.FinishControl(Keybind, Params)
     end
 
     Library.Colorpicker = function(Self, Params)
@@ -10941,7 +10967,7 @@ local Library = { } do
             Default = Params.Default or Library.Theme.Accent,
             Transparency = Params.Transparency or 0,
             Flag = Params.Flag,
-            Callback = Params.Callback or function() end,
+            ApplyUI = Params.ApplyUI,
             Color = Params.Default or Library.Theme.Accent,
             Items = { }
         }
@@ -11007,7 +11033,7 @@ local Library = { } do
                 }
             end
 
-            Library:SafeCall(Colorpicker.Callback, Color, Alpha)
+            Menu.CallControl(Colorpicker, Color, Alpha)
         end)
 
         Colorpicker.Picker = Picker
@@ -11028,7 +11054,7 @@ local Library = { } do
             end
         end
 
-        return setmetatable(Colorpicker, Library)
+        return Menu.FinishControl(Colorpicker, Params)
     end
 
     Library.Label = function(Self, Params)
@@ -12863,8 +12889,16 @@ local Library = { } do
         return HttpService:JSONEncode(Config)
     end
 
-    -- A restored toggle may read one or more text fields in its callback.
-    -- Apply all registered fields first, including those created after boot.
+    -- Restore can be nested. Never leave callbacks or autosave muted after an error.
+    function Menu.WithRestore(Apply, ...)
+        local Auto = Library.AutoSave
+        local Restoring, Silent, AutoRestoring = Library.IsRestoring, Library.Silent, Auto.Restoring
+        Library.IsRestoring, Library.Silent, Auto.Restoring = true, true, true
+        local Ok, Result = pcall(Apply, ...)
+        Library.IsRestoring, Library.Silent, Auto.Restoring = Restoring, Silent, AutoRestoring
+        return Ok, Result
+    end
+
     function Menu.RestoreValue(Setter, Value)
         if type(Value) == "table" and Value.__color then
             Setter(Color3.fromHex(Value.__color), Value.__alpha)
@@ -12875,13 +12909,17 @@ local Library = { } do
 
     function Menu.RestoreControls(Config, Auto)
         local function Apply(Key, Setter, Value)
-            if not Auto then return Menu.RestoreValue(Setter, Value) end
-            Auto.Restoring = true
-            local Ok, Err = pcall(Menu.RestoreValue, Setter, Value)
-            Auto.Restoring = false
+            if not Auto then
+                Menu.RestoreValue(Setter, Value)
+                -- A manual load can arrive between late registration and the next autosave tick.
+                if Library.AutoSave.Ready then Library.AutoSave.Applied[Key] = Setter end
+                return
+            end
+            local Ok, Err = Menu.WithRestore(Menu.RestoreValue, Setter, Value)
             if Ok then Auto.Applied[Key] = Setter
             else warn("[Leontap] Restore " .. tostring(Key) .. ": " .. tostring(Err)) end
         end
+        -- Populate every registered text field before switches, including late controls.
         for Key, Setter in Library.TextboxSetters do
             if Auto and Auto.Applied[Key] == Setter then continue end
             if Config[Key] ~= nil and Library.SetFlags[Key] == Setter then Apply(Key, Setter, Config[Key]) end
@@ -12893,15 +12931,7 @@ local Library = { } do
         end
     end
 
-    Library.LoadConfig = function(Self, Config, SavedMenuKey)
-        local Ok, Decoded = pcall(function()
-            return HttpService:JSONDecode(Config)
-        end)
-
-        if not Ok or type(Decoded) ~= "table" then return false end
-
-        Library.Silent = true
-
+    function Menu.ApplyConfig(Decoded, SavedMenuKey)
         Menu.Hotkeys:Restore(Decoded, SavedMenuKey)
         -- Restore the URL first, so disabled backgrounds never start a download.
         if Library.SetFlags.UIBackgroundUrl and type(Decoded.UIBackgroundUrl) == "string" then
@@ -12932,8 +12962,13 @@ local Library = { } do
             local OkColor, Color = pcall(Color3.fromHex, Decoded.__accent)
             if OkColor then Library:SetAccent(Color) end
         end
+    end
 
-        Library.Silent = false
+    Library.LoadConfig = function(Self, Config, SavedMenuKey)
+        local Ok, Decoded = pcall(HttpService.JSONDecode, HttpService, Config)
+        if not Ok or type(Decoded) ~= "table" then return false end
+        local Applied, Reason = Menu.WithRestore(Menu.ApplyConfig, Decoded, SavedMenuKey)
+        if not Applied then error(Reason, 0) end
         return true
     end
 
@@ -13258,7 +13293,7 @@ local Library = { } do
             end
         end
         Auto.Elapsed = 0
-        -- Wait for control registration to settle before restoring callbacks.
+        -- Wait for control registration to settle before restoring values.
         local Changed = false
         for Key, Setter in self.SetFlags do
             if Auto.Seen == nil then Auto.Seen = {} end
@@ -13269,9 +13304,7 @@ local Library = { } do
         if not Auto.Ready then
             local Record = Auto.Record
             if Record then
-                local PreviousSilent = self.Silent
                 local Ok, Failure = pcall(self.LoadConfig, self, HttpService:JSONEncode(Record.Config), Record.UI.MenuKey)
-                self.Silent = PreviousSilent
                 if not Ok or Failure == false or (Session and Session.CallbackError) then
                     Auto.Blocked, Auto.LastError = true, tostring((Session and Session.CallbackError) or Failure or "cfg.invalid")
                     self:SetAutoSaveStatus("error", "Could not restore settings; saved file preserved")
