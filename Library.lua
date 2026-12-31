@@ -519,6 +519,7 @@ local Library = { } do
     Library.AutoSaveVisualFlags = { }
     Library.Flags = { }
     Library.SetFlags = { }
+    Library.TextboxSetters = { }
     Library.Connections = { }
     Library.Threads = { }
     Library.RenderBindings = { }
@@ -2108,7 +2109,7 @@ local Library = { } do
         Library.Unloaded, Library.Unloading = true, false
         Report.Completed = true
         for _, Name in { "OpenFrames", "TouchButtons", "TouchShields", "Windows", "ActionPanels", "KeybindSources",
-            "KeybindPanels", "SetFlags", "Flags", "Searchables", "ThemingStuff", "ThemeMap", "AccentGradients",
+            "KeybindPanels", "SetFlags", "TextboxSetters", "Flags", "Searchables", "ThemingStuff", "ThemeMap", "AccentGradients",
             "AccentShadows", "Notifs", "PixelTexts", "AutoSaveVisualFlags", "AutoSaveControlSnapshots", "RestingValues", "Baselines",
             "FadeTokens", "FadeOwners", "ActiveMenuDrags", "PendingDragGeometry", "Preloaded", "ExperienceInfo", "StartupActions",
             "UIConnections", "UIThreads", "UIRenderBindings" } do
@@ -4587,6 +4588,9 @@ local Library = { } do
         local Face = Font.fromEnum(Enum.Font.GothamBold)
         local Dark = Color3.fromRGB(20, 20, 20)
         local TitleColor, DetailColor = Color3.fromRGB(200, 200, 200), Color3.fromRGB(170, 170, 170)
+        local MistOpacity = 195 / 255
+        Menu.StatusMistRadius = 9
+        Menu.NoticeStyle = { Face = Face, Size = FontSize, Title = TitleColor, Detail = DetailColor }
         local Speed = 0.15 * 2 * 20 -- two increments per tick, integrated in seconds
         local Sequence = 0
 
@@ -4640,6 +4644,40 @@ local Library = { } do
             SetInteractive(Card, false)
         end
 
+        -- Both surfaces reuse the same preloaded texture and keep its soft edge outside the hit area.
+        function Menu.NoticeSurface(Root, Level, Visibility)
+            local Pad = Menu.StatusMistRadius
+            local Alpha = 1 - Visibility * MistOpacity
+            if MistImage then
+                local Mist = Library:Create("ImageLabel", {
+                    Parent = Root, BackgroundTransparency = 1, Image = MistImage,
+                    ImageColor3 = Dark, ImageTransparency = Alpha, ScaleType = Enum.ScaleType.Slice,
+                    SliceCenter = Rect.new(8, 8, 12, 12), SliceScale = Pad / 4,
+                    Position = UDim2.fromOffset(-Pad, -Pad), Size = UDim2.new(1, 2 * Pad, 1, 2 * Pad),
+                    BorderSizePixel = 0, Active = false, ZIndex = Level
+                })
+                Library.Preloaded[Mist.Instance] = MistImage
+                return Mist
+            end
+            local Glass = MakeFrame({ Parent = Root, Raw = Dark, Alpha = Alpha, Round = 5,
+                Size = UDim2.fromScale(1, 1), OutlineFree = true, Z = Level })
+            local Shadow = MakeShadow(Glass.Instance, Dark, UDim.new(0, 1), UDim.new(0, Pad), 1 - 0.4 * Visibility)
+            if Shadow then Shadow.Offset = UDim2.fromOffset(0, 0) end
+            return nil, Glass, Shadow
+        end
+
+        function Menu.NoticeMark(Root, Level, Size, X, AnchorX)
+            local Icon = MakeImage({ Parent = Root, Anchor = Vector2.new(AnchorX, 0.5),
+                Pos = UDim2.new(0, X, 0.5, 0), Size = UDim2.fromOffset(Size, Size),
+                Raw = ScytheColor, Fit = true, Z = Level })
+            if ScytheImage then
+                Icon.Instance.Image = ScytheImage
+                Library.Preloaded[Icon.Instance] = ScytheImage
+            end
+            Icon.Instance.Active = false
+            return Icon
+        end
+
         local function NewCard()
             local Items = {}
             local Card = { Items = Items }
@@ -4647,29 +4685,8 @@ local Library = { } do
             local Root = Items.Frame.Instance
             Root.Visible, Root.Active = false, false
             Items.Zoom = Library:Create("UIScale", { Parent = Root, Scale = 0.001 })
-            if MistImage then
-                Items.Mist = Library:Create("ImageLabel", {
-                    Parent = Root, BackgroundTransparency = 1, Image = MistImage,
-                    ImageColor3 = Dark, ImageTransparency = 1, ScaleType = Enum.ScaleType.Slice,
-                    SliceCenter = Rect.new(8, 8, 12, 12), SliceScale = 2.25,
-                    Position = UDim2.fromOffset(-9, -9), Size = UDim2.new(1, 18, 1, 18),
-                    BorderSizePixel = 0, Active = false, ZIndex = 80
-                })
-                Library.Preloaded[Items.Mist.Instance] = MistImage
-            else
-                Items.Glass = MakeFrame({ Parent = Root, Raw = Dark, Alpha = 1, Round = 5,
-                    Size = UDim2.fromScale(1, 1), OutlineFree = true, Z = 80 })
-                Card.Shadow = MakeShadow(Items.Glass.Instance, Dark, UDim.new(0, 1), UDim.new(0, 9), 1)
-                if Card.Shadow then Card.Shadow.Offset = UDim2.fromOffset(0, 0) end
-            end
-            Items.Icon = MakeImage({ Parent = Root, Anchor = Vector2.new(0, 0.5),
-                Pos = UDim2.new(0, 10, 0.5, 0), Size = UDim2.fromOffset(31, 31),
-                Raw = ScytheColor, Fit = true, Z = 81 })
-            if ScytheImage then
-                Items.Icon.Instance.Image = ScytheImage
-                Library.Preloaded[Items.Icon.Instance] = ScytheImage
-            end
-            Items.Icon.Instance.Active = false
+            Items.Mist, Items.Glass, Card.Shadow = Menu.NoticeSurface(Root, 80, 0)
+            Items.Icon = Menu.NoticeMark(Root, 81, 31, 10, 0)
             local function Label(Color)
                 local Text = Menu.Text(Root, "", FontSize, Color, UDim2.fromOffset(Left, 0),
                     UDim2.new(1, -Left - Right, 0, 20), 82, Face, Enum.TextXAlignment.Left)
@@ -4711,9 +4728,9 @@ local Library = { } do
                 Card.Y = Margin + Card.Height - (Card.Height + Gap) * Swing
                 Items.Zoom.Instance.Scale = math.max(0.001, A)
                 if Items.Mist then
-                    Items.Mist.Instance.ImageTransparency = 1 - A * 195 / 255
+                    Items.Mist.Instance.ImageTransparency = 1 - A * MistOpacity
                 else
-                    Items.Glass.Instance.BackgroundTransparency = 1 - A * 195 / 255
+                    Items.Glass.Instance.BackgroundTransparency = 1 - A * MistOpacity
                     if Card.Shadow then Card.Shadow.Transparency = 1 - 0.4 * A end
                 end
                 Items.Icon.Instance.ImageTransparency = 1 - A
@@ -9231,6 +9248,14 @@ local Library = { } do
         return Box, Fill
     end
 
+    function Menu.CallControl(Control, ...)
+        local Success, Result = Library:SafeCall(Control.Callback, ...)
+        if Success == false and not Library.Unloaded and not Library.Stopping then
+            warn(("[Leontap] Callback %s: %s"):format(tostring(Control.Flag or Control.Name), tostring(Result)))
+        end
+        return Success, Result
+    end
+
     Library.Toggle = function(Self, Params)
         Params = Params or { }
         if Params.Flag then Library.AutoSaveVisualFlags[Params.Flag] = true end
@@ -9312,7 +9337,7 @@ local Library = { } do
             Toggle.SetVisual(Toggle.Value, false)
             for _, Badge in ipairs(Toggle.StatusIcons) do Badge:Refresh() end
             Library:RefreshKeybinds()
-            local Success, Result = Library:SafeCall(Toggle.Callback, Toggle.Value)
+            local Success, Result = Menu.CallControl(Toggle, Toggle.Value)
             if LiveChange and Success and Result ~= false and Toggle.Value == Enabled
                 and Toggle.SoundRevision == SoundRevision then
                 if BindMode ~= "Hold" and (Enabled or BindMode == "Toggle") then
@@ -9647,7 +9672,7 @@ local Library = { } do
         if Params.StatusIcon ~= nil then Toggle:StatusIcon(Params.StatusIcon) end
         UpdateCompactWidth()
         Toggle.SetVisual(Toggle.Value, true)
-        Library:SafeCall(Toggle.Callback, Toggle.Value)
+        Menu.CallControl(Toggle, Toggle.Value)
 
         return setmetatable(Toggle, Library)
     end
@@ -10682,13 +10707,13 @@ local Library = { } do
 
         function Textbox:Set(Value)
             Textbox.Value = tostring(Value)
-            Items.Input.Instance.Text = Textbox.Value
+            if Items.Input.Instance.Text ~= Textbox.Value then Items.Input.Instance.Text = Textbox.Value end
 
             if Textbox.Flag then
-                Library.Flags[Textbox.Flag] = Textbox.Value
+                Library:SetControlFlag(Textbox.Flag, Textbox.Value)
             end
 
-            Library:SafeCall(Textbox.Callback, Textbox.Value)
+            Menu.CallControl(Textbox, Textbox.Value)
         end
 
         function Textbox:Get()
@@ -10703,18 +10728,22 @@ local Library = { } do
             end)
         else
             Library:Connect(Items.Input.Instance:GetPropertyChangedSignal("Text"), function()
-                Textbox:Set(Items.Input.Instance.Text)
+                -- A programmatic Set can also emit Text, immediately or on the next frame.
+                local Text = Items.Input.Instance.Text
+                if Text ~= Textbox.Value then Textbox:Set(Text) end
             end)
-        end
-
-        if Textbox.Default ~= "" then
-            Textbox:Set(Textbox.Default)
         end
 
         if Textbox.Flag then
             Library.SetFlags[Textbox.Flag] = function(Value)
                 Textbox:Set(Value)
             end
+            Library.TextboxSetters[Textbox.Flag] = Library.SetFlags[Textbox.Flag]
+        end
+        if Textbox.Default ~= "" then
+            Textbox:Set(Textbox.Default)
+        elseif Textbox.Flag then
+            Library:SetControlFlag(Textbox.Flag, "")
         end
 
         return setmetatable(Textbox, Library)
@@ -11798,7 +11827,6 @@ local Library = { } do
     -- Only deliberate moves override the initial layout. Keep the preferred coordinates
     -- separate from temporary clamping when the viewport, UI scale or list height changes.
     Menu.HUDPositions, Menu.HUDFitters = {}, {}
-    Menu.StatusMistRadius = 9
     function Menu.RestoreHUD(Saved)
         table.clear(Menu.HUDPositions)
         if type(Saved) == "table" then
@@ -12672,52 +12700,23 @@ local Library = { } do
     end
 
 
-    -- Static mist and edge reflections follow the width of the status bar.
-    -- All layers are local to the HUD; no camera blur or per-frame lighting.
-    function Menu.StatusGlass(Bar)
-        local RGB, C, N = Color3.fromRGB, ColorSequenceKeypoint.new, NumberSequenceKeypoint.new
-        local White = RGB(255, 255, 255)
-        local Light = ColorSequence.new({
-            C(0, RGB(168, 148, 203)), C(0.16, RGB(120, 115, 156)), C(0.45, RGB(68, 72, 82)),
-            C(0.76, RGB(107, 134, 155)), C(1, RGB(164, 221, 233))
-        })
-        local function Gradient(Parent, Color, Alpha)
-            Library:Create("UIGradient", { Parent = Parent, Color = Color, Transparency = Alpha })
-        end
-        Gradient(Bar, ColorSequence.new({
-            C(0, RGB(14, 12, 20)), C(0.13, RGB(8, 8, 12)), C(0.32, RGB(4, 4, 7)),
-            C(0.60, RGB(3, 4, 6)), C(0.88, RGB(4, 6, 8)), C(1, RGB(10, 14, 19))
-        }), NumberSequence.new({ N(0, 0.29), N(0.36, 0.32), N(0.84, 0.36), N(1, 0.31) }))
-        local Mist = NumberSequence.new({
-            N(0, 0.02), N(0.17, 0.24), N(0.48, 0.9), N(0.72, 0.86), N(1, 0.26)
-        })
-        for Index, Glow in { {Menu.StatusMistRadius, 0.985}, {6, 0.96}, {4, 0.93}, {2, 0.89} } do
-            local Pad = Glow[1]
-            local Layer = MakeFrame({ Parent = Bar, Raw = White, Alpha = Glow[2], Round = 6 + Pad,
-                Pos = UDim2.fromOffset(-Pad, -Pad), Size = UDim2.new(1, 2 * Pad, 1, 2 * Pad), Z = 60 + Index })
-            Gradient(Layer.Instance, Light, Mist)
-        end
-        local function Edge(Bottom, Height, Alpha, Stops)
-            local Layer = MakeFrame({ Parent = Bar, Raw = White, Alpha = Alpha, Round = 1,
-                Pos = UDim2.new(0, 3, Bottom and 1 or 0, Bottom and -Height or 0),
-                Size = UDim2.new(1, -6, 0, Height), Z = 66 })
-            Gradient(Layer.Instance, Light, Stops)
-        end
-        local Upper = NumberSequence.new({ N(0, 0.8), N(0.08, 0), N(0.25, 0.36), N(0.51, 1), N(1, 1) })
-        local Lower = NumberSequence.new({ N(0, 1), N(0.08, 0.5), N(0.32, 0.96), N(0.88, 0), N(1, 0.83) })
-        for _, Bottom in { false, true } do
-            Edge(Bottom, 6, 0.94, Bottom and Lower or Upper)
-            Edge(Bottom, 1, 0.78, Bottom and Lower or Upper)
-        end
-    end
-
+    -- Compact silhouette for clients that cannot register local PNGs.
     function Menu.StatusEmblem(Bar, CenterX, Size)
-        -- Same hood, skull and curved blade as the launcher, in a light HUD palette.
-        local Mark = MakeFrame({ Parent = Bar, Anchor = Vector2.new(0.5, 0.5),
-            Pos = UDim2.new(0, CenterX, 0.5, 0), Size = UDim2.fromOffset(32, 32), Z = 68 })
-        Library:Create("UIScale", { Parent = Mark.Instance, Scale = Size / 32 })
-        Menu.DrawLocalHood(Mark.Instance, Menu.Ink, 68, Color3.fromRGB(21, 47, 59))
-        Menu.DrawScythe(Mark.Instance, Menu.NavInk, 72, Size)
+        local Mark = Menu.NoticeMark(Bar, 68, Size, CenterX, 0.5)
+        if Library.Preloaded[Mark.Instance] then return Mark end
+        for _, Part in {
+            { 10, 46, 32, 7, -60 }, { 27, 23, 17, 12, -33 },
+            { 47, 14, 18, 9, -18 }, { 55, 21, 16, 6, -18 },
+            { 76, 5, 13, 7, -11 }, { 70, 17, 13, 7, -62 }, { 88, 24, 20, 9, 31 },
+            { 68, 30, 11, 5, 0 }, { 60, 46, 21, 7, -65 },
+            { 49, 70, 21, 7, -65 }, { 39, 90, 15, 4, -65 }
+        } do
+            local Piece = MakeFrame({ Parent = Mark.Instance, Anchor = Vector2.new(0.5, 0.5),
+                Pos = UDim2.fromScale(Part[1] / 100, Part[2] / 100),
+                Size = UDim2.fromScale(Part[3] / 100, Part[4] / 100),
+                Raw = Mark.Instance.ImageColor3, Z = 68, OutlineFree = true })
+            Piece.Instance.Rotation = Part[5]
+        end
         return Mark
     end
 
@@ -12737,25 +12736,22 @@ local Library = { } do
         local FpsWidth, PingWidth, ClockWidth = 86, 104, 96
         local StatsWidth = FpsWidth + PingWidth + ClockWidth
         local FixedWidth = TitleX + TitleGap + StatsWidth
-        local Face = Font.fromEnum(Enum.Font.SourceSansSemibold)
-        local TitleSize, MetricSize = 22, 21
+        local Style = Menu.NoticeStyle
+        local Face, TitleSize, MetricSize = Style.Face, Style.Size, Style.Size - 1
         Items.Bar = MakeFrame({ Parent = Library.HUDHolder.Instance, Pos = Params.Position,
-            Size = UDim2.fromOffset(FixedWidth + TitleMin, Height), Raw = Color3.new(1, 1, 1), Round = 6, OutlineFree = true, Z = 65 })
+            Size = UDim2.fromOffset(FixedWidth + TitleMin, Height), OutlineFree = true, Z = 65 })
         Items.Bar.Instance.Active = false
         Items.Bar.Instance.Visible = false
-        Menu.StatusGlass(Items.Bar.Instance)
+        Menu.NoticeSurface(Items.Bar.Instance, 65, 1)
         Items.Emblem = Menu.StatusEmblem(Items.Bar.Instance, IconX, EmblemSize)
         Items.Emblem.Instance.Visible = not Icon
         local Handle = MakeFrame({ Parent = Items.Bar.Instance, Size = UDim2.fromScale(1, 1), Z = 66 })
-        Items.Icon = MakeImage({ Parent = Items.Bar.Instance, Icon = Icon, Fit = true, Raw = Menu.NavInk,
+        Items.Icon = MakeImage({ Parent = Items.Bar.Instance, Icon = Icon, Fit = true, Raw = Color3.new(1, 1, 1),
             Anchor = Vector2.new(0.5, 0.5), Pos = UDim2.new(0, IconX, 0.5, 0), Size = UDim2.fromOffset(24, 24), Z = 68 })
 
         Items.Icon.Instance.Visible = Icon ~= nil
-        local Snow, Ice = Color3.fromRGB(250, 251, 255), Color3.fromRGB(220, 241, 249)
-        -- Keep the glyphs crisp. Both soft shadows are static and text-only.
         local function Stat(X, Width, Text, Color, FontSize)
-            -- Source Sans capitals sit just below the center of their line box.
-            local Pos = UDim2.new(X.Scale, X.Offset, 0.5, -1)
+            local Pos = UDim2.new(X.Scale, X.Offset, 0.5, 0)
             local Label = Menu.Text(Items.Bar.Instance, Text, FontSize, Color, Pos,
                 UDim2.new(Width.Scale, Width.Offset, 1, 0), 68, Face, Enum.TextXAlignment.Center)
             local Object = Label.Instance
@@ -12763,31 +12759,28 @@ local Library = { } do
             Object.TextYAlignment = Enum.TextYAlignment.Center
             Object.Active, Object.AutoLocalize = false, false
             SetRest(Object, "TextStrokeTransparency", 1)
-            if MakeShadow(Object, Color, nil, UDim.new(0, 2), 0.79, true) then
-                MakeShadow(Object, Color, nil, UDim.new(0, 6), 0.91, true)
-            end
             return Label
         end
-        local GameStat = Stat(UDim.new(0, TitleX), UDim.new(1, -FixedWidth), "...", Snow, TitleSize)
+        local GameStat = Stat(UDim.new(0, TitleX), UDim.new(1, -FixedWidth), "...", Style.Title, TitleSize)
         GameStat.Instance.AutoLocalize = true
         local FpsX, PingX, ClockX = -StatsWidth, -PingWidth - ClockWidth, -ClockWidth
         for _, X in { FpsX, PingX, ClockX } do
-            MakeFrame({ Parent = Items.Bar.Instance, Raw = Ice, Alpha = 0.78, Anchor = Vector2.new(0, 0.5),
+            MakeFrame({ Parent = Items.Bar.Instance, Raw = Style.Detail, Alpha = 0.80, Anchor = Vector2.new(0, 0.5),
                 Size = UDim2.fromOffset(1, 16), Pos = UDim2.new(1, X, 0.5, 0), Z = 67 })
         end
-        local function Metric(X, Width, Text, Color)
-            return Stat(UDim.new(1, X), UDim.new(0, Width), Text, Color, MetricSize)
+        local function Metric(X, Width, Text)
+            return Stat(UDim.new(1, X), UDim.new(0, Width), Text, Style.Detail, MetricSize)
         end
-        local FpsStat = Metric(FpsX, FpsWidth, "– FPS", Ice)
+        local FpsStat = Metric(FpsX, FpsWidth, "– FPS")
         local SignalW, SignalGap, PingTextW = 13, 9, 72
         local PingTextX = PingX + (PingWidth + SignalW + SignalGap - PingTextW) / 2
-        local PingStat = Metric(PingTextX, PingTextW, "– ms", Snow)
-        local TimeStat = Metric(ClockX, ClockWidth, os.date("%I:%M %p"), Ice)
+        local PingStat = Metric(PingTextX, PingTextW, "– ms")
+        local TimeStat = Metric(ClockX, ClockWidth, os.date("%I:%M %p"))
         local SignalGroup = MakeFrame({ Parent = Items.Bar.Instance, Anchor = Vector2.new(0, 0.5),
             Size = UDim2.fromOffset(SignalW, 12), Z = 68 })
         local Signal = {}
         for Index = 1, 3 do
-            Signal[Index] = MakeFrame({ Parent = SignalGroup.Instance, Raw = Menu.NavInk, Round = 1,
+            Signal[Index] = MakeFrame({ Parent = SignalGroup.Instance, Raw = Style.Detail, Round = 1,
                 Anchor = Vector2.new(0, 1), Pos = UDim2.new(0, 5 * (Index - 1), 1, 0),
                 Size = UDim2.fromOffset(3, 4 * Index), Z = 68 })
         end
@@ -12843,8 +12836,7 @@ local Library = { } do
             PingStat.Instance.Text = Ok and tostring(Ping) .. " ms" or "– ms"
             local Strength = not Ok and 0 or (Ping < 90 and 3 or (Ping < 180 and 2 or 1))
             for Index, Part in Signal do
-                Part.Instance.BackgroundColor3 = Index > Strength and Menu.Selected
-                    or (Strength == 3 and Menu.NavInk or Color3.fromRGB(249, 196, 107))
+                Part.Instance.BackgroundColor3 = Index > Strength and Color3.fromRGB(77, 77, 77) or Style.Title
             end
             TimeStat.Instance.Text = os.date("%I:%M %p")
         end)
@@ -12904,6 +12896,36 @@ local Library = { } do
         return HttpService:JSONEncode(Config)
     end
 
+    -- A restored toggle may read one or more text fields in its callback.
+    -- Apply all registered fields first, including those created after boot.
+    function Menu.RestoreValue(Setter, Value)
+        if type(Value) == "table" and Value.__color then
+            Setter(Color3.fromHex(Value.__color), Value.__alpha)
+        else
+            Setter(Value)
+        end
+    end
+
+    function Menu.RestoreControls(Config, Auto)
+        local function Apply(Key, Setter, Value)
+            if not Auto then return Menu.RestoreValue(Setter, Value) end
+            Auto.Restoring = true
+            local Ok, Err = pcall(Menu.RestoreValue, Setter, Value)
+            Auto.Restoring = false
+            if Ok then Auto.Applied[Key] = Setter
+            else warn("[Leontap] Restore " .. tostring(Key) .. ": " .. tostring(Err)) end
+        end
+        for Key, Setter in Library.TextboxSetters do
+            if Auto and Auto.Applied[Key] == Setter then continue end
+            if Config[Key] ~= nil and Library.SetFlags[Key] == Setter then Apply(Key, Setter, Config[Key]) end
+        end
+        for Key, Value in Config do
+            local Setter = Library.SetFlags[Key]
+            if Auto and Auto.Applied[Key] == Setter then continue end
+            if Setter and Setter ~= Library.TextboxSetters[Key] then Apply(Key, Setter, Value) end
+        end
+    end
+
     Library.LoadConfig = function(Self, Config, SavedMenuKey)
         local Ok, Decoded = pcall(function()
             return HttpService:JSONDecode(Config)
@@ -12919,16 +12941,7 @@ local Library = { } do
             Library.SetFlags.UIBackgroundUrl(Decoded.UIBackgroundUrl, Decoded.UIBackgroundEnabled ~= nil)
             Decoded.UIBackgroundUrl = nil
         end
-        for Index, Value in Decoded do
-            local SetFunction = Library.SetFlags[Index]
-            if not SetFunction then continue end
-
-            if type(Value) == "table" and Value.__color then
-                SetFunction(Color3.fromHex(Value.__color), Value.__alpha)
-            else
-                SetFunction(Value)
-            end
-        end
+        Menu.RestoreControls(Decoded)
 
         -- Earlier autosaves contain the previous menu palette. Keep their
         -- control values, but migrate their menu palette to the new defaults.
@@ -13345,20 +13358,7 @@ local Library = { } do
             self:SaveAutoSettings()
             return
         end
-        if Auto.Record then
-            for Key, Value in Auto.Record.Config do
-                local Setter = self.SetFlags[Key]
-                if Setter and Auto.Applied[Key] ~= Setter then
-                    Auto.Restoring = true
-                    local Ok = pcall(function()
-                        if type(Value) == "table" and Value.__color then Setter(Color3.fromHex(Value.__color), Value.__alpha)
-                        else Setter(Value) end
-                    end)
-                    Auto.Restoring = false
-                    if Ok then Auto.Applied[Key] = Setter end
-                end
-            end
-        end
+        if Auto.Record then Menu.RestoreControls(Auto.Record.Config, Auto) end
         -- Idle polling only compares live values; JSON/sorting is reserved for actual changes.
         if not Immediate and not Changed and Auto.LastSignature and Auto.State == "saved"
             and MatchesSavedSettings(self, Auto.Record) then
