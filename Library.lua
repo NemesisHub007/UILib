@@ -9093,7 +9093,9 @@ local Library = { } do
 
     function Menu.InstallBinding(Owner, Host, Parent, Right, Action, Flag, Notifications)
         local Items = Owner.Items
-        Items.BindIcon, Items.BindHit = Menu.RowIcon(Parent, Right, "settings")
+        if Right ~= nil then
+            Items.BindIcon, Items.BindHit = Menu.RowIcon(Parent, Right, "settings")
+        end
         local Bind = {
             Name = Items.Label.Instance.Text, SourceInstance = Parent, Hit = Items.BindHit, RowBind = true,
             Action = Action and Owner or nil, Mode = Action and "Press" or "Toggle",
@@ -9122,10 +9124,10 @@ local Library = { } do
             end
         end
         function Bind:SetOpen(Open)
-            if Open then Menu.OpenBindingEditor(self) end
+            if Open and self.Hit then Menu.OpenBindingEditor(self) end
         end
         function Bind:Render(Instant)
-            Items.BindIcon.Instance.ImageColor3 = Menu.Gear
+            if Items.BindIcon then Items.BindIcon.Instance.ImageColor3 = Menu.Gear end
             if self.Display then self.Display.Instance.Text = KeyName(self.Key) end
             if self.CompactKey then self.CompactKey.Instance.Text = KeyName(self.Key) end
             if self.NotifyFill then
@@ -9206,7 +9208,7 @@ local Library = { } do
             self:Set(Options.Default)
             return self
         end
-        Bind.Hit:Connect("Activated", function() Bind:SetOpen(not Bind.IsOpen) end)
+        if Bind.Hit then Bind.Hit:Connect("Activated", function() Bind:SetOpen(not Bind.IsOpen) end) end
         table.insert(Library.KeybindSources, Bind)
         Bind:Configure({})
     end
@@ -9350,9 +9352,7 @@ local Library = { } do
         return setmetatable(Control, Library)
     end
 
-    function Menu.CallControl(Control, ...)
-        Menu.SyncValue(Control, ...)
-        if Control.ApplyUI then Library:SafeCall(Control.ApplyUI, ...) end
+    function Menu.RunControlCallback(Control, ...)
         if not Control.Callback or Library.IsRestoring or Library.Silent or Library.AutoSave.Restoring then
             return true
         end
@@ -9361,6 +9361,12 @@ local Library = { } do
             warn(("[Leontap] Callback %s: %s"):format(tostring(Control.Flag or Control.Name), tostring(Result)))
         end
         return Success, Result
+    end
+
+    function Menu.CallControl(Control, ...)
+        Menu.SyncValue(Control, ...)
+        if Control.ApplyUI then Library:SafeCall(Control.ApplyUI, ...) end
+        return Menu.RunControlCallback(Control, ...)
     end
 
     -- Only the binding's Notifications preference can create a switch notice.
@@ -9441,7 +9447,7 @@ local Library = { } do
             local Session = Library.BootSession
             -- Hold is silent on both edges. A Toggle shortcut sounds on each
             -- change, while clicks and direct Set calls keep their enable cue.
-            local LiveChange = WasEnabled ~= Enabled and not Library.Silent and not Library.IsRestoring
+            local LiveChange = BindMode ~= true and WasEnabled ~= Enabled and not Library.Silent and not Library.IsRestoring
                 and (not Session or Session.UIBootCompleted) and not Library.Stopping and not Library.Unloaded
                 and not (Library.AutoSave and Library.AutoSave.Restoring)
 
@@ -9455,7 +9461,14 @@ local Library = { } do
             -- Report the checkbox transition even if the application yields or returns false.
             -- Measuring the notice text can also yield, so keep it off the input thread.
             if LiveChange then Menu.NotifySwitch(Toggle, LabelText, Enabled) end
-            local Success, Result = Menu.CallControl(Toggle, Toggle.Value)
+            -- Reworked keeps edits to the checkbox as preferences only.
+            local Mode = Toggle.PatchMode
+            local Success, Result = true, nil
+            if BindMode == true or (Mode and (not Mode.Value or WasEnabled == Enabled)) then
+                Menu.SyncValue(Toggle, Enabled)
+            else
+                Success, Result = Menu.CallControl(Toggle, Enabled)
+            end
             if LiveChange and Success and Result ~= false and Toggle.Value == Enabled
                 and Toggle.SoundRevision == SoundRevision then
                 if BindMode ~= "Hold" and (Enabled or BindMode == "Toggle") then
@@ -9466,6 +9479,10 @@ local Library = { } do
 
         function Toggle:Get()
             return Toggle.Value
+        end
+
+        function Toggle:IsActive()
+            return Toggle.Value and (not Toggle.PatchMode or Toggle.PatchMode.Value)
         end
 
         local function Flip() Toggle:Set(not Toggle.Value) end
@@ -9791,14 +9808,21 @@ local Library = { } do
         return Menu.FinishControl(Toggle, Params)
     end
 
-    -- A two-state UI control. Override selects true, Reworked selects false.
-    -- Set(value, true) synchronizes the view and stored value without an action.
+    -- Optional LinkedToggle uses its own flag. Get() returns each control's
+    -- saved choice, IsActive() returns the combined state. Only live changes
+    -- to that state reach the linked toggle's callback.
     Library.PatchRow = function(Section, Params)
         Params = Params or {}
         local Id = Params.Id or Params.Flag
         assert(type(Id) == "string" and Id ~= "", "PatchRow requires an Id or Flag")
         local Flag = Params.Flag or Id
         assert(type(Flag) == "string" and Flag ~= "", "PatchRow requires a non-empty Flag")
+        local Linked = Params.LinkedToggle
+        if Linked ~= nil then
+            assert(Menu.ValueStates[Linked] and rawget(Linked, "SetVisual"), "LinkedToggle must be a Toggle")
+            assert(not Linked.PatchMode, "Toggle already has a PatchRow")
+            assert(Linked.Flag ~= Flag, "PatchRow and LinkedToggle require separate flags")
+        end
         local Name = tostring(Params.Name or Id)
         local Description = tostring(Params.Description or "")
         local OnLabel = tostring(Params.OnLabel or "Patched!")
@@ -9819,49 +9843,53 @@ local Library = { } do
         end
         local Titles = { [true] = Caption(true), [false] = Caption(false) }
         -- Reserve the same space for either state so a click never moves adjacent rows.
-        local Side, Inset, Gear = 79, 12, 35
-        local TextWidth = math.max(1, Section.Width - Inset - Side - Gear - 9)
+        local Side, Inset, SwitchH = 126, 8, 30
+        local InnerW = Section.Width - 2 * Inset
+        local TextWidth = math.max(1, InnerW - Side - 8)
         local function TitleHeight(Status)
-            return MeasureText(Name .. " (" .. Status .. ")", 17, math.max(1, TextWidth - 3), Menu.FunctionFace).Y
+            return MeasureText(Name .. " (" .. Status .. ")", 16, math.max(1, TextWidth - 3), Menu.FunctionFace).Y
         end
-        local TitleH = math.max(22, math.ceil(math.max(TitleHeight(OnLabel), TitleHeight(OffLabel))) + 3)
-        local DetailH = Description:find("%S") and math.ceil(MeasureText(Description, 15, math.max(1, TextWidth - 3), Menu.Plain).Y) + 4 or 0
-        local Height = math.max(62, TitleH + DetailH + 10)
-        local Top = math.floor((Height - TitleH - DetailH) / 2)
+        local TitleH = math.max(SwitchH, math.ceil(math.max(TitleHeight(OnLabel), TitleHeight(OffLabel))) + 4)
+        local DetailH = Description:find("%S") and math.ceil(MeasureText(Description, 15, InnerW - 3, Menu.Plain).Y) + 4 or 0
+        local Top = 6
+        local Height = Top * 2 + TitleH + DetailH
         local Row, Data = Section:AddRow(Height, Name)
         Items.Row = Row
         if DetailH > 0 then
             Section.HasDetails = true
             Items.Description = Menu.Text(Row.Instance, Description, 15, Menu.Paper,
-                UDim2.fromOffset(Inset, Top + TitleH), UDim2.fromOffset(TextWidth, DetailH), 6,
+                UDim2.fromOffset(Inset, Top + TitleH), UDim2.fromOffset(InnerW, DetailH), 6,
                 Menu.Plain, Enum.TextXAlignment.Left)
             Items.Description.Instance.TextWrapped = true
             Items.Description.Instance.TextTruncate = Enum.TextTruncate.None
             Items.Description.Instance.TextYAlignment = Enum.TextYAlignment.Top
         end
-        Items.Label = Menu.Text(Row.Instance, Name, 17, Menu.Ink,
+        Items.Label = Menu.Text(Row.Instance, Name, 16, Menu.Ink,
             UDim2.fromOffset(Inset, Top), UDim2.fromOffset(TextWidth, TitleH), 6,
             Menu.FunctionFace, Enum.TextXAlignment.Left)
         Items.Label.Instance.TextWrapped = true
         Items.Label.Instance.TextTruncate = Enum.TextTruncate.None
         Items.Label.Instance.TextYAlignment = Enum.TextYAlignment.Center
         Data.SearchLabel = Items.Label.Instance
-        Items.Hit = MakeButton({ Parent = Row.Instance, Size = UDim2.new(1, -Side - Gear - 4, 1, 0), Z = 8 })
+        Items.Hit = MakeButton({ Parent = Row.Instance, Size = UDim2.new(0, Inset + TextWidth, 1, 0), Z = 8 })
         Library.VirtualInput.Objects[Items.Hit.Instance].ToggleLabel = Items.Label.Instance
 
         -- One sliding selection on the same dark mist used by the HUD.
         Items.Switch = MakeFrame({ Parent = Row.Instance, Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -Gear, 0.5, 0), Size = UDim2.fromOffset(Side, 50), Z = 5, OutlineFree = true })
+            Pos = UDim2.new(1, -Inset, 0, Top + TitleH * 0.5), Size = UDim2.fromOffset(Side, SwitchH), Z = 5, OutlineFree = true })
         Menu.NoticeSurface(Items.Switch.Instance, 5, 1)
         Items.Selection = MakeFrame({ Parent = Items.Switch.Instance, Raw = Menu.Paper, Alpha = 0.82,
-            Size = UDim2.new(1, -4, 0, 23), Round = 4, Z = 6, OutlineFree = true })
+            Size = UDim2.new(0.5, -4, 1, -4), Round = 4, Z = 6, OutlineFree = true })
         MakeFrame({ Parent = Items.Selection.Instance, Raw = Menu.NavInk, Round = 1, Z = 7,
-            Pos = UDim2.fromOffset(2, 5), Size = UDim2.fromOffset(2, 13), OutlineFree = true })
-        local function SelectButton(Text, State, Y)
-            local Hit = MakeButton({ Parent = Items.Switch.Instance, Pos = UDim2.fromOffset(0, Y),
-                Size = UDim2.new(1, 0, 0, 25), Z = 9 })
-            local Label = Menu.Text(Hit.Instance, Text, 15, Menu.Ink, UDim2.fromOffset(3, 0),
+            Pos = UDim2.new(0.5, -10, 1, -3), Size = UDim2.fromOffset(20, 2), OutlineFree = true })
+        local function SelectButton(Text, State, X)
+            local Hit = MakeButton({ Parent = Items.Switch.Instance, Pos = UDim2.fromScale(X, 0),
+                Size = UDim2.fromScale(0.5, 1), Z = 9 })
+            local Label = Menu.Text(Hit.Instance, Text, 14, Menu.Ink, UDim2.fromOffset(2, -1),
                 UDim2.new(1, -4, 1, 0), 10, Menu.Round)
+            Label.Instance.TextWrapped = false
+            Label.Instance.TextScaled = true
+            Library:Create("UITextSizeConstraint", { Parent = Label.Instance, MinTextSize = 10, MaxTextSize = 14 })
             Label:ChangeItemTheme({ TextColor3 = function()
                 return Patch.Value == State and Menu.Ink or Menu.NoticeStyle.Detail
             end })
@@ -9873,8 +9901,8 @@ local Library = { } do
             return Hit
         end
         Items.Override = SelectButton("Override", true, 0)
-        Items.Reworked = SelectButton("Reworked", false, 25)
-        Menu.InstallBinding(Patch, Section, Row.Instance, -10, false, Flag, Params.Notifications)
+        Items.Reworked = SelectButton("Reworked", false, 0.5)
+        Menu.InstallBinding(Patch, Section, Row.Instance, nil, false, Flag, Params.Notifications)
         Items.Label.Instance.RichText = true
         local Motion
         local function Paint(Enabled, Instant)
@@ -9882,7 +9910,7 @@ local Library = { } do
             Items.Override.Label.Instance.TextColor3 = Enabled and Menu.Ink or Menu.NoticeStyle.Detail
             Items.Reworked.Label.Instance.TextColor3 = Enabled and Menu.NoticeStyle.Detail or Menu.Ink
             if Motion then Motion:Cancel() Motion = nil end
-            local Position = UDim2.fromOffset(2, Enabled and 1 or 26)
+            local Position = UDim2.new(Enabled and 0 or 0.5, 2, 0, 2)
             if Instant then Items.Selection.Instance.Position = Position
             else Motion = Items.Selection:Tween({ Position = Position }, Menu.CheckTween) end
         end
@@ -9890,6 +9918,7 @@ local Library = { } do
         -- A callback may synchronize its own row or another row. Guard the calling
         -- thread only, so a yielding callback does not swallow a later user click.
         local syncing = setmetatable({}, { __mode = "k" })
+        local Revision = 0
         function Patch:Set(Value, Mode)
             if Library.Unloaded or Library.Stopping then return false end
             local Enabled = Value == true
@@ -9900,24 +9929,29 @@ local Library = { } do
                 Menu.SyncValue(self, Enabled)
                 return false
             end
+            Revision += 1
+            local Change = Revision
             self.Value, self.Enabled = Enabled, Enabled
             Library:SetControlFlag(Flag, Enabled)
             Paint(Enabled, Silent)
             Library:RefreshKeybinds()
-            if Silent then
-                Menu.SyncValue(self, Enabled)
-                return true
-            end
+            Menu.SyncValue(self, Enabled)
+            if Silent then return true end
             syncing[Thread] = true
             Menu.NotifySwitch(self, Name, Enabled, Enabled and OnLabel or OffLabel)
-            local Ok, Result = Menu.CallControl(self, Enabled)
+            -- Switching modes changes the effective state only for a checked
+            -- preference. Dispatch before a potentially yielding mode observer.
+            if Linked and Linked.Value then Menu.RunControlCallback(Linked, Enabled) end
+            local Ok, Result
+            if Change == Revision then Ok, Result = Menu.RunControlCallback(self, Enabled) end
             syncing[Thread] = nil
-            if Ok and Result ~= false and self.Value == Enabled and Mode ~= "Hold" and (Enabled or Mode == "Toggle") then
+            if Ok and Result ~= false and Change == Revision and Mode ~= "Hold" and (Enabled or Mode == "Toggle") then
                 Library:PlayUISound("Toggle")
             end
             return true
         end
         function Patch:Get() return self.Value end
+        function Patch:IsActive() return self.Value and (not Linked or Linked.Value) end
         function Patch:Keybind(Options)
             return self.Binding:Configure(Options or {})
         end
@@ -9927,6 +9961,7 @@ local Library = { } do
         end)
         Library.AutoSaveVisualFlags[Flag] = true
         Patch:Set(Patch.Default, true)
+        if Linked then Linked.PatchMode = Patch end
         Library.SetFlags[Flag] = function(Value) Patch:Set(Value, true) end
         return Menu.FinishControl(Patch, Params)
     end
