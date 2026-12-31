@@ -1772,6 +1772,8 @@ local Library = { } do
                     -- A floating log can overlap the window. Only drag the front header.
                     local Status = Library.StatusPanel and Library.StatusPanel.DragHeader
                     if Status and Status.Active and IsVisibleAt(Status, Point) then return end
+                    local Indicators = Library.IndicatorPanel
+                    if Indicators and Indicators.Visible and IsVisibleAt(Indicators.Instance, Point) then return end
                     for _, Panel in Library.KeybindPanels do
                         local Header = Panel.DragHeader
                         if Header and Header.Active and IsVisibleAt(Header, Point) then return end
@@ -1903,6 +1905,8 @@ local Library = { } do
     Library:OnUnload(function()
         table.clear(Menu.Bindings)
         table.clear(Menu.HUDFitters)
+        table.clear(Menu.BoostAccents)
+        Library.IndicatorPanel = nil
     end, "ui")
 
     Library.MountGui = function(Self, Gui)
@@ -8066,6 +8070,7 @@ local Library = { } do
                 end
             end
             if self.StatusPanel then self.StatusPanel:UpdateDragging() end
+            if self.IndicatorPanel then self.IndicatorPanel:UpdateDragging() end
             WallpaperRenderer:SetMenuOpen(Bool)
             Library:UpdateInputCapture()
 
@@ -8213,6 +8218,7 @@ local Library = { } do
             Zoom(true)
         end
 
+        Menu.CreateIndicators(Window)
         if not Session.UIBootRunning and not Session.Completed then
             Library:Defer(function()
                 if not Library.Unloaded and not Session.LastUIError then Library:CompleteBootstrap() end
@@ -9457,6 +9463,7 @@ local Library = { } do
 
             Toggle.SetVisual(Toggle.Value, false)
             for _, Badge in ipairs(Toggle.StatusIcons) do Badge:Refresh() end
+            if WasEnabled ~= Enabled then Menu.RefreshIndicators(Toggle, Toggle.PatchMode) end
             Library:RefreshKeybinds()
             -- Report the checkbox transition even if the application yields or returns false.
             -- Measuring the notice text can also yield, so keep it off the input thread.
@@ -9880,18 +9887,21 @@ local Library = { } do
         Menu.NoticeSurface(Items.Switch.Instance, 5, 1)
         Items.Selection = MakeFrame({ Parent = Items.Switch.Instance, Raw = Menu.Paper, Alpha = 0.82,
             Size = UDim2.new(0.5, -4, 1, -4), Round = 4, Z = 6, OutlineFree = true })
-        MakeFrame({ Parent = Items.Selection.Instance, Raw = Menu.NavInk, Round = 1, Z = 7,
-            Pos = UDim2.new(0.5, -10, 1, -3), Size = UDim2.fromOffset(20, 2), OutlineFree = true })
+        local White = Color3.new(1, 1, 1)
+        Items.Accent = MakeFrame({ Parent = Items.Selection.Instance, Raw = White, Round = 1, Z = 7,
+            Pos = UDim2.new(0.5, -15, 1, -3), Size = UDim2.fromOffset(30, 2), OutlineFree = true })
+        Items.Gradient = Menu.BoostGradient(Items.Accent.Instance)
+        Menu.BoostAccents[Items.Gradient] = Data
         local function SelectButton(Text, State, X)
             local Hit = MakeButton({ Parent = Items.Switch.Instance, Pos = UDim2.fromScale(X, 0),
                 Size = UDim2.fromScale(0.5, 1), Z = 9 })
-            local Label = Menu.Text(Hit.Instance, Text, 14, Menu.Ink, UDim2.fromOffset(2, -1),
+            local Label = Menu.Text(Hit.Instance, Text, 14, White, UDim2.fromOffset(2, -1),
                 UDim2.new(1, -4, 1, 0), 10, Menu.Round)
             Label.Instance.TextWrapped = false
             Label.Instance.TextScaled = true
             Library:Create("UITextSizeConstraint", { Parent = Label.Instance, MinTextSize = 10, MaxTextSize = 14 })
             Label:ChangeItemTheme({ TextColor3 = function()
-                return Patch.Value == State and Menu.Ink or Menu.NoticeStyle.Detail
+                return Patch.Value == State and White or Menu.NoticeStyle.Detail
             end })
             Hit:Connect("Activated", function(Input)
                 if Input and Library.Launcher and Library.Launcher.Claimed[Input] then return end
@@ -9907,8 +9917,8 @@ local Library = { } do
         local Motion
         local function Paint(Enabled, Instant)
             Items.Label.Instance.Text = Titles[Enabled]
-            Items.Override.Label.Instance.TextColor3 = Enabled and Menu.Ink or Menu.NoticeStyle.Detail
-            Items.Reworked.Label.Instance.TextColor3 = Enabled and Menu.NoticeStyle.Detail or Menu.Ink
+            Items.Override.Label.Instance.TextColor3 = Enabled and White or Menu.NoticeStyle.Detail
+            Items.Reworked.Label.Instance.TextColor3 = Enabled and Menu.NoticeStyle.Detail or White
             if Motion then Motion:Cancel() Motion = nil end
             local Position = UDim2.new(Enabled and 0 or 0.5, 2, 0, 2)
             if Instant then Items.Selection.Instance.Position = Position
@@ -9934,6 +9944,7 @@ local Library = { } do
             self.Value, self.Enabled = Enabled, Enabled
             Library:SetControlFlag(Flag, Enabled)
             Paint(Enabled, Silent)
+            Menu.RefreshIndicators(self, Linked)
             Library:RefreshKeybinds()
             Menu.SyncValue(self, Enabled)
             if Silent then return true end
@@ -9961,7 +9972,10 @@ local Library = { } do
         end)
         Library.AutoSaveVisualFlags[Flag] = true
         Patch:Set(Patch.Default, true)
-        if Linked then Linked.PatchMode = Patch end
+        if Linked then
+            Linked.PatchMode = Patch
+            Menu.RefreshIndicators(Linked)
+        end
         Library.SetFlags[Flag] = function(Value) Patch:Set(Value, true) end
         return Menu.FinishControl(Patch, Params)
     end
@@ -12235,6 +12249,283 @@ local Library = { } do
         end
         Panel:UpdateDragging()
     end
+    -- BoostFlight indicators. All meters share a single clock and gradient palette.
+    do
+        local White = Color3.new(1, 1, 1)
+        local Light, Shade = Color3.fromRGB(242, 142, 201), Color3.fromRGB(165, 72, 133)
+        local Track = Color3.fromRGB(32, 31, 32)
+        local HeaderColor, BodyColor = Color3.fromRGB(16, 18, 19), Color3.fromRGB(46, 48, 49)
+        local Width, Top, Line = 152, 19, 20
+        local Clock, Frame, Palette = 0, 0, {}
+        local Resize = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        local Reduced = false
+        Menu.BoostAccents = {}
+        local function Blush(Phase)
+            if Palette[Phase] then return Palette[Phase] end
+            local Keys = table.create(7)
+            for I = 0, 6 do
+                local X = I / 6
+                local Intensity = 0.5 + 0.5 * math.cos(2 * math.pi * (0.66 * X - Phase / 180))
+                Keys[I + 1] = ColorSequenceKeypoint.new(X, Shade:Lerp(Light, Intensity))
+            end
+            Palette[Phase] = ColorSequence.new(Keys)
+            return Palette[Phase]
+        end
+        function Menu.BoostGradient(Parent)
+            return Library:Create("UIGradient", { Parent = Parent, Color = Blush(0) }).Instance
+        end
+        local function Caption(Parent, Text, Position, Size, Alignment)
+            local Label = Library:Create("TextLabel", {
+                Parent = Parent, Position = Position, Size = Size, BackgroundTransparency = 1,
+                Text = Text, Font = Enum.Font.BuilderSansBold, TextSize = 12, TextColor3 = White,
+                TextXAlignment = Alignment, TextYAlignment = Enum.TextYAlignment.Center,
+                TextTruncate = Enum.TextTruncate.AtEnd, AutoLocalize = false, Active = false, ZIndex = 69
+            }).Instance
+            Library:Create("UIStroke", { Parent = Label, Color = White, Thickness = 1.6, Transparency = 0.83 })
+            return Label
+        end
+        local function NewSlot(Parent, Index)
+            local Row = MakeFrame({ Parent = Parent, Pos = UDim2.fromOffset(0, (Index - 1) * Line),
+                Size = UDim2.new(1, 0, 0, Line), Z = 67 })
+            local Title = Caption(Row.Instance, "", UDim2.fromOffset(6, 0), UDim2.fromOffset(64, Line), Enum.TextXAlignment.Left)
+            local Detail = Caption(Row.Instance, "", UDim2.fromOffset(74, 0), UDim2.fromOffset(72, Line), Enum.TextXAlignment.Right)
+            local Meter = MakeFrame({ Parent = Row.Instance, Pos = UDim2.fromOffset(74, 8),
+                Size = UDim2.fromOffset(72, 5), Raw = Track, Clip = true, OutlineFree = true, Z = 68 })
+            local Fill = MakeFrame({ Parent = Meter.Instance, Raw = White, Size = UDim2.fromScale(1, 1),
+                OutlineFree = true, Z = 69 })
+            local Mask = MakeFrame({ Parent = Meter.Instance, Raw = Track, Size = UDim2.fromScale(1, 1),
+                OutlineFree = true, Z = 70 })
+            return { Root = Row.Instance, Title = Title, Detail = Detail, Meter = Meter.Instance,
+                Gradient = Menu.BoostGradient(Fill.Instance), Mask = Mask.Instance }
+        end
+        local Entry = {}
+        Entry.__index = Entry
+        local function Number(Value, Default)
+            local N = tonumber(Value)
+            if not N or N ~= N or math.abs(N) == math.huge then return Default end
+            return N
+        end
+        local function UpdateClock(Row, Now)
+            if not Row.Deadline then return end
+            Row.Value = math.clamp(Row.Deadline - Now, 0, Row.Max)
+            if Row.Value == 0 then Row.Deadline = nil end
+        end
+        local function Draw(Row, Snap)
+            local Slot = Row.Slot
+            if not Slot then return end
+            local Meter = Row.Value ~= nil
+            Slot.Title.Text = Row.Name
+            Slot.Title.Size = UDim2.fromOffset((Meter or Row.Text) and 64 or 140, Line)
+            Slot.Meter.Visible, Slot.Detail.Visible = Meter, Row.Text ~= nil
+            Slot.Detail.Text = Row.Text or ""
+            if Meter and (Snap or Reduced) then
+                UpdateClock(Row, os.clock())
+                Row.Progress, Row.Velocity = Row.Value / Row.Max, 0
+                Slot.Mask.Position = UDim2.fromScale(Row.Progress, 0)
+            end
+        end
+        function Entry:Get()
+            UpdateClock(self, os.clock())
+            if self.Value ~= nil then return self.Value end
+            return self.Text
+        end
+        function Entry:Set(Value, Max)
+            if self.Destroyed then return end
+            local First = self.Value == nil
+            -- A cooldown has its own duration and must not replace the normal range.
+            local Limit = Number(Max, self.Range)
+            if Limit > 0 then self.Range = Limit end
+            self.Max = self.Range
+            self.Text, self.Deadline = nil, nil
+            self.Value = math.clamp(Number(Value, 0), 0, self.Max)
+            if First or Reduced then Draw(self, true) end
+            return self
+        end
+        function Entry:Cooldown(Seconds)
+            if self.Destroyed then return end
+            local Duration = math.max(0, Number(Seconds, 0))
+            self.Max, self.Value, self.Text = math.max(Duration, 0.001), Duration, nil
+            self.Deadline = Duration > 0 and (os.clock() + Duration) or nil
+            Draw(self, true)
+            return self
+        end
+        function Entry:SetText(Value)
+            if self.Destroyed then return end
+            self.Value, self.Deadline = nil, nil
+            self.Text = Value ~= nil and tostring(Value) or nil
+            Draw(self, false)
+            return self
+        end
+        function Entry:SetName(Name)
+            if self.Destroyed then return end
+            self.Name = tostring(Name)
+            Draw(self, false)
+            return self
+        end
+        function Entry:SetVisible(Show)
+            if self.Destroyed then return end
+            if self.Visible ~= (Show == true) then
+                self.Visible = Show == true
+                self.Panel:Refresh()
+            end
+            return self
+        end
+        function Entry:Destroy()
+            if self.Destroyed then return end
+            self.Destroyed = true
+            local Panel = self.Panel
+            table.remove(Panel.Rows, table.find(Panel.Rows, self))
+            self.Slot, self.Control, self.Panel = nil, nil, nil
+            Panel:Refresh()
+        end
+
+        function Menu.CreateIndicators(Window)
+            if Library.IndicatorPanel then return Library.IndicatorPanel end
+            local Holder = Library.HUDHolder.Instance
+            assert(Holder.Parent and Holder:IsDescendantOf(SafeGuiParent), "hui.indicators_unmounted: gethui() is required")
+            local Root = MakeFrame({ Parent = Holder, Raw = BodyColor, Size = UDim2.fromOffset(Width, Top),
+                OutlineFree = true, Clip = true, Z = 65 })
+            Root.Instance.Visible, Root.Instance.Active = false, false
+            local Header = MakeFrame({ Parent = Root.Instance, Raw = HeaderColor,
+                Size = UDim2.new(1, 0, 0, Top), OutlineFree = true, Z = 66 })
+            local Accent = MakeFrame({ Parent = Header.Instance, Raw = White,
+                Size = UDim2.new(1, 0, 0, 2), OutlineFree = true, Z = 67 })
+            Caption(Header.Instance, "Indicators", UDim2.fromOffset(0, 2), UDim2.new(1, 0, 0, Top - 2), Enum.TextXAlignment.Center)
+            local Body = Library:Create("ScrollingFrame", {
+                Parent = Root.Instance, Position = UDim2.fromOffset(0, Top), Size = UDim2.new(1, 0, 1, -Top),
+                BackgroundTransparency = 1, BorderSizePixel = 0, CanvasSize = UDim2.fromOffset(0, 0),
+                ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 2,
+                ScrollBarImageColor3 = Light, ScrollBarImageTransparency = 0.45, ZIndex = 66,
+                Active = false, ScrollingEnabled = false, ClipsDescendants = true
+            })
+            local Panel = { Instance = Root.Instance, OwnerWindow = Window, Body = Body.Instance,
+                Gradient = Menu.BoostGradient(Accent.Instance), Rows = {}, Slots = {}, Visible = false }
+            Library.IndicatorPanel, Window.IndicatorPanel = Panel, Panel
+            Menu.PlaceHUD(Root, "indicators", UDim2.fromOffset(12, 48))
+            Menu.HUDDrag(Panel, Root, Header, Body)
+            local Target, Motion = Top, nil
+            function Panel:Refresh()
+                if not Root.Instance.Parent or Library.Stopping then return end
+                local Count = 0
+                for _, Row in self.Rows do
+                    if not Row.Visible or (Row.Control and not Row.Control:IsActive()) then
+                        Row.Slot = nil
+                        continue
+                    end
+                    Count += 1
+                    local Slot = self.Slots[Count]
+                    if not Slot then
+                        Slot = NewSlot(Body.Instance, Count)
+                        self.Slots[Count] = Slot
+                    end
+                    if Row.Slot ~= Slot then
+                        Row.Slot = Slot
+                        Slot.Root.Visible = true
+                        Draw(Row, true)
+                    end
+                end
+                for I = Count + 1, #self.Slots do self.Slots[I].Root.Visible = false end
+                self.Count = Count
+                local Space = Holder.AbsoluteSize.Y / Library:GetScreenScale() - Top - 20
+                local Limit = math.clamp(math.floor(Space / Line), 1, 10)
+                local Height = Top + math.min(Limit, Count) * Line + (Count > 0 and 1 or 0)
+                Body.Instance.CanvasSize = UDim2.fromOffset(0, Count * Line)
+                if Height ~= Target then
+                    Target = Height
+                    if Motion then Motion:Cancel() Motion = nil end
+                    local Size = UDim2.fromOffset(Width, Height)
+                    if self.Visible and not Reduced then Motion = Root:Tween({ Size = Size }, Resize)
+                    else Root.Instance.Size = Size end
+                end
+                local Show = not Library.BootSession or Library.BootSession.Completed == true
+                if self.Visible ~= Show then
+                    self.Visible, Root.Instance.Visible = Show, Show
+                    self:UpdateDragging()
+                end
+            end
+            Library:Connect(Holder:GetPropertyChangedSignal("AbsoluteSize"), function() Panel:Refresh() end)
+            Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), function() Panel:Refresh() end)
+            Panel:Refresh()
+            return Panel
+        end
+
+        -- Toggle:Indicator({Name = "Charge", Value = 12, Max = 26}) follows
+        -- the effective state. Window:Indicator({...}) can also be used manually.
+        Library.Indicator = function(Self, Params)
+            Params = Params or {}
+            local Panel = assert(Library.IndicatorPanel, "Create a Window before adding indicators")
+            local Control = Params.Toggle or (rawget(Self, "IsActive") and Self)
+            assert(not Control or type(Control.IsActive) == "function", "Indicator requires a Toggle or PatchRow")
+            local Row = setmetatable({ Panel = Panel, Control = Control, Range = 1, Visible = Params.Visible ~= false,
+                Name = tostring(Params.Name or (Control and Control.Name) or "Indicator") }, Entry)
+            if Params.Value ~= nil or Params.Max ~= nil then Row:Set(Params.Value, Params.Max)
+            elseif Params.Text ~= nil then Row:SetText(Params.Text) end
+            table.insert(Panel.Rows, Row)
+            Panel:Refresh()
+            return Row
+        end
+        function Menu.RefreshIndicators(Control, Peer)
+            local Panel = Library.IndicatorPanel
+            if not Panel then return end
+            for _, Row in Panel.Rows do
+                if Row.Control == Control or (Peer and Row.Control == Peer) then
+                    Panel:Refresh()
+                    return
+                end
+            end
+        end
+
+        -- Closed-form damped spring, period 0.18 s and damping ratio 0.9.
+        local Omega = 2 * math.pi / 0.18
+        local Decay, Frequency = 0.9 * Omega, math.sqrt(1 - 0.9 ^ 2) * Omega
+        local function Advance(Row, Dt, Now)
+            UpdateClock(Row, Now)
+            local Goal = Row.Value / Row.Max
+            local X, V = Row.Progress - Goal, Row.Velocity
+            if X == 0 and V == 0 then return end
+            if Reduced or Dt > 0.35 or (math.abs(X) < 0.0001 and math.abs(V) < 0.001) then
+                Row.Progress, Row.Velocity = Goal, 0
+            else
+                local E = math.exp(-Decay * Dt)
+                local C, S = E * math.cos(Frequency * Dt), E * math.sin(Frequency * Dt) / Frequency
+                Row.Progress = Goal + X * C + (V + Decay * X) * S
+                Row.Velocity = V * C - (Decay * V + Omega * Omega * X) * S
+            end
+            Row.Slot.Mask.Position = UDim2.fromScale(math.clamp(Row.Progress, 0, 1), 0)
+        end
+        function Menu.StepIndicators(Dt)
+            local Panel = Library.IndicatorPanel
+            if not Panel.Visible then return end
+            Clock += Dt
+            local Tick = math.floor(Clock * 20)
+            local Paint = Tick ~= Frame and not Reduced
+            if Paint then
+                Frame = Tick
+                local Edge = Blush((Tick * 3) % 180)
+                Panel.Gradient.Color = Edge
+                for Gradient, Data in Menu.BoostAccents do
+                    if Data.Window.IsOpen and Data.Visible and
+                        (Data.Section.SubTab.Active or Data.Window.Items.SearchResults.Mounted[Data.Frame.Instance]) then
+                        Gradient.Color = Edge
+                    end
+                end
+            end
+            if Panel.Count == 0 then return end
+            local Now = os.clock()
+            for _, Row in Panel.Rows do
+                if Row.Slot and Row.Value ~= nil then
+                    Advance(Row, Dt, Now)
+                    if Paint then Row.Slot.Gradient.Color = Blush((Tick * 2) % 180) end
+                end
+            end
+        end
+        pcall(function()
+            Reduced = GuiService.ReducedMotionEnabled == true
+            Library:Connect(GuiService:GetPropertyChangedSignal("ReducedMotionEnabled"), function()
+                Reduced = GuiService.ReducedMotionEnabled == true
+            end)
+        end)
+    end
     Menu.ListHeaderHeight = 36
     function Menu.ListText(Parent, Text, Size, Color, Pos, Bounds, Level, Align)
         local Label = Menu.Text(Parent, Text, Size, Color, Pos, Bounds, Level, Menu.NoticeStyle.Face, Align)
@@ -13723,6 +14014,7 @@ local Library = { } do
 
     Library:Connect(RunService.Heartbeat, function(Delta)
         if #Library.Notifs > 0 then Menu.StepNotices(Delta) end
+        if Library.IndicatorPanel then Menu.StepIndicators(Delta or 0) end
         local SaveOk, SaveError = pcall(Library.TickAutoSave, Library, Delta)
         if not SaveOk then
             Library.AutoSave.LastError = tostring(SaveError)
@@ -14635,6 +14927,7 @@ local Library = { } do
         Session.Completed = true
         Session.Launcher:Show()
         for _, Panel in Library.KeybindPanels do Panel:Refresh() end
+        if Library.IndicatorPanel then Library.IndicatorPanel:Refresh() end
         if Library.StatusPanel then Library.StatusPanel:SetVisible(Library.StatusPanel.Visible) end
         Session.Actions:SetTitle("Actions list")
         Session.Backdrop:Hide()
