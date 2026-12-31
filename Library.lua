@@ -4557,11 +4557,36 @@ local Library = { } do
     end
 
     do
-        -- Reuse the same three cards even when many notifications arrive in one frame.
+        -- A Gaussian alpha tile (radius 4, sigma 4/3) and the A glyph of the
+        -- supplied Wexside icon face. Nine-slicing keeps the haze width constant.
+        local MIST = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x14\x00\x00\x00\x14\x08\x06\x00\x00\x00\x8d\x89\x1d\x0d\x00\x00\x00\xe3\x49\x44\x41\x54\x78\xda\xed\x95\xb1\x0d\x83\x30\x14\x44\x09\x42\x50\x50\xd3\x21\xc1\x1c\x0c\x41\x8b\xb2\x43\x96\x61\x84\x14\x30\x49\x96\xa0\x62\x86\x54\xd0\xc0\x4b\x1c\x1d\x11\xb1\x64\x45\x91\x4c\x17\xa4\xab\xee\xee\xf1\x0d\xc6\x04\x40\x60\xe9\xf4\xa3\x3e\xfa\x36\x28\x04\x22\x20\x06\x92\x2f\x8a\x95\x0d\xf7\xe0\x3d\xcc\x98\x29\x90\x01\x39\x50\x00\xa5\x43\x85\x32\x99\x3a\xd1\x06\xdd\x80\xa1\x0c\x13\xac\x80\x1a\x68\x80\xb3\x43\x8d\x32\x95\x3a\xa9\x18\xc1\x7e\xba\x4c\x81\x0b\xd0\x02\x57\xa0\x03\x7a\x4b\x9d\xbc\x56\xd9\x4a\xdd\xd7\x94\x1b\x30\xd6\x12\x6a\x05\x6f\xcf\x49\x06\x60\x74\x68\x50\xa6\x55\x27\x17\xe3\x0d\x4c\x34\x7a\xa3\xbb\x9b\xc2\x1d\x98\x80\xd9\xd2\x24\x6f\x50\xb6\x51\x37\xb1\x81\xa5\x9e\x4f\xa7\x29\x4c\x71\x01\x56\x4b\x8b\xbc\x51\xd9\xb3\xba\x4e\x60\xaf\xf0\x2c\x80\x7d\xad\xf2\x46\x65\xff\xc0\x03\x5f\x8a\xd7\x6d\xe3\x7d\x63\x7b\xfd\xf4\xbc\x1f\x0e\x87\x1c\x5f\xde\x0f\x58\x6f\xbf\x80\x07\x6d\x48\x3b\x10\x8b\xb1\x63\x5f\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82"
+        local MARK = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x40\x00\x00\x00\x40\x08\x06\x00\x00\x00\xaa\x69\x71\xde\x00\x00\x02\x5a\x49\x44\x41\x54\x78\xda\xe5\x9b\x61\xcd\xc4\x20\x0c\x86\x4f\x02\x12\x90\x30\x09\x93\x30\x09\x48\x98\x04\x1c\x20\x61\x12\x26\x01\x09\x93\x30\x09\x48\xe8\x97\x4b\xf8\x92\xcb\x72\xb7\x41\x5b\x0a\x1b\x4d\xf8\x0d\x3c\xac\xed\xdb\x0e\x5e\x00\xf0\xea\x79\xb4\xb2\x10\x03\x00\x1b\xa4\x5b\x00\x80\x15\x00\x86\x52\x00\xde\x0b\x5a\x00\x60\x14\xd8\xfc\x00\x78\x7b\x83\x50\x25\x00\xf8\x8f\x49\xf6\x08\xa4\x14\x00\x0b\x34\x1b\x4b\x00\x70\x5f\x26\x2a\x05\x62\x26\x02\x18\x4a\xc5\x80\xe5\xc7\x84\xdc\x20\xd4\xe1\x8b\xcb\x31\x57\x3a\x08\x4e\x71\xc3\x12\x20\xcc\xc9\x5c\x47\xf3\x5c\xf1\x89\x63\x71\xbf\x40\x98\x08\x90\x33\x23\xb0\xbb\x21\x66\x71\xe1\x64\x71\x2e\x8e\x70\x88\xd4\x16\x11\xad\xc7\xe8\x86\x21\x9e\xb8\x69\x45\x07\xa8\xb8\xa1\x80\x48\x59\x96\x9a\xb6\x5a\x12\x42\x8f\x00\xc1\x15\xc5\x1d\x52\xc4\x98\x27\x49\x61\x7d\x92\x3a\xcf\x6c\x67\x56\x9c\x2a\x6a\x8b\xed\x03\xf4\x2c\x59\x0b\x60\x41\xac\x44\xb7\xd0\x17\x2e\x69\xa4\x8b\x21\x0c\x88\x0d\x01\x21\x75\x1e\x5f\xab\x1a\x1c\x33\x95\xde\x5c\x28\x08\xaf\xb5\xcb\xe1\x21\xf1\xa4\x6c\xa1\xec\x63\x5a\xe9\x07\xe8\x0f\x81\x93\x5b\xdd\x8d\x19\x72\xf9\x68\xaa\xb5\x86\x88\xfa\x22\x7b\xcd\x85\x0a\xc5\xda\xda\x7a\x47\x28\x65\x78\x02\x80\x49\x0a\xc0\xbf\x9f\x2f\x05\x44\x0e\x16\x40\x90\x14\x42\xa1\x60\xf5\x56\xa4\x67\xc0\x09\x60\xbd\x50\x7b\x54\x10\x01\x09\x40\x4b\x01\xf0\x89\x42\x07\x2b\x7b\x31\xe6\x25\x6b\x01\x9f\x19\x95\xb5\x00\x00\x23\x09\xc0\x21\xcb\xe2\x52\x00\x82\x74\x35\x88\xed\xef\xa7\xba\x45\x91\x86\x29\x77\x1a\xdc\x09\xb9\xda\x31\x03\xd0\x35\x00\x38\xa0\xd9\x59\x35\xc8\xa2\xfc\x24\x84\x10\xd5\x2c\x03\x80\xa9\x16\x00\xaa\x1b\x9c\xa5\xae\x9c\x0e\x53\xd5\xbf\xc3\xae\x32\x00\x5b\x1b\xc0\x50\x19\x80\xaa\x0d\x80\xea\x06\x3b\x01\xc0\xd2\xca\x05\x09\xaa\x1b\x60\x01\x8c\xad\x00\x18\x2a\x00\xd8\x5a\xbb\x22\xb3\x09\x03\x30\xad\x01\x98\x05\x01\x84\x16\xfe\x0c\x7d\x6b\x90\x48\x01\xb0\x2d\x02\xa0\xb8\x41\x2e\x00\xdd\x2a\x00\x23\x00\x60\xa1\xac\x51\xa2\xf5\x5d\x1a\x80\x6e\x19\xc0\x55\xaf\x30\x07\xc0\xc2\x7d\xfa\x52\x00\x0c\x13\x80\xe3\x9d\x42\x4f\x3d\x7d\x29\x00\x0a\xd1\xd1\x4d\xc9\x30\xb7\xba\x2b\xbc\x30\x03\xb8\xdd\x65\xe9\xa9\x77\x00\xb9\x3f\x36\x1e\x09\xc0\xf5\x0e\x60\xe8\x1d\x40\x4e\xa3\xe4\xb1\x00\x6c\xef\x00\x74\xef\x00\x52\x2b\xc4\x47\x03\x30\xbd\x03\x50\xbd\x03\xb8\x92\xc6\x7b\x0f\x00\x26\xca\xad\x8e\xa7\x3c\x9c\xdc\x7b\x07\x60\x7b\x07\xa0\xb9\x3b\xbc\x77\x7c\x3b\xec\xb8\x5f\x82\xde\x0d\x80\x8a\x3d\xc3\x10\x05\x92\xf8\x13\x9a\xae\x9f\xce\xbf\xc7\x1f\x73\x2a\xf6\x4c\x0d\x2d\x37\xa0\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82"
+        local MistImage, MarkImage
+        local function LocalImage(Name, Bytes)
+            local Register = getcustomasset or getsynasset
+            if type(Register) ~= "function" or type(writefile) ~= "function" then return end
+            local Ok, Uri = pcall(function()
+                local Path = Library.AssetsFolder .. "/" .. Name .. ".png"
+                local Cached, Existing = pcall(readfile, Path)
+                if not Cached or Existing ~= Bytes then writefile(Path, Bytes) end
+                local Id = Register(Path)
+                if type(Id) ~= "string" or Id == "" then return end
+                local Loaded = false
+                ContentProvider:PreloadAsync({ Id }, function(_, Status)
+                    Loaded = Status == Enum.AssetFetchStatus.Success
+                end)
+                if Loaded or ContentProvider:GetAssetFetchStatus(Id) == Enum.AssetFetchStatus.Success then return Id end
+            end)
+            if Ok then return Uri end
+        end
+
         local Cards, Spare = Library.Notifs, {}
-        local Width, Margin, Gap, Limit = 300, 15, 10, 3
-        local Slide = TweenInfo.new(0.23, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-        local Exit = TweenInfo.new(0.17, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        local Limit, Margin, Gap = 3, 10, 2
+        local BaseHeight, Left, Right, FontSize = 54, 51, 16, 17
+        local Face = Font.fromEnum(Enum.Font.GothamBold)
+        local Dark = Color3.fromRGB(20, 20, 20)
+        local TitleColor, DetailColor = Color3.fromRGB(200, 200, 200), Color3.fromRGB(170, 170, 170)
+        local Speed = 0.15 * 2 * 20 -- two increments per tick, integrated in seconds
         local Sequence = 0
 
         local function CanDismiss()
@@ -4576,14 +4601,9 @@ local Library = { } do
             local Hit = Card.Items.CloseHit.Instance
             local Enabled = Open and not Card.Dead
             Hit.Visible, Hit.Active, Hit.Selectable = Enabled, Enabled, Enabled
-            Card.Items.Close.Instance.Visible = Enabled
             local Virtual = Library.VirtualInput
             Virtual.Objects[Hit].Ignore = not Enabled
-            if not Enabled then
-                for Key, Target in Virtual.Pressed do
-                    if Target == Hit then Virtual.Pressed[Key] = nil end
-                end
-            end
+            if not Enabled then Virtual:ReleaseUnder(Hit) end
         end
 
         function Menu.RefreshNotifications()
@@ -4591,146 +4611,227 @@ local Library = { } do
             for _, Card in Cards do SetInteractive(Card, Open) end
         end
 
-        local function Stop(Card, Field)
-            local Motion = Card[Field]
-            Card[Field] = nil
-            if Motion then Motion:Cancel() end
+        local function Curve(T)
+            return math.sqrt(T * (2 - T))
         end
-
-        local function Release(Index)
+        local function RemainingLift(Card)
+            return Card.Lift > 0 and Card.Lift * (1 - Curve(Card.Settle)) or 0
+        end
+        local function Release(Index, Shift)
             local Card = table.remove(Cards, Index)
+            -- On overflow the surviving cards glide down into the vacated slot.
+            if Shift then
+                local Next = Cards[Index]
+                if Next then
+                    Next.Lift = (Card.Height + Gap) * Card.Progress + RemainingLift(Card) + RemainingLift(Next)
+                    Next.Settle = 0
+                end
+            end
             Card.Dead = true
             SetInteractive(Card, false)
-            Stop(Card, "Countdown")
-            Stop(Card, "Motion")
             Card.Items.Frame.Instance.Visible = false
             table.insert(Spare, Card)
-        end
-
-        local function Reflow()
-            if #Cards == 0 or Library.Unloaded then return end
-            local Budget = Library.Holder.Instance.AbsoluteSize.Y / Library:GetScreenScale() / 3
-            local Y = Margin
-            for Index = #Cards, 1, -1 do
-                local Card = Cards[Index]
-                if Index < #Cards and Y + Card.Height > Budget then
-                    for _ = 1, Index do Release(1) end
-                    break
-                end
-                if not Card.Dead and Card.Bottom ~= Y then
-                    Card.Bottom = Y
-                    Stop(Card, "Motion")
-                    Card.Motion = Card.Items.Frame:Tween({ Position = UDim2.new(1, -Margin, 1, -Y) }, Slide)
-                end
-                Y += Card.Height + Gap
-            end
         end
 
         local function Dismiss(Card)
             if Card.Dead or Library.Unloaded then return end
             Card.Dead = true
             SetInteractive(Card, false)
-            Stop(Card, "Countdown")
-            Stop(Card, "Motion")
-            local Frame = Card.Items.Frame
-            local Target = UDim2.new(1, Width + Margin, 1, Frame.Instance.Position.Y.Offset)
-            local Motion = Frame:Tween({ Position = Target }, Exit)
-            Card.Motion = Motion
-            Motion.Completed:Once(function(State)
-                if Library.Unloaded or Card.Motion ~= Motion or State ~= Enum.PlaybackState.Completed then return end
-                Card.Motion = nil
-                local Index = table.find(Cards, Card)
-                if Index then Release(Index) Reflow() end
-            end)
         end
 
         local function NewCard()
             local Items = {}
             local Card = { Items = Items }
-            Items.Frame = MakeFrame({ Parent = Library.Holder.Instance, Anchor = Vector2.new(1, 1),
-                Raw = Menu.Bar, Alpha = 0.12, Z = 80 })
+            Items.Frame = MakeFrame({ Parent = Library.Holder.Instance, OutlineFree = true, Z = 80 })
             local Root = Items.Frame.Instance
-            Root.Visible = false
-            Items.Frame.Stroke = Menu.EdgeStroke(Root, "Edge", 2)
-            Items.Header = MakeFrame({ Parent = Root, Size = UDim2.new(1, 0, 0, 29), Raw = Menu.Black, Z = 81 })
-            Items.Rule = MakeFrame({ Parent = Root, Pos = UDim2.fromOffset(0, 28),
-                Size = UDim2.new(1, 0, 0, 2), Raw = Menu.Outline, Z = 82 })
-            Items.Icon = MakeImage({ Parent = Root, Pos = UDim2.fromOffset(9, 6),
-                Size = UDim2.fromOffset(17, 17), Raw = Menu.NavInk, Fit = true, Z = 82 })
-            Items.Title = Menu.Text(Root, "", 17, Menu.NavInk, UDim2.fromOffset(33, 0),
-                UDim2.new(1, -65, 0, 28), 82, Menu.Round, Enum.TextXAlignment.Left)
-            Items.Close = MakeImage({ Parent = Root, Icon = "x", Raw = Menu.Paper,
-                Pos = UDim2.new(1, -22, 0, 7), Size = UDim2.fromOffset(14, 14), Z = 82 })
-            Items.CloseHit = MakeButton({ Parent = Root, Pos = UDim2.new(1, -32, 0, 0),
-                Size = UDim2.fromOffset(32, 30), Z = 83 })
+            Root.Visible, Root.Active = false, false
+            Items.Zoom = Library:Create("UIScale", { Parent = Root, Scale = 0.001 })
+            if MistImage then
+                Items.Mist = Library:Create("ImageLabel", {
+                    Parent = Root, BackgroundTransparency = 1, Image = MistImage,
+                    ImageColor3 = Dark, ImageTransparency = 1, ScaleType = Enum.ScaleType.Slice,
+                    SliceCenter = Rect.new(8, 8, 12, 12), SliceScale = 2.25,
+                    Position = UDim2.fromOffset(-9, -9), Size = UDim2.new(1, 18, 1, 18),
+                    BorderSizePixel = 0, Active = false, ZIndex = 80
+                })
+                Library.Preloaded[Items.Mist.Instance] = MistImage
+            else
+                Items.Glass = MakeFrame({ Parent = Root, Raw = Dark, Alpha = 1, Round = 5,
+                    Size = UDim2.fromScale(1, 1), OutlineFree = true, Z = 80 })
+                Card.Shadow = MakeShadow(Items.Glass.Instance, Dark, UDim.new(0, 1), UDim.new(0, 9), 1)
+                if Card.Shadow then Card.Shadow.Offset = UDim2.fromOffset(0, 0) end
+            end
+            Items.Icon = MakeImage({ Parent = Root, Anchor = Vector2.new(0, 0.5),
+                Pos = UDim2.new(0, 10, 0.5, 0), Size = UDim2.fromOffset(31, 31),
+                Raw = DetailColor, Fit = true, Z = 81 })
+            if MarkImage then
+                Items.Icon.Instance.Image = MarkImage
+                Library.Preloaded[Items.Icon.Instance] = MarkImage
+            end
+            Items.Icon.Instance.Active = false
+            local function Label(Color)
+                local Text = Menu.Text(Root, "", FontSize, Color, UDim2.fromOffset(Left, 0),
+                    UDim2.new(1, -Left - Right, 0, 20), 82, Face, Enum.TextXAlignment.Left)
+                local Obj = Text.Instance
+                Obj.AutoLocalize, Obj.Active = false, false
+                Obj.TextYAlignment = Enum.TextYAlignment.Center
+                SetRest(Obj, "TextStrokeTransparency", 1)
+                return Text
+            end
+            Items.Title, Items.Body = Label(TitleColor), Label(DetailColor)
+            Items.Body.Instance.TextWrapped = true
+            -- No decorative close button: the whole surface is a tap target only in the open UI.
+            Items.CloseHit = MakeButton({ Parent = Root, Z = 83 })
             Items.CloseHit:Connect("Activated", function()
                 if CanDismiss() and Items.CloseHit.Instance.Active then Dismiss(Card) end
             end)
-            Items.Body = Menu.Text(Root, "", 17, Menu.Ink, UDim2.fromOffset(11, 34),
-                UDim2.new(1, -22, 1, -43), 81, Menu.Plain, Enum.TextXAlignment.Left)
-            Items.Body.Instance.TextWrapped = true
-            Items.Body.Instance.TextYAlignment = Enum.TextYAlignment.Top
-            Items.BarBack = MakeFrame({ Parent = Root, Pos = UDim2.new(0, 0, 1, -3),
-                Size = UDim2.new(1, 0, 0, 3), Raw = Menu.Selected, Alpha = 0.6, Z = 81 })
-            Items.BarFill = MakeFrame({ Parent = Items.BarBack.Instance, Raw = Menu.NavInk, Z = 82 })
-            for _, Item in Items do
-                if Item ~= Items.CloseHit then Item.Instance.Active = false end
-            end
             return Card
         end
 
-        Library:Connect(Library.Holder.Instance:GetPropertyChangedSignal("AbsoluteSize"), Reflow)
-        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Reflow)
+        function Menu.PrepareNoticeArt()
+            MistImage = LocalImage("notice-mist-v1", MIST)
+            MarkImage = LocalImage("notice-mark-v1", MARK)
+            -- Mount during startup, before the normal image preflight. A burst of
+            -- messages never has to allocate new GUI trees while playing.
+            while #Spare + #Cards < Limit and not Library.Unloaded do
+                local Card = NewCard()
+                SetInteractive(Card, false)
+                table.insert(Spare, Card)
+            end
+        end
+        local function Draw(Card, Stack)
+            local Items = Card.Items
+            local A = Curve(Card.Phase)
+            local Swing = A * (1 - A) / 2
+            -- Preserve the moving pivot of sizeAnimation(-textWidth*a, pitch*a, a).
+            if Card.Progress ~= A or Card.Dirty then
+                Card.Progress = A
+                Card.X = math.round((Card.Width + Margin) * A + Card.TextWidth * Swing)
+                Card.Y = Margin + Card.Height - (Card.Height + Gap) * Swing
+                Items.Zoom.Instance.Scale = math.max(0.001, A)
+                if Items.Mist then
+                    Items.Mist.Instance.ImageTransparency = 1 - A * 195 / 255
+                else
+                    Items.Glass.Instance.BackgroundTransparency = 1 - A * 195 / 255
+                    if Card.Shadow then Card.Shadow.Transparency = 1 - 0.4 * A end
+                end
+                Items.Icon.Instance.ImageTransparency = 1 - A
+                Items.Title.Instance.TextTransparency = 1 - A
+                Items.Body.Instance.TextTransparency = 1 - A
+            end
+            local Y = math.round(Stack + Card.Y)
+            if Card.Dirty or Card.LastX ~= Card.X or Card.LastY ~= Y then
+                Items.Frame.Instance.Position = UDim2.new(1, -Card.X, 1, -Y)
+                Card.LastX, Card.LastY = Card.X, Y
+            end
+            Card.Dirty = false
+        end
+
+        -- Oldest at the bottom, newest immediately above. No independent timers
+        -- or delayed callbacks survive a card being reused.
+        function Menu.StepNotices(Delta)
+            local Shift, Changed = 0, false
+            for Index = #Cards, 1, -1 do
+                local Card = Cards[Index]
+                local Before = Card.Phase
+                if Card.Dead then
+                    Card.Phase = math.max(0, Before - Speed * Delta)
+                else
+                    Card.Age += Delta
+                    if Card.Age >= Card.Duration then
+                        Dismiss(Card)
+                        Card.Phase = math.max(0, 1 - (Card.Age - Card.Duration) * Speed)
+                    else
+                        Card.Phase = math.min(1, Card.Age * Speed)
+                    end
+                end
+                if Card.Dead and Card.Phase == 0 then
+                    Release(Index)
+                    Changed = true
+                elseif Card.Dirty or Before ~= Card.Phase or Card.Lift > 0 then
+                    Changed = true
+                end
+            end
+            if not Changed then return end
+            for _, Card in Cards do
+                if Card.Lift > 0 then
+                    Card.Settle = math.min(1, Card.Settle + Delta * Speed)
+                    Shift += RemainingLift(Card)
+                    if Card.Settle == 1 then Card.Lift = 0 end
+                end
+                Draw(Card, Shift)
+                Shift += (Card.Height + Gap) * Card.Progress
+            end
+        end
+
+        local function Fit()
+            if #Cards == 0 or Library.Unloaded then return end
+            local View = Library.Holder.Instance.AbsoluteSize / Library:GetScreenScale()
+            local Used = Margin
+            for Index = #Cards, 1, -1 do
+                local Card = Cards[Index]
+                if Index < #Cards and Used + Card.Height > View.Y / 3 then
+                    for _ = 1, Index do Release(1) end
+                    break
+                end
+                Used += Card.Height + Gap
+                local Width = math.min(Card.NaturalWidth, math.max(Left + Right + 24, math.floor(View.X - Margin * 2)))
+                if Card.Width ~= Width then
+                    Card.Width, Card.TextWidth = Width, Width - Left - Right
+                    Card.Items.Frame.Instance.Size = UDim2.fromOffset(Width, Card.Height)
+                end
+                Card.Dirty = true
+            end
+            Menu.StepNotices(0)
+        end
+        Library:Connect(Library.Holder.Instance:GetPropertyChangedSignal("AbsoluteSize"), Fit)
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Fit)
 
         Library.Notification = function(Self, Params)
-            if Library.Silent or Library.Unloaded then return end
+            if Library.Silent or Library.Unloaded or Library.Stopping then return end
             Params = Params or {}
             local Title = tostring(Params.Name or Params.Title or "")
+            if not Title:find("%S") then Title = "Leontap" end
             local Content = tostring(Params.Description or Params.Content or "")
-            local Accent = Params.Color or Menu.NavInk
-            local Duration = math.max(0.05, tonumber(Params.Duration) or 5)
+            local Duration = math.max(1 / Speed, tonumber(Params.Duration) or 5)
             Sequence += 1
             local Order = Sequence
-            local Height = 32
+            local W = math.ceil(MeasureText(Title, FontSize, 4096, Face).X)
+            local BodyHeight = 0
             if Content ~= "" then
-                local Bounds = MeasureText(Content, 17, Width - 22, Menu.Plain)
-                Height = 43 + math.clamp(math.ceil(Bounds.Y) + 2, 20, 56)
+                local Bounds = MeasureText(Content, FontSize, 360, Face)
+                W = math.max(W, math.ceil(Bounds.X))
+                -- Leave one full line below the title even when the measured
+                -- glyph height rounds up by a pixel at fractional interface scales.
+                BodyHeight = math.clamp(math.ceil(Bounds.Y), 20, 60)
+                if BodyHeight > 26 then W = math.max(W, 360) end
             end
-            -- Text measurement can yield. A late result must never replace a newer message.
-            if Library.Unloaded or Library.Silent or Sequence - Order >= Limit then return end
+            -- Measuring custom fonts may yield while newer calls complete.
+            if Library.Unloaded or Library.Silent or Library.Stopping or Sequence - Order >= Limit then return end
             for Index = #Cards, 1, -1 do
-                if Cards[Index].Dead then Release(Index) end
+                if Cards[Index].Dead then Release(Index, true) end
             end
-            if #Cards == Limit then Release(1) end
+            if #Cards == Limit then Release(1, true) end
             local Card = table.remove(Spare) or NewCard()
-            Card.Height, Card.Order, Card.Dead, Card.Bottom = Height, Order, false, nil
-            SetInteractive(Card, CanDismiss())
+            Card.Age, Card.Duration, Card.Order = 0, Duration, Order
+            Card.Dead, Card.Phase, Card.Progress, Card.Lift = false, 0, 0, 0
+            Card.NaturalWidth = math.clamp(W + 3, 24, 364) + Left + Right
+            Card.Height = BaseHeight + math.max(0, BodyHeight - 20)
             local Items = Card.Items
-            Items.Title.Instance.Text = Title:find("%S") and Title or "Leontap"
+            Items.Title.Instance.Text = Title
+            Items.Title.Instance.Position = UDim2.fromOffset(Left, Content == "" and 17 or 8)
             Items.Body.Instance.Text = Content
             Items.Body.Instance.Visible = Content ~= ""
-            Items.Rule.Instance.Visible = Content ~= ""
-            ApplyIcon(Items.Icon.Instance, Params.Icon or "bell")
-            Items.Icon.Instance.ImageColor3 = Accent
-            Items.BarFill.Instance.BackgroundColor3 = Accent
-            Items.BarFill.Instance.Size = UDim2.fromScale(1, 1)
-            Items.Frame.Instance.Size = UDim2.fromOffset(Width, Height)
-            Items.Frame.Instance.Position = UDim2.new(1, -Margin, 1, Height + 2)
-            Items.Frame.Instance.Visible = true
+            Items.Body.Instance.Position = UDim2.fromOffset(Left, 26)
+            Items.Body.Instance.Size = UDim2.new(1, -Left - Right, 0, BodyHeight)
+            if not MarkImage then ApplyIcon(Items.Icon.Instance, Params.Icon or "bell") end
+            Items.Icon.Instance.ImageColor3 = Params.Color or DetailColor
             local Index = #Cards + 1
             while Index > 1 and Cards[Index - 1].Order > Order do Index -= 1 end
             table.insert(Cards, Index, Card)
-            Reflow()
-            if Card.Dead then return end
-            local Timer = Items.BarFill:Tween({ Size = UDim2.fromScale(0, 1) },
-                TweenInfo.new(Duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out))
-            Card.Countdown = Timer
-            Timer.Completed:Once(function(State)
-                if Card.Countdown == Timer and State == Enum.PlaybackState.Completed then
-                    Card.Countdown = nil
-                    Dismiss(Card)
-                end
-            end)
+            SetInteractive(Card, CanDismiss())
+            Fit()
+            Items.Frame.Instance.Visible = not Card.Dead
         end
     end
 
@@ -9218,7 +9319,7 @@ local Library = { } do
                 end
                 if Toggle.Binding and Toggle.Binding.Notifications and not Library.Stopping then
                     Library:Notification({ Name = LabelText, Description = Enabled and "Enabled" or "Disabled",
-                        Icon = Enabled and "check" or "x", Duration = 2.5 })
+                        Icon = Enabled and "check" or "x", Duration = 1.25 })
                 end
             end
         end
@@ -13337,6 +13438,7 @@ local Library = { } do
     end
 
     Library:Connect(RunService.Heartbeat, function(Delta)
+        if #Library.Notifs > 0 then Menu.StepNotices(Delta) end
         local SaveOk, SaveError = pcall(Library.TickAutoSave, Library, Delta)
         if not SaveOk then
             Library.AutoSave.LastError = tostring(SaveError)
@@ -13470,6 +13572,7 @@ local Library = { } do
             Actions:SetTitle("loading @ " .. Stage)
             Menu.RequireAsset(Menu.PrepareFunctionFont)
             Session.FontReady = true
+            Menu.PrepareNoticeArt()
             Stage = "audio.preload"
             Actions:SetTitle("loading @ " .. Stage)
             self:PreloadUISounds(Actions)
