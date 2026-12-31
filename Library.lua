@@ -9254,18 +9254,83 @@ local Library = { } do
         return Box, Fill
     end
 
-    -- A value mirror is state, not an action. Keep it current even during restore.
+    -- Older callers publish Controls and Values only after BootstrapUI returns.
+    -- Cache typed values for native controls only. Never call application getters
+    -- or callbacks to populate a session, or interpret a button as saved state.
+    Menu.ValueStates = setmetatable({}, { __mode = "k" })
+
+    function Menu.LinkSessionValues(Session)
+        local Controls, Values = rawget(Session, "Controls"), rawget(Session, "Values")
+        if type(Controls) ~= "table" or type(Values) ~= "table" then return false end
+        if Values == Controls or table.isfrozen(Values) then return true end
+        for Id, Control in next, Controls do
+            local State = Menu.ValueStates[Control]
+            if State then
+                State.Pending = nil
+                if not table.find(State.Keys, Id) then table.insert(State.Keys, Id) end
+                rawset(Values, Id, State.Value)
+            end
+        end
+        return true
+    end
+
+    function Menu.AttachSessionValues(Session)
+        if Menu.LinkSessionValues(Session) or getmetatable(Session) ~= nil then return end
+        -- Observe only the initial assignment of the two fields on our own session.
+        -- They can arrive in either order, including in a multiple assignment.
+        setmetatable(Session, { __newindex = function(Self, Key, Value)
+            rawset(Self, Key, Value)
+            if (Key == "Controls" or Key == "Values") and Menu.LinkSessionValues(Self) then
+                setmetatable(Self, nil)
+            end
+        end })
+    end
+
     function Menu.SyncValue(Control, Value)
         if Control.ValueTable and Control.ValueKey ~= nil then
             Control.ValueTable[Control.ValueKey] = Value
+        end
+        local State = Menu.ValueStates[Control]
+        if not State then return end
+        State.Value = Value
+        local Session = Library.BootSession
+        if not Session then return end
+        if State.Pending then
+            -- Set or LoadConfig can run in the very same frame as a late addition.
+            State.Pending = nil
+            Menu.LinkSessionValues(Session)
+        end
+        if #State.Keys == 0 then return end
+        local Controls, Values = Session.Controls, Session.Values
+        if type(Values) ~= "table" or type(Controls) ~= "table" or Values == Controls or table.isfrozen(Values) then return end
+        for _, Id in State.Keys do
+            if rawget(Controls, Id) == Control then rawset(Values, Id, Value) end
+        end
+    end
+
+    function Menu.RegisterValue(Control, Params, Value)
+        Control.ValueTable, Control.ValueKey = Params.ValueTable, Params.ValueKey
+        local State = { Keys = {} }
+        Menu.ValueStates[Control] = State
+        Menu.SyncValue(Control, Value)
+        -- Late factories return before the caller inserts the new control in Controls.
+        -- Batch a group of additions into one pass, without polling on every frame.
+        local Session = Library.BootSession
+        if not Session or not Session.UIBootCompleted then return end
+        State.Pending = true
+        if not Menu.LinkPending then
+            Menu.LinkPending = true
+            Library:Defer(function()
+                Menu.LinkPending = false
+                Menu.LinkSessionValues(Session)
+            end)
         end
     end
 
     function Menu.FinishControl(Control, Params)
         -- Attach application callbacks only after the default has been painted.
         Control.Callback = Params.Callback or function() end
-        Control.ValueTable, Control.ValueKey = Params.ValueTable, Params.ValueKey
-        Menu.SyncValue(Control, Control:Get())
+        Menu.RegisterValue(Control, Params, Control:Get())
         return setmetatable(Control, Library)
     end
 
@@ -9518,6 +9583,7 @@ local Library = { } do
 
             Picker.Picker = Inner
             Picker.Callback, Picker.Flag = CParams.Callback, CParams.Flag
+            Menu.RegisterValue(Picker, CParams, Picker.Color)
             return Picker
         end
 
@@ -14439,7 +14505,7 @@ local Library = { } do
         if not Built then return Fail("ui.commit", Result) end
         Session.UIResult = Result
         -- Restoring settings can change icons, background filters and the visible page.
-        -- Only scan final sources once the callbacks have finished.
+        -- Only scan final sources once the saved UI settings have been applied.
         local Configured, Config = Step("cfg.load", function()
             assert(#Library.Windows >= FirstWindow, "ui.no_window")
             local Status = Library:CommitConfig()
@@ -14500,6 +14566,7 @@ local Library = { } do
             return Fail("ui.ready", "ui.bootstrap_incomplete")
         end
         Session.UIBootCompleted, State.Ready, State.Complete = true, true, true
+        Menu.AttachSessionValues(Session)
         if not Session.BootSoundPlayed then
             Session.BootSoundPlayed = Library:PlayUISound("Bootstrap")
         end
