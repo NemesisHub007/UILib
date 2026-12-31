@@ -9416,8 +9416,8 @@ local Library = { } do
             local Session = Library.BootSession
             -- Hold is silent on both edges. A Toggle shortcut sounds on each
             -- change, while clicks and direct Set calls keep their enable cue.
-            local LiveChange = WasEnabled ~= Enabled and not Library.Silent
-                and Session and Session.UIBootCompleted
+            local LiveChange = WasEnabled ~= Enabled and not Library.Silent and not Library.IsRestoring
+                and (not Session or Session.UIBootCompleted) and not Library.Stopping and not Library.Unloaded
                 and not (Library.AutoSave and Library.AutoSave.Restoring)
 
             if Toggle.Flag then
@@ -9427,15 +9427,19 @@ local Library = { } do
             Toggle.SetVisual(Toggle.Value, false)
             for _, Badge in ipairs(Toggle.StatusIcons) do Badge:Refresh() end
             Library:RefreshKeybinds()
+            -- Report the checkbox transition even if the application yields or returns false.
+            -- Measuring the notice text can also yield, so keep it off the input thread.
+            if LiveChange and Toggle.Binding and Toggle.Binding.Notifications then
+                Library:Thread(Library.Notification, Library, {
+                    Name = LabelText, Description = Enabled and "Enabled" or "Disabled",
+                    Icon = Enabled and "check" or "x", Duration = 1.25
+                })
+            end
             local Success, Result = Menu.CallControl(Toggle, Toggle.Value)
             if LiveChange and Success and Result ~= false and Toggle.Value == Enabled
                 and Toggle.SoundRevision == SoundRevision then
                 if BindMode ~= "Hold" and (Enabled or BindMode == "Toggle") then
                     Library:PlayUISound("Toggle")
-                end
-                if Toggle.Binding and Toggle.Binding.Notifications and not Library.Stopping then
-                    Library:Notification({ Name = LabelText, Description = Enabled and "Enabled" or "Disabled",
-                        Icon = Enabled and "check" or "x", Duration = 1.25 })
                 end
             end
         end
@@ -12086,6 +12090,7 @@ local Library = { } do
         Root.Instance.Active = false
         Root.Instance.Visible = false
         local Header, Title = Menu.ListHeader(Root, Params.Name or Params.Title or "Active Binds", false)
+        Title.Instance.TextXAlignment = Enum.TextXAlignment.Center
         local Body = Library:Create("ScrollingFrame", {
             Parent = Root.Instance, Position = UDim2.fromOffset(10, HeaderHeight + 4),
             Size = UDim2.new(1, -16, 1, -HeaderHeight - 8), ZIndex = 66,
