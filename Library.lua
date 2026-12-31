@@ -6327,9 +6327,15 @@ local Library = { } do
             end
             -- Each group of three shares one baseline per control. For a
             -- toggle + slider result, the slider sits in the next slot below it.
-            local Height = 2
-            for First = 1, #Matches, 3 do
-                local Last = math.min(First + 2, #Matches)
+            local Height, First = 2, 1
+            while First <= #Matches do
+                -- A page-wide result starts a new line and cannot share it.
+                local Wide = Matches[First].Row.Section.FullWidth
+                local Last = First
+                while not Wide and Last < #Matches and Last < First + 2
+                    and not Matches[Last + 1].Row.Section.FullWidth do
+                    Last += 1
+                end
                 local Slots = {}
                 for Index = First, Last do
                     local Match = Matches[Index]
@@ -6360,7 +6366,7 @@ local Library = { } do
                     else
                         for N, Row in Match.Rows do
                             local Pad = math.floor((Slots[N] - Row.Height) / 2)
-                            Mount(Row.Frame.Instance, X, Y + Pad, Width, Row.Height)
+                            Mount(Row.Frame.Instance, X, Y + Pad, Wide and Window.ContentW or Width, Row.Height)
                             Y += Slots[N]
                         end
                     end
@@ -6368,6 +6374,7 @@ local Library = { } do
                     Bottom = math.max(Bottom, Y)
                 end
                 Height = Bottom + 2
+                First = Last + 1
             end
             for Object, Prior in self.Mounted do
                 if not Keep[Object] then Restore(Object, Prior) end
@@ -8104,7 +8111,8 @@ local Library = { } do
             local Section = Row.Section
             local Page = Section.SubTab
             local Scroll = Page.Tab.Items.Page.Instance
-            local Y = Page.Items.Page.Instance.Position.Y.Offset + Section.Y + Section.Items.Frame.Instance.Position.Y.Offset + Row.Y
+            local ColumnTop = Section.Column and Section.Column.Scroll.Instance.Position.Y.Offset or 0
+            local Y = Page.Items.Page.Instance.Position.Y.Offset + ColumnTop + Section.Y + Section.Items.Frame.Instance.Position.Y.Offset + Row.Y
             local Limit = math.max(Scroll.CanvasSize.Y.Offset - Scroll.Size.Y.Offset, 0)
             Scroll.CanvasPosition = Vector2.new(0, math.clamp(Y - 8, 0, Limit))
         end
@@ -8495,13 +8503,18 @@ local Library = { } do
         function Tab:ReflowContent()
             local Y = 0
             for _, Sub in Tab:GetPages() do
-                local Height = Sub.CustomHeight or 0
+                local ColumnTop = Sub.WideSection and Sub.WideSection.Height or 0
+                local Height = math.max(Sub.CustomHeight or 0, ColumnTop)
                 for _, Column in Sub.Columns do
+                    local Pos = Column.Scroll.Instance.Position
+                    if Pos.Y.Offset ~= ColumnTop then
+                        Column.Scroll.Instance.Position = UDim2.fromOffset(Pos.X.Offset, ColumnTop)
+                    end
                     local ColumnHeight = Column.Scroll.Instance.CanvasSize.Y.Offset
                     if Column.Scroll.Instance.Size.Y.Offset ~= ColumnHeight then
                         Column.Scroll.Instance.Size = UDim2.fromOffset(Column.Width, ColumnHeight)
                     end
-                    Height = math.max(Height, ColumnHeight)
+                    Height = math.max(Height, ColumnTop + ColumnHeight)
                 end
                 local RootSub = Sub.ParentSub or Sub
                 local Selected = Tab.Current == RootSub and RootSub.CurrentPage == Sub
@@ -8684,6 +8697,18 @@ local Library = { } do
         -- its own slot. Hidden controls consume no height. All units are local
         -- to the page, so zoom and dragging never need another layout pass.
         function SubTab:ReflowRows()
+            -- The full-width section is a sibling of the columns. All of them
+            -- scroll together in the tab's existing vertical viewport.
+            local Wide = self.WideSection
+            if Wide then
+                local Lines, Y = {}, 2
+                for _, Data in Wide.Rows do
+                    if Data.Visible == false then continue end
+                    table.insert(Lines, { Top = Y, Height = Data.Height })
+                    Y += Data.Height
+                end
+                Wide:PlaceRows(Lines, 0)
+            end
             local Slots = {}
             for _, Column in self.Columns do
                 local Index = 0
@@ -8882,7 +8907,7 @@ local Library = { } do
         return Body, Data, Glyph
     end
 
-    Library.Section = function(Self, Params)
+    Library.Section = function(Self, Params, FullWidth)
         Params = Params or { }
 
         local SubTab = Self
@@ -8892,7 +8917,9 @@ local Library = { } do
         if Side == "Center" or Side == "Middle" then Side = 2 end
         if Side == "Left" then Side = 1 end
 
-        local Column = SubTab.Columns[Side] or SubTab.Columns[1]
+        local Column = not FullWidth and (SubTab.Columns[Side] or SubTab.Columns[1]) or nil
+        local Width = Column and Column.Width or SubTab.Window.ContentW
+        local Container = Column and Column.Scroll.Instance or SubTab.Items.Page.Instance
 
         local Section = {
             Name = Params.Name or "Section",
@@ -8901,7 +8928,8 @@ local Library = { } do
             Description = Params.Description,
             SubTab = SubTab,
             Column = Column,
-            Width = Column.Width,
+            FullWidth = FullWidth == true,
+            Width = Width,
             Y = 0,
             Height = 0,
             Rows = { },
@@ -8912,12 +8940,12 @@ local Library = { } do
         local Items = { }
 
         -- The header, controls and all their ancestors are transparent.
-        Items.Holder = MakeFrame({ Parent = Column.Scroll.Instance, Size = UDim2.fromOffset(Column.Width, 40),
+        Items.Holder = MakeFrame({ Parent = Container, Size = UDim2.fromOffset(Width, 40),
             OutlineFree = true, Z = 3 })
 
         Items.Header = MakeFrame({
             Parent = Items.Holder.Instance,
-            Size = UDim2.fromOffset(Column.Width, 28),
+            Size = UDim2.fromOffset(Width, 28),
             Z = 3
         })
 
@@ -8935,7 +8963,7 @@ local Library = { } do
         Items.Frame = MakeFrame({
             Parent = Items.Holder.Instance,
             Pos = UDim2.fromOffset(0, 28),
-            Size = UDim2.fromOffset(Column.Width, 14),
+            Size = UDim2.fromOffset(Width, 14),
             Z = 3
         })
 
@@ -9017,7 +9045,8 @@ local Library = { } do
         end
 
         table.insert(SubTab.Sections, Section)
-        table.insert(Column.Sections, Section)
+        if Column then table.insert(Column.Sections, Section)
+        else SubTab.WideSection = Section end
         Section:Reflow()
 
         return setmetatable(Section, Library)
@@ -9814,6 +9843,8 @@ local Library = { } do
         return Menu.FinishControl(Toggle, Params)
     end
 
+    -- SubTab:PatchRow(...) spans the page. Section:PatchRow(...) keeps the
+    -- section's column unless FullWidth = true (or Wide = true) is requested.
     -- Optional LinkedToggle uses its own flag. Get() returns each control's
     -- saved choice, IsActive() returns the combined state. Only live changes
     -- to that state reach the linked toggle's callback.
@@ -9829,6 +9860,12 @@ local Library = { } do
             assert(not Linked.PatchMode, "Toggle already has a PatchRow")
             assert(Linked.Flag ~= Flag, "PatchRow and LinkedToggle require separate flags")
         end
+        local OnPage = rawget(Section, "Columns") ~= nil
+        if OnPage or Params.FullWidth == true or Params.Wide == true then
+            local Page = OnPage and Section or Section.SubTab
+            Section = Page.WideSection or Library.Section(Page, { Name = Page.Name, Header = false }, true)
+        end
+        local Wide = Section.FullWidth
         local Name = tostring(Params.Name or Id)
         local Description = tostring(Params.Description or "")
         local OnLabel = tostring(Params.OnLabel or "Patched!")
@@ -9836,7 +9873,7 @@ local Library = { } do
         local OffLabel = tostring(Params.OffLabel or "Original")
         local Items = {}
         local Patch = {
-            Id = Id, Flag = Flag, Name = Name, Description = Description, Items = Items,
+            Id = Id, Flag = Flag, Name = Name, Description = Description, Items = Items, FullWidth = Wide,
             Default = Params.Default == true, OnLabel = OnLabel, OffLabel = OffLabel
         }
         local function Escape(Text)
@@ -9849,22 +9886,24 @@ local Library = { } do
         end
         local Titles = { [true] = Caption(true), [false] = Caption(false) }
         -- Reserve the same space for either state so a click never moves adjacent rows.
-        local Side, Inset, SwitchH = 126, 8, 30
+        local Side, Inset, SwitchH = Wide and 156 or 126, Wide and 12 or 8, 30
         local InnerW = Section.Width - 2 * Inset
-        local TextWidth = math.max(1, InnerW - Side - 8)
+        local TextWidth = math.max(1, InnerW - Side - (Wide and 16 or 8))
+        local DetailWidth = Wide and TextWidth or InnerW
         local function TitleHeight(Status)
             return MeasureText(Name .. " (" .. Status .. ")", 16, math.max(1, TextWidth - 3), Menu.FunctionFace).Y
         end
-        local TitleH = math.max(SwitchH, math.ceil(math.max(TitleHeight(OnLabel), TitleHeight(OffLabel))) + 4)
-        local DetailH = Description:find("%S") and math.ceil(MeasureText(Description, 15, InnerW - 3, Menu.Plain).Y) + 4 or 0
-        local Top = 6
-        local Height = Top * 2 + TitleH + DetailH
+        local TitleH = math.max(Wide and 20 or SwitchH, math.ceil(math.max(TitleHeight(OnLabel), TitleHeight(OffLabel))) + 4)
+        local DetailH = Description:find("%S") and math.ceil(MeasureText(Description, 15, DetailWidth - 3, Menu.Plain).Y) + 4 or 0
+        local Height = 12 + math.max(SwitchH, TitleH + DetailH)
+        local Top = math.floor((Height - TitleH - DetailH) / 2)
+        local SwitchY = Wide and Height * 0.5 or Top + TitleH * 0.5
         local Row, Data = Section:AddRow(Height, Name)
         Items.Row = Row
         if DetailH > 0 then
             Section.HasDetails = true
             Items.Description = Menu.Text(Row.Instance, Description, 15, Menu.Paper,
-                UDim2.fromOffset(Inset, Top + TitleH), UDim2.fromOffset(InnerW, DetailH), 6,
+                UDim2.fromOffset(Inset, Top + TitleH), UDim2.fromOffset(DetailWidth, DetailH), 6,
                 Menu.Plain, Enum.TextXAlignment.Left)
             Items.Description.Instance.TextWrapped = true
             Items.Description.Instance.TextTruncate = Enum.TextTruncate.None
@@ -9882,7 +9921,7 @@ local Library = { } do
 
         -- One sliding selection on the same dark mist used by the HUD.
         Items.Switch = MakeFrame({ Parent = Row.Instance, Anchor = Vector2.new(1, 0.5),
-            Pos = UDim2.new(1, -Inset, 0, Top + TitleH * 0.5), Size = UDim2.fromOffset(Side, SwitchH), Z = 5, OutlineFree = true })
+            Pos = UDim2.new(1, -Inset, 0, SwitchY), Size = UDim2.fromOffset(Side, SwitchH), Z = 5, OutlineFree = true })
         Menu.NoticeSurface(Items.Switch.Instance, 5, 1)
         Items.Selection = MakeFrame({ Parent = Items.Switch.Instance, Raw = Menu.Paper, Alpha = 0.82,
             Size = UDim2.new(0.5, -4, 1, -4), Round = 4, Z = 6, OutlineFree = true })
