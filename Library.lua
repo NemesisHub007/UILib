@@ -4706,9 +4706,14 @@ local Library = { } do
             return Card
         end
 
+        -- The bootstrap action log is mounted before the notification pool.
+        function Menu.PrepareHUDArt()
+            if not MistImage then MistImage = LocalImage("notice-mist-v1", MIST) end
+            if not ScytheImage then ScytheImage = LocalImage("notice-scythe-v1", SCYTHE) end
+        end
+
         function Menu.PrepareNoticeArt()
-            MistImage = LocalImage("notice-mist-v1", MIST)
-            ScytheImage = LocalImage("notice-scythe-v1", SCYTHE)
+            Menu.PrepareHUDArt()
             -- Mount during startup, before the normal image preflight. A burst of
             -- messages never has to allocate new GUI trees while playing.
             while #Spare + #Cards < Limit and not Library.Unloaded do
@@ -11849,8 +11854,7 @@ local Library = { } do
         end
         Root.HUDId = Id
         local Obj = Root.Instance
-        -- The outer gradient extends past the bar. Keep its full radius plus
-        -- two screen pixels inside the viewport, even while the title resizes.
+        -- Keep the shared mist inside the viewport, including during a drag.
         local function ClampPosition(X, Y, View)
             local Scale = Library:GetScreenScale()
             View = View or Obj.Parent.AbsoluteSize / Scale
@@ -11858,11 +11862,11 @@ local Library = { } do
             local Height = Obj.Size.Y.Offset + Obj.Size.Y.Scale * View.Y
             local RoomX = math.max(0, math.floor(View.X - Width))
             local RoomY = math.max(0, math.floor(View.Y - Height))
-            local Pad = Kind == "status" and Menu.StatusMistRadius + math.ceil(2 / Scale) or 0
+            local Pad = Menu.StatusMistRadius + (Kind == "status" and math.ceil(2 / Scale) or 0)
             local PadX, PadY = math.min(Pad, math.floor(RoomX / 2)), math.min(Pad, math.floor(RoomY / 2))
             return math.clamp(X, PadX, RoomX - PadX), math.clamp(Y, PadY, RoomY - PadY)
         end
-        if Kind == "status" then Root.ClampDrag = ClampPosition end
+        Root.ClampDrag = ClampPosition
         local function Fit()
             if not Obj.Parent or Library.ActiveMenuDrags[Obj] then return end
             local View = Obj.Parent.AbsoluteSize / Library:GetScreenScale()
@@ -11891,12 +11895,10 @@ local Library = { } do
                 end
                 Target = UDim2.new(1 - Obj.Size.X.Scale, -Obj.Size.X.Offset - Right, 0, Top)
             end
-            if not Custom or Kind == "status" then
-                local X = Target.X.Scale * View.X + Target.X.Offset
-                local Y = Target.Y.Scale * View.Y + Target.Y.Offset
-                local SafeX, SafeY = ClampPosition(X, Y, View)
-                if SafeX ~= X or SafeY ~= Y then Target = UDim2.fromOffset(SafeX, SafeY) end
-            end
+            local X = Target.X.Scale * View.X + Target.X.Offset
+            local Y = Target.Y.Scale * View.Y + Target.Y.Offset
+            local SafeX, SafeY = ClampPosition(X, Y, View)
+            if SafeX ~= X or SafeY ~= Y then Target = UDim2.fromOffset(SafeX, SafeY) end
             Obj.Position = Target
         end
         Menu.HUDFitters[Id] = Fit
@@ -11942,29 +11944,40 @@ local Library = { } do
         end
         Panel:UpdateDragging()
     end
-    local function CenterHudTitle(Title, Header)
-        Title.Instance.TextXAlignment = Enum.TextXAlignment.Center
-        Title.Instance.TextYAlignment = Enum.TextYAlignment.Center
-        Title.Instance.AnchorPoint = Vector2.new(0.5, 0.5)
-        local function Refresh()
-            local Scale = Library:GetScreenScale()
-            local Origin, Bounds = Header.Instance.AbsolutePosition, Header.Instance.AbsoluteSize
-            local X = math.floor(Origin.X + Bounds.X / 2 + 0.5) - Origin.X
-            local Y = math.floor(Origin.Y + Bounds.Y / 2 + 0.5) - Origin.Y
-            Title.Instance.Position = UDim2.fromOffset(X / Scale, Y / Scale)
-            Title.Instance.Size = UDim2.fromOffset(math.max(1, Bounds.X / Scale - 20), 20)
-        end
-        Library:ConnectGeometryPosition(Header.Instance, Refresh)
-        Library:Connect(Header.Instance:GetPropertyChangedSignal("AbsoluteSize"), Refresh)
-        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), Refresh)
-        Refresh()
+    Menu.ListHeaderHeight = 36
+    function Menu.ListText(Parent, Text, Size, Color, Pos, Bounds, Level, Align)
+        local Label = Menu.Text(Parent, Text, Size, Color, Pos, Bounds, Level, Menu.NoticeStyle.Face, Align)
+        Label.Instance.Active, Label.Instance.AutoLocalize = false, false
+        Label.Instance.TextYAlignment = Enum.TextYAlignment.Center
+        SetRest(Label.Instance, "TextStrokeTransparency", 1)
+        return Label
+    end
+
+    function Menu.ListHeader(Root, Text)
+        local Style = Menu.NoticeStyle
+        Menu.NoticeSurface(Root.Instance, 65, 1)
+        local Header = MakeFrame({ Parent = Root.Instance, Size = UDim2.new(1, 0, 0, Menu.ListHeaderHeight),
+            OutlineFree = true, Z = 66 })
+        Menu.StatusEmblem(Header.Instance, 22, 24)
+        local Title = Menu.ListText(Header.Instance, tostring(Text), Style.Size, Style.Title,
+            UDim2.new(0, 42, 0.5, 0), UDim2.new(1, -52, 0, 22), 68, Enum.TextXAlignment.Left)
+        -- Boot progress strings share this slot with the normal panel title.
+        Title.Instance.AnchorPoint = Vector2.new(0, 0.5)
+        Title.Instance.TextScaled = true
+        Title.Instance.TextWrapped = false
+        Library:Create("UITextSizeConstraint", { Parent = Title.Instance, MinTextSize = 10, MaxTextSize = Style.Size })
+        local Rule = MakeFrame({ Parent = Header.Instance, Raw = Style.Detail, Alpha = 0.80, Z = 67,
+            Pos = UDim2.new(0, 10, 1, -1), Size = UDim2.new(1, -20, 0, 1), OutlineFree = true })
+        Rule.Instance.Active = false
+        return Header, Title, Rule
     end
 
     -- Keep every assigned binding visible, including inactive toggles and press actions.
     Library.Keybinds = function(Self, Params)
         Params = Params or { }
         local Width = math.max(180, tonumber(Params.Width) or 234)
-        local HeaderHeight = 28
+        local Style = Menu.NoticeStyle
+        local HeaderHeight = Menu.ListHeaderHeight
         local RowHeight = 28
         local EnterInfo = TweenInfo.new(0.12, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
         local Rows = { }
@@ -11975,32 +11988,22 @@ local Library = { } do
         local Root = MakeFrame({
             Parent = Library.HUDHolder.Instance, Pos = Params.Position,
             Size = UDim2.fromOffset(Width, HeaderHeight + 38),
-            Raw = Menu.Bar, Alpha = 0.25, Clip = true, Z = 65
+            OutlineFree = true, Z = 65
         })
         Root.Instance.Active = false
         Root.Instance.Visible = false
-        Root.Stroke = Menu.EdgeStroke(Root.Instance, "Edge", 2)
-        local Header = MakeFrame({ Parent = Root.Instance, Size = UDim2.new(1, 0, 0, HeaderHeight),
-            Raw = Menu.Black, Z = 66 })
-        local Rule = MakeFrame({ Parent = Header.Instance, Raw = Menu.Outline, Z = 67,
-            Pos = UDim2.new(0, 0, 1, -2), Size = UDim2.new(1, 0, 0, 2) })
-        Menu.Watch("Outline", Rule.Instance, "BackgroundColor3")
-        local Title = Menu.Text(Header.Instance, tostring(Params.Name or Params.Title or "Active Binds"),
-            17, Menu.NavInk, UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1), 67, Menu.Round)
+        local Header, Title = Menu.ListHeader(Root, Params.Name or Params.Title or "Active Binds")
         local Body = Library:Create("ScrollingFrame", {
-            Parent = Root.Instance, Position = UDim2.fromOffset(7, HeaderHeight + 4),
-            Size = UDim2.new(1, -14, 1, -HeaderHeight - 8), ZIndex = 66,
-            BorderSizePixel = 0, BackgroundTransparency = 1, ScrollBarThickness = 3,
-            ScrollBarImageTransparency = 0.35, ScrollBarImageColor3 = Menu.Edge,
+            Parent = Root.Instance, Position = UDim2.fromOffset(10, HeaderHeight + 4),
+            Size = UDim2.new(1, -16, 1, -HeaderHeight - 8), ZIndex = 66,
+            BorderSizePixel = 0, BackgroundTransparency = 1, ScrollBarThickness = 2,
+            ScrollBarImageTransparency = 0.50, ScrollBarImageColor3 = Style.Detail,
             ScrollingDirection = Enum.ScrollingDirection.Y, CanvasSize = UDim2.fromOffset(0, 0),
             ClipsDescendants = true, Active = false, ScrollingEnabled = false
         })
-        Menu.Watch("Edge", Body.Instance, "ScrollBarImageColor3")
-        local Empty = Menu.Text(Root.Instance, "No keys assigned", 16, Menu.Paper,
-            UDim2.fromOffset(10, HeaderHeight + 4), UDim2.new(1, -20, 0, 30), 67, Menu.Plain)
+        local Empty = Menu.ListText(Root.Instance, "No keys assigned", 14, Style.Detail,
+            UDim2.fromOffset(10, HeaderHeight + 4), UDim2.new(1, -20, 0, 30), 67)
         Panel.Rows, Panel.Body = Rows, Body.Instance
-        CenterHudTitle(Title, Header)
-        for _, Text in { Title, Empty } do Text.Instance.Active = false end
         local Layout = Library:Create("UIListLayout", {
             Parent = Body.Instance, SortOrder = Enum.SortOrder.LayoutOrder,
             FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 0)
@@ -12033,6 +12036,8 @@ local Library = { } do
         -- Read-only indicators never claim a tap or a drag from the HUD.
         local function MiniCheck(Parent)
             local Box, Fill = Menu.Checkbox(Parent, UDim2.new(1, -75, 0.5, 0), 14, 68, false, true)
+            Box.Stroke.Instance.Color = Color3.fromRGB(92, 92, 92)
+            Box.Stroke.Instance.Thickness = 1
             Box.Fill = Fill
             function Box:Render(Enabled, Present, Info)
                 local Alpha = Present and Enabled and 0 or 1
@@ -12053,7 +12058,7 @@ local Library = { } do
             for _, Text in { Row.Name, Row.Key } do
                 Library:StampResting(Text.Instance, "TextTransparency", Transparency)
             end
-            Library:StampResting(Row.Badge.Instance, "BackgroundTransparency", Transparency)
+            Library:StampResting(Row.Badge.Instance, "BackgroundTransparency", Transparency == 0 and 0.91 or 1)
             Library:StampResting(Row.Slot.Instance, "BackgroundTransparency", 1)
         end
 
@@ -12061,18 +12066,18 @@ local Library = { } do
             local Slot = MakeFrame({ Parent = Body.Instance, Size = UDim2.new(1, -4, 0, 0), Clip = true, Z = 67 })
             Slot.Instance.Active = false
             Slot.Instance.LayoutOrder = Order
-            local Name = Menu.Text(Slot.Instance, "", 16, Menu.Ink, UDim2.fromOffset(2, 0),
-                UDim2.new(1, -92, 1, 0), 68, Menu.Plain, Enum.TextXAlignment.Left)
+            local Name = Menu.ListText(Slot.Instance, "", 14, Style.Detail, UDim2.fromOffset(0, 0),
+                UDim2.new(1, -90, 1, 0), 68, Enum.TextXAlignment.Left)
             local Status = MiniCheck(Slot.Instance)
             local Badge = MakeFrame({ Parent = Slot.Instance, Pos = UDim2.new(1, -54, 0.5, 0),
-                Anchor = Vector2.new(0, 0.5), Size = UDim2.fromOffset(53, 20), Raw = Menu.Black, Round = 6, Z = 68 })
+                Anchor = Vector2.new(0, 0.5), Size = UDim2.fromOffset(53, 20), Raw = Style.Detail,
+                Alpha = 0.91, Round = 4, OutlineFree = true, Z = 68 })
             Badge.Instance.Active = false
-            local Key = Menu.Text(Badge.Instance, "", 15, Menu.NavInk, UDim2.fromOffset(2, 0),
-                UDim2.new(1, -4, 1, 0), 69, Menu.Round)
-            for _, Text in { Name, Key } do
-                Text.Instance.Active = false
-                SetRest(Text.Instance, "TextStrokeTransparency", 1)
-            end
+            local Key = Menu.ListText(Badge.Instance, "", 13, Style.Title, UDim2.fromOffset(2, 0),
+                UDim2.new(1, -4, 1, 0), 69)
+            Key.Instance.TextScaled = true
+            Key.Instance.TextWrapped = false
+            Library:Create("UITextSizeConstraint", { Parent = Key.Instance, MinTextSize = 9, MaxTextSize = 13 })
             local Row = { Slot = Slot, Name = Name, Badge = Badge, Key = Key, Status = Status }
             Rows[Source] = Row
             return Row
@@ -12149,7 +12154,7 @@ local Library = { } do
                             for _, Text in { Row.Name, Row.Key } do Text.Instance.TextTransparency = 1 end
                             Row.Badge.Instance.BackgroundTransparency = 1
                         end
-                        Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, RowHeight) }, EnterInfo)
+                        Row.Slot:Tween({ Size = UDim2.new(1, -4, 0, RowHeight) }, EnterInfo)
                     end
                 end
             end
@@ -12220,7 +12225,7 @@ local Library = { } do
                         Fit()
                     elseif Row.CollapseAt and not Row.DestroyAt and Now >= Row.CollapseAt then
                         Row.DestroyAt = Now + 0.18
-                        Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, 0) },
+                        Row.Slot:Tween({ Size = UDim2.new(1, -4, 0, 0) },
                             TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out))
                     end
                 end
@@ -12245,14 +12250,17 @@ local Library = { } do
     local function BuildNativeActions(Self, Params)
         Params = Params or { }
 
-        local HeaderHeight = 28
+        Menu.PrepareHUDArt()
+        local Style = Menu.NoticeStyle
+        local HeaderHeight = Menu.ListHeaderHeight
         local Width = math.max(40, tonumber(Params.Width) or 220)
         local Height = math.max(0, tonumber(Params.Height) or 240)
         local Size = Params.Size
         if typeof(Size) == "Vector2" then
             Size = UDim2.fromOffset(Size.X, Size.Y)
         elseif typeof(Size) ~= "UDim2" then
-            Size = UDim2.fromOffset(Width, Height + HeaderHeight)
+            -- The previous fixed size is now the upper limit for the list.
+            Size = UDim2.fromOffset(Width, Height + 28)
         end
 
         local MaxItems = math.max(1, math.floor(tonumber(Params.MaxItems) or 10))
@@ -12265,7 +12273,10 @@ local Library = { } do
         local Visible = Params.Visible ~= false
         local Rows = { }
         local Order = 0
-        local RowHeight = 24
+        local RowHeight = 22
+        local Inset = 5
+        local TargetHeight = HeaderHeight
+        local HeightTween
         local Owner = type(rawget(Self, "Tabs")) == "table" and Self or Library.Windows[1]
         if Owner then Visible = Visible and Owner.ShowArrayList ~= false end
         local Actions = { OwnerWindow = Owner, Visible = Visible }
@@ -12273,46 +12284,32 @@ local Library = { } do
         local Root = MakeFrame({
             Parent = Library.HUDHolder.Instance,
             Pos = Position + UDim2.fromOffset(0, 6),
-            PreservePalette = false,
-            Size = Size,
+            OutlineFree = true,
+            Size = UDim2.new(Size.X.Scale, Size.X.Offset, 0, HeaderHeight),
             Z = 65
         })
         Root.Instance.Active = false
-        Root.Stroke = Menu.EdgeStroke(Root.Instance, "Edge", 2)
-
-        local Header = MakeFrame({
-            Parent = Root.Instance,
-            Size = UDim2.new(1, 0, 0, HeaderHeight),
-            Raw = Menu.Black,
-            Z = 66
-        })
-        local Rule = MakeFrame({ Parent = Header.Instance, Raw = Menu.Outline, Z = 67,
-            Pos = UDim2.new(0, 0, 1, -2), Size = UDim2.new(1, 0, 0, 2) })
-        Menu.Watch("Outline", Rule.Instance, "BackgroundColor3")
-        local Title = Menu.Text(Header.Instance, tostring(Params.Name or Params.Title or "Actions list"),
-            17, Menu.NavInk, UDim2.fromOffset(0, 0), UDim2.fromScale(1, 1), 67, Menu.Round)
-        Title.Instance.Active = false
-        CenterHudTitle(Title, Header)
+        local Header, Title, Rule = Menu.ListHeader(Root, Params.Name or Params.Title or "Actions list")
+        Rule.Instance.Visible = false
 
         local Body = MakeFrame({
             Parent = Root.Instance,
             Pos = UDim2.fromOffset(0, HeaderHeight),
             Size = UDim2.new(1, 0, 1, -HeaderHeight),
-            Raw = Menu.Bar,
+            OutlineFree = true,
             Clip = true,
             Z = 66
         })
         Body.Instance.Active = false
-        SetRest(Body.Instance, "BackgroundTransparency", 0.25)
 
-        local Padding = Library:Create("UIPadding", {
+        Library:Create("UIPadding", {
             Parent = Body.Instance,
-            PaddingTop = UDim.new(0, 5),
-            PaddingBottom = UDim.new(0, 5),
-            PaddingLeft = UDim.new(0, 8),
-            PaddingRight = UDim.new(0, 8)
+            PaddingTop = UDim.new(0, Inset),
+            PaddingBottom = UDim.new(0, Inset),
+            PaddingLeft = UDim.new(0, 10),
+            PaddingRight = UDim.new(0, 10)
         })
-        local Layout = Library:Create("UIListLayout", {
+        Library:Create("UIListLayout", {
             Parent = Body.Instance,
             FillDirection = Enum.FillDirection.Vertical,
             SortOrder = Enum.SortOrder.LayoutOrder,
@@ -12323,29 +12320,33 @@ local Library = { } do
             return Root.Instance.Parent ~= nil
         end
 
-        local TrimRows
-        local function BodyCapacity()
+        local Capacity
+        local function UpdateCapacity()
             local ParentHeight = Library.HUDHolder.Instance.AbsoluteSize.Y / Library:GetScreenScale()
-            return math.max(RowHeight, Size.Y.Scale * ParentHeight + Size.Y.Offset - HeaderHeight - 10)
+            local Limit = Size.Y.Scale * ParentHeight + Size.Y.Offset
+            if ParentHeight > 0 then Limit = math.min(Limit, ParentHeight - 2 * Menu.StatusMistRadius) end
+            Capacity = math.max(RowHeight, math.floor(Limit - HeaderHeight - 2 * Inset))
         end
+        UpdateCapacity()
+        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), UpdateCapacity)
+        Library:Connect(Library.HUDHolder.Instance:GetPropertyChangedSignal("AbsoluteSize"), UpdateCapacity)
 
-        local function FitBody()
-            if not Alive() then return end
-            local Scale = Library:GetScreenScale()
-            local function Snap(Value) return math.floor(Value * Scale + 0.5) / Scale end
-            RowHeight = Snap(23)
-            HeaderHeight = Snap(27)
-            Header.Instance.Size = UDim2.new(1, 0, 0, HeaderHeight)
-            Body.Instance.Position = UDim2.fromOffset(0, HeaderHeight)
-            Body.Instance.Size = UDim2.new(1, 0, 1, -HeaderHeight)
-            Padding.Instance.PaddingTop = UDim.new(0, Snap(5))
-            Padding.Instance.PaddingBottom = UDim.new(0, Snap(5))
-            Padding.Instance.PaddingLeft = UDim.new(0, Snap(8))
-            Padding.Instance.PaddingRight = UDim.new(0, Snap(8))
-            -- Keep the configured HUD size while snapping the inner layout to pixels.
-            Root.Instance.Size = Size
-            if TrimRows then TrimRows() end
-            for _, Row in Rows do Row.LayoutWidth = nil end
+        -- Follow the destination of each row, not intermediate UIListLayout
+        -- sizes. A running tween is only replaced when the content changes.
+        local function FitBody(ContentHeight)
+            local NextHeight = HeaderHeight
+            if ContentHeight > 0 then NextHeight += math.min(ContentHeight, Capacity) + 2 * Inset end
+            if NextHeight == TargetHeight or not Alive() then return end
+            local Shrinking = NextHeight < TargetHeight
+            TargetHeight = NextHeight
+            Rule.Instance.Visible = ContentHeight > 0
+            if HeightTween then HeightTween:Cancel() HeightTween = nil end
+            local Bounds = UDim2.new(Size.X.Scale, Size.X.Offset, 0, NextHeight)
+            if Visible then
+                HeightTween = Root:Tween({ Size = Bounds }, Shrinking and CollapseInfo or nil)
+            else
+                Root.Instance.Size = Bounds
+            end
         end
 
         local function FitRow(Row)
@@ -12353,12 +12354,11 @@ local Library = { } do
             local Label = Row.Label.Instance
             local Scale = Library:GetScreenScale()
             local SlotWidth = Row.Slot.Instance.AbsoluteSize.X
-            local Capacity = BodyCapacity()
             if Row.LayoutWidth == SlotWidth and Row.LayoutScale == Scale and Row.LayoutText == Label.Text
                 and Row.LayoutCount == Row.Count and Row.LayoutCapacity == Capacity then return end
             local function Snap(Value) return math.floor(Value * Scale + 0.5) / Scale end
-            local TimerWidth, TextGap = Snap(32), Snap(4)
-            local RepeatWidth = Row.Count > 0 and Snap(math.max(24, #tostring(Row.Count) * 7 + 10)) or 0
+            local TimerWidth, TextGap = Snap(34), Snap(5)
+            local RepeatWidth = Row.Count > 0 and Snap(math.max(24, #tostring(Row.Count) * 9 + 10)) or 0
             local TextInset = TimerWidth + TextGap + (RepeatWidth > 0 and RepeatWidth + TextGap or 0)
             Row.Repeat.Instance.Visible = Row.Count > 0
             Row.Repeat.Instance.Text = Row.Count > 0 and "x" .. tostring(Row.Count) or ""
@@ -12371,28 +12371,24 @@ local Library = { } do
             local Text = Label.Text
             Row.LayoutWidth, Row.LayoutScale, Row.LayoutText = SlotWidth, Scale, Text
             Row.LayoutCount, Row.LayoutCapacity = Row.Count, Capacity
-            if Row.MeasuredWidth == TextWidth and Row.MeasuredText == Text and Row.MeasuredScale == Scale then return end
-            local Bounds = MeasureText(Text, Label.TextSize, TextWidth, Label.FontFace)
-            -- Measurement can yield; a clear or fade may have started meanwhile.
-            if Row.Removing or not Row.Slot.Instance.Parent then return end
-            Row.MeasuredWidth = TextWidth
-            Row.MeasuredText = Text
-            Row.MeasuredScale = Scale
-            local TextHeight = math.min(math.max(RowHeight - 2, math.ceil(Bounds.Y)), BodyCapacity() - 2)
-            TextHeight = Snap(TextHeight)
+            if Row.MeasuredWidth ~= TextWidth or Row.MeasuredText ~= Text or Row.MeasuredScale ~= Scale then
+                local Bounds = MeasureText(Text, Label.TextSize, TextWidth, Label.FontFace)
+                if Row.Removing or not Row.Slot.Instance.Parent or Row.LayoutWidth ~= SlotWidth
+                    or Row.LayoutScale ~= Scale or Row.LayoutText ~= Text then return end
+                Row.MeasuredWidth, Row.MeasuredText, Row.MeasuredScale = TextWidth, Text, Scale
+                Row.MeasuredHeight = math.ceil(Bounds.Y)
+            end
+            local TextHeight = math.clamp(Row.MeasuredHeight, RowHeight - 2, Capacity - 2)
             Label.Size = UDim2.new(1, -TextInset, 0, TextHeight)
             Row.Timer.Instance.Size = UDim2.fromOffset(TimerWidth, TextHeight)
             Row.Repeat.Instance.Size = UDim2.fromOffset(RepeatWidth, TextHeight)
-            local TargetHeight = Snap(TextHeight + 2)
-            if Row.Height ~= TargetHeight then
-                Row.Height = TargetHeight
-                Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, TargetHeight) })
+            local NextHeight = TextHeight + 2
+            if Row.Height ~= NextHeight then
+                local Shrinking = NextHeight < Row.Height
+                Row.Height = NextHeight
+                Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, NextHeight) }, Shrinking and CollapseInfo or nil)
             end
         end
-
-        FitBody()
-        Library:Connect(Layout.Instance:GetPropertyChangedSignal("AbsoluteContentSize"), FitBody)
-        Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), FitBody)
 
         local function Remove(Row)
             if Row.Removing or not Row.Slot.Instance.Parent then return end
@@ -12420,17 +12416,20 @@ local Library = { } do
             table.remove(Rows, Index)
         end
 
-        TrimRows = function()
+        local function TrimRows()
             local TotalHeight = 0
             for _, Row in Rows do TotalHeight += Row.Height end
-            local Capacity = BodyCapacity()
             while #Rows > 1 and (#Rows > MaxItems or TotalHeight > Capacity) do
                 -- Retain the upper history and replace the lowest previous log.
                 -- Overflow is removed immediately so fading slots cannot accumulate.
                 local Index = #Rows - 1
+                for I, Row in Rows do
+                    if Row.Removing then Index = I break end
+                end
                 TotalHeight -= Rows[Index].Height
                 DestroyRow(Index, Rows[Index])
             end
+            FitBody(TotalHeight)
         end
 
         local function AddRow(Name, Status, Duration)
@@ -12444,17 +12443,16 @@ local Library = { } do
                     Row.Expires = Now + 8
                     Row.Label.Instance.Text = Row.Prefix .. Name
                     Row.Timer.Instance.Text = "8s"
-                    Row.MeasuredText = nil
                     FitRow(Row)
+                    TrimRows()
                     return Row
                 end
             end
             Order += 1
             local Prefix = Status == "warn" and "[!] "
                 or Status == "error" and "[-] " or "[+] "
-            local TextColor = Status == "warn" and StatusPresets.Warning.Color
-                or Status == "error" and Color3.fromRGB(255, 139, 162)
-                or Menu.Ink
+            local TextColor = Status == "error" and Color3.fromRGB(240, 240, 240)
+                or Status == "warn" and Style.Title or Style.Detail
 
             local Slot = MakeFrame({
                 Parent = Body.Instance,
@@ -12465,49 +12463,17 @@ local Library = { } do
             Slot.Instance.Active = false
             Slot.Instance.LayoutOrder = Order
 
-            local Label = MakeText({
-                Parent = Slot.Instance,
-                Text = Prefix .. Name,
-                TextSize = 13,
-                Size = UDim2.new(1, -36, 0, RowHeight - 2),
-                Wrap = true,
-                Z = 68
-            })
-            Label.Instance.Active = false
-            Label.Instance.AutomaticSize = Enum.AutomaticSize.None
-            Label.Instance.TextYAlignment = Enum.TextYAlignment.Top
-            Label:ChangeItemTheme({ TextColor3 = function() return TextColor end })
-            Label.Instance.TextColor3 = TextColor
-            SetRest(Label.Instance, "TextTransparency", 0)
-
+            local Label = Menu.ListText(Slot.Instance, Prefix .. Name, 14, TextColor,
+                UDim2.fromOffset(0, 0), UDim2.new(1, -39, 0, RowHeight - 2), 68, Enum.TextXAlignment.Left)
+            Label.Instance.TextWrapped = true
             local Lifetime = math.max(0, tonumber(Duration) or DefaultDuration)
-            local Timer = MakeText({
-                Parent = Slot.Instance,
-                Text = tostring(math.ceil(Lifetime)) .. "s",
-                TextSize = 13,
-                Color = "DimText",
-                Pos = UDim2.new(1, -32, 0, 0),
-                Size = UDim2.fromOffset(32, RowHeight - 2),
-                Align = Enum.TextXAlignment.Right,
-                Z = 68
-            })
-            Timer.Instance.Active = false
-            Timer:ChangeItemTheme({ TextColor3 = function() return Menu.NavInk end })
-            Timer.Instance.TextColor3 = Menu.NavInk
-            Timer.Instance.TextYAlignment = Enum.TextYAlignment.Top
-            SetRest(Timer.Instance, "TextTransparency", 0)
-
-            local Repeat = MakeText({
-                Parent = Slot.Instance, Text = "", TextSize = 13, Color = "DimText",
-                Anchor = Vector2.new(1, 0), Size = UDim2.fromOffset(0, RowHeight - 2),
-                Align = Enum.TextXAlignment.Right, Z = 68
-            })
-            Repeat.Instance.Active = false
-            Repeat:ChangeItemTheme({ TextColor3 = function() return Menu.Paper end })
-            Repeat.Instance.TextColor3 = Menu.Paper
-            Repeat.Instance.TextYAlignment = Enum.TextYAlignment.Top
+            local Timer = Menu.ListText(Slot.Instance, tostring(math.ceil(Lifetime)) .. "s", 13, Style.Title,
+                UDim2.new(1, 0, 0, 0), UDim2.fromOffset(34, RowHeight - 2), 68, Enum.TextXAlignment.Right)
+            Timer.Instance.AnchorPoint = Vector2.new(1, 0)
+            local Repeat = Menu.ListText(Slot.Instance, "", 13, Style.Detail,
+                UDim2.new(1, -39, 0, 0), UDim2.fromOffset(0, RowHeight - 2), 68, Enum.TextXAlignment.Right)
+            Repeat.Instance.AnchorPoint = Vector2.new(1, 0)
             Repeat.Instance.Visible = false
-            SetRest(Repeat.Instance, "TextTransparency", 0)
 
             local Row = {
                 Slot = Slot,
@@ -12614,7 +12580,7 @@ local Library = { } do
         end
 
         -- Execute an explicit request and automatically log its returned payload.
-        -- Ok describes pcall success; a payload with ok=false is still shown in red.
+        -- Ok describes pcall success; a payload with ok=false is still marked as an error.
         function Actions:Request(Name, Callback, Duration)
             local Ok, Result = pcall(Callback)
             self:Response(Name, Result, Duration, Ok)
@@ -12688,6 +12654,7 @@ local Library = { } do
                     elseif not Row.DestroyAt and Now >= Row.CollapseAt then
                         -- Only invisible text moves when the empty slot closes.
                         Row.DestroyAt = Now + CollapseDuration
+                        Row.Height = 0
                         Row.Slot:Tween({ Size = UDim2.new(1, 0, 0, 0) }, CollapseInfo)
                     end
                 end
